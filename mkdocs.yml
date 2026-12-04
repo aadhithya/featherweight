@@ -106,6 +106,7 @@ nav:
       - recipes/a-chat-agent-that-streams.md
       - recipes/a-result-store-of-your-own.md
       - recipes/a-job-that-a-worker-runs.md
+      - recipes/one-job-for-one-event.md
       - recipes/traces-for-jobs-and-agents.md
       - recipes/an-agent-that-starts-another-and-goes-on.md
       - recipes/a-different-provider.md

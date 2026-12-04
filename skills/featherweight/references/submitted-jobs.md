@@ -7,11 +7,14 @@
 A client submits a named, typed job. A separate worker takes it from a queue and runs it. The result goes to your result
 store. featherweight keeps the status and the events of the job, never its input or its result.
 
+**Which call:** you are asking for a job, use [`submit`](#submitting-and-following). Something happened and it must make only one job, use [`trigger`](#one-job-for-one-event-trigger).
+
 Spec: [Submitted jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md). Example: `examples/jobs` (`make example-jobs`).
 
 - [The model](#the-model)
 - [Defining a job](#defining-a-job)
 - [Submitting and following](#submitting-and-following)
+- [One job for one event: `trigger`](#one-job-for-one-event-trigger)
 - [Who the job is for: the identity](#who-the-job-is-for-the-identity)
 - [Cancelling](#cancelling)
 - [Events and SSE](#events-and-sse)
@@ -71,6 +74,85 @@ print(await client.result(shout, job_id))  # Shouted(shouted='HELLO'), read from
 The same job runs in your process with `run_job(runner, shout, Text(text="hello"))`: it writes the same row, events and result, and
 returns the outcome. `result` is `None` until the job succeeded. `wait(job_id, timeout)` polls the database until the job is final: fine in
 a script or a test, but a web handler should return the job id and let the caller follow `events`.
+
+`submit` makes a new job each time you call it. If the queue refuses the message, the job is `FAILED` and `submit` raises. The id is always generated: `submit` takes no `job_id`.
+
+**A job can run again by itself:** after an error of the database while it runs, after a worker shuts down, or after a worker dies ([running a worker](#running-a-worker),
+[several workers](#several-workers)). So a job must be safe to run twice. If its steps are expensive, submit it with `resumable=True`, so that the next execution reuses the
+steps that finished. It is off unless you ask, and it needs this of your pipeline:
+
+- **A result store on the worker's runner,** to keep the output of each step: the default with `SqliteDatabase`, and `AgentRunner(db, results=...)` with any other database.
+  The outputs are content, kept there under your own rules.
+- **Deterministic code between agents** (no clock, no `random`, no unordered iteration), or the next steps get other inputs and run again.
+- **Nothing that a later step needs is kept only in memory:** a reused step does not run.
+- **Only the agents that the job runs itself are reused** (`ctx.run`, `ctx.run_many`). Your own code runs again, and so does a step that stopped halfway, with its tools.
+
+Read [resuming a job](jobs.md#resuming-a-job) before you turn it on.
+
+## One job for one event: `trigger`
+
+An email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and a call can stop halfway. `client.trigger` takes a `Trigger`, which says
+what caused the job, and makes **at most one job** for it. featherweight receives no events and watches no clock: your handler, or your scheduler, calls it.
+
+```python
+from featherweight import JobAlreadyExists, Trigger
+
+# an email: the mailbox is in `source`, the id of the message in `id`
+try:
+    job_id = await client.trigger(
+        shout, Text(text=email.subject), trigger=Trigger(source=f"gmail:{mailbox_id}", id=email.id)
+    )
+except JobAlreadyExists as exists:
+    job_id = exists.job_id  # nothing was sent: answer your webhook as handled
+
+# a schedule: `scheduled_for` is the time the run was meant for, not the time now
+job_id = await client.trigger(
+    shout, Text(text="weekly"), trigger=Trigger(source=f"schedule:{user_id}", id="weekly-report", scheduled_for=due)
+)
+```
+
+[One job for one event](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/one-job-for-one-event.md) is the same as a program that runs.
+
+`trigger(job, input, *, trigger, identity=None, resumable=False, resume_from=None)` returns the job id.
+
+**What makes it one job:** the job's name, `source`, `id` and `scheduled_for`. The input and the identity are not part of it.
+
+- **`source` must tell users apart.** With a plain `"gmail"`, two users whose messages have the same id share one job, and the second gets none. Put a user or connection id in it.
+- `source` and `id` may not be empty, and are at most 512 bytes (UTF-8) each: shorten or hash a longer one.
+- `scheduled_for` needs a time zone, and must be the same every time the same run is tried. Without it, two triggers with the same `source` and `id` are the same.
+- It is remembered as long as the job row. Delete the row, and the trigger is forgotten.
+
+**Call it again whenever a call did not return** (it raised, or your process died), with the same trigger. What happens depends on the job that the trigger has:
+
+| The job of this trigger | `trigger` |
+|---|---|
+| none | creates it, queues it, sets `queued_at` |
+| `queued_at` empty, not `CANCELLED` | queues **this** job (same id), with the latest input, identity, job definition, `resumable` and `resume_from` |
+| `CANCELLED`, or `queued_at` set (any status) | raises `JobAlreadyExists`, which has the `job_id`; nothing is sent |
+
+- **A failed send leaves the job `INIT` with no `queued_at`,** where `submit` would make it `FAILED`. It stays so until you call again: nothing sends it for you.
+- **A failed job is not run again by calling `trigger`.** Resume it with `submit(job, input, resume_from=old_job_id)` (it must have been `resumable`), or submit it again.
+- **Observers hear `submitted` before each send,** so they can hear one job id more than once.
+- **Upgrade every worker before you call `trigger`:** an older one does not check which message it received ([migrating](migration.md#after-02)).
+
+**Keep a job's definition compatible while it is queued.** A queued job is run by whichever version of your code the worker has. Do not change its name, change its input or identity
+model so that a queued message no longer fits, or (with `jobs_lookup`) lose the definition that has the recorded hash, while jobs are queued.
+
+### Known limits
+
+These need something to go wrong at a bad moment. The [spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#a-second-message) has the details.
+
+- **A trigger job can have two messages** (a call that died between the send and `queued_at`, or two calls at the same moment). A worker runs only a message whose input is the job's. It still runs
+  once, apart from the cases of [a job that runs again](#submitting-and-following).
+- **A job can be failed as `DeadLettered` while a good message for it is still queued** ([issue #310](https://github.com/aadhithya/featherweight/issues/310), open and undecided). A duplicate message of a
+  running job comes back until the queue gives up on it. If the job is then put back to `INIT`, `SqliteQueue` can fail it before a worker takes the other message, which is then skipped.
+  A queue of your own whose dead-letter handler calls `client.fail` at such a moment does the same.
+- **An old or duplicate message that your queue dead-letters** before any worker received it fails the job, and the newer message is dropped.
+- **An old identity can win:** if the first message was sent and the retry changed only the identity, either message may run, usually the first. A tool that does something sensitive checks again.
+- **An old message with the same input can fail a retried job,** when it can no longer be run (its identity no longer fits, `jobs_lookup` fails).
+- **A retry during a deployment** that changed the job's definition can fail the job with `JobLookupError`, or run the old class.
+
+In each case where the job ends `FAILED`, `trigger` raises `JobAlreadyExists`: use its `job_id` to resume it, or submit again.
 
 ## Who the job is for: the identity
 

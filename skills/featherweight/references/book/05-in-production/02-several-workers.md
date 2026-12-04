@@ -91,7 +91,7 @@ succeeded
 - **No acknowledgement while the job runs.** A worker leaves the message of a running job alone. If it comes back before the dead worker's job lease has ended,
   it comes back once more, and the job is taken over then.
 - **A job must be safe to run twice.** A worker that was only paused, and wakes up after a takeover, is refused its writes and stops the job; but what the job's own
-  code already did (a mail sent, an API called) is not undone. A resumable job reuses the steps that finished, as in a resume.
+  code already did (a mail sent, an API called) is not undone. A job submitted with `resumable=True` reuses the steps that finished, as in a resume ([what it asks of your code](../../submitted-jobs.md#submitting-and-following)).
 - **A database or queue that fails for a moment loses no job.** The worker tries the write of a job's final status a few times; for any other failure, or if
   those fail too, it does not fail the job: the job goes back to the queue and runs again, so it too must be safe to run twice. An error from your job's own code
   still fails it.

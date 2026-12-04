@@ -377,8 +377,8 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 
 **Built**, in the epic [#285](https://github.com/aadhithya/featherweight/issues/285): the database part ([#286](https://github.com/aadhithya/featherweight/issues/286): the columns, the unique index and the operations of
 [what changes](#what-changes)); the worker's side ([#287](https://github.com/aadhithya/featherweight/issues/287): the hash check of [a second message](#a-second-message), `queued_at` on a message that arrived, and the check of the input in
-`check_queue`); and the client's side ([#288](https://github.com/aadhithya/featherweight/issues/288): `client.trigger`, `Trigger`, `JobAlreadyExists`, `submit` setting `queued_at` and taking no [`job_id`](#job_id-and-resume)). The guide, the book
-and the migration guide for triggers are [#289](https://github.com/aadhithya/featherweight/issues/289).
+`check_queue`); and the client's side ([#288](https://github.com/aadhithya/featherweight/issues/288): `client.trigger`, `Trigger`, `JobAlreadyExists`, `submit` setting `queued_at` and taking no [`job_id`](#job_id-and-resume)). The [guide](../submitted-jobs.md#one-job-for-one-event-trigger), the book,
+the [recipe](../recipes/one-job-for-one-event.md) and the [migration guide](../migration.md#after-02) are [#289](https://github.com/aadhithya/featherweight/issues/289).
 
 Something outside featherweight makes a job happen: an email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and
 a call can stop halfway. A **trigger** says what caused a job, so that one cause makes one job, and calling again finishes what is left.
@@ -506,7 +506,7 @@ received it (it expired while it waited, say), the job is marked `FAILED` althou
 by resuming the job (if it was resumable) or submitting it again. It takes several things going wrong at once, and it is visible. Passing the message to `client.fail` was not taken: it would change what every deployment's
 dead-letter handling calls.
 
-**So can a second message of a job that is running** (found while building #288; whether to change it is open). A message of a running job is left unacknowledged ([the worker's two rules](#nack-gives-the-message-back)), so a
+**So can a second message of a job that is running** (found while building #288; whether to change it is open: [#310](https://github.com/aadhithya/featherweight/issues/310)). A message of a running job is left unacknowledged ([the worker's two rules](#nack-gives-the-message-back)), so a
 duplicate with the same input comes back until the queue gives up on it. If the job is then put back to `INIT` (a shutdown, an unexpected error) and `SqliteQueue` tries to end the job of the dead message before a worker has started it again,
 the job is marked `FAILED` although the other message is on the queue. A queue of your own whose dead-letter handler calls `client.fail` at such a moment does the same.
 
@@ -710,4 +710,5 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 | [#76](https://github.com/aadhithya/featherweight/issues/76) | `JobWorker` |
 | [#77](https://github.com/aadhithya/featherweight/issues/77) | The `@job` decorator |
 | [#78](https://github.com/aadhithya/featherweight/issues/78) | The guide, an example and the skill reference |
+| [#285](https://github.com/aadhithya/featherweight/issues/285) | The epic for [triggers](#triggers), with #286 to #289 |
 | [#103](https://github.com/aadhithya/featherweight/issues/103) | The epic for several workers (see [several workers](#several-workers)), with #104 to #108 |

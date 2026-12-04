@@ -19,6 +19,7 @@ retries and limits, and jobs run in your process or on workers. Pydantic is the 
 - An agent is a class: `input_model`, `output_model`, a `prompt`. Pass the class to the runner, not an instance: `runner.run(MyAgent, input)`.
 - A failed run is a value. Check `result.status` (`Status.SUCCESS` or `FAILED`); do not wrap `run` in `try`.
 - Rules a schema cannot say go in `check_output`: raise to reject, and the runner retries.
+- On a worker, `client.submit` makes a new job each time; for an event or a scheduled run that must make only one, use `client.trigger` ([guide](docs/submitted-jobs.md#one-job-for-one-event-trigger)). A job can run again by itself, so it must be safe to run twice.
 - Capabilities are allow-lists: `tools`, `mcp_servers`, `skills`, `subagents` and `background_jobs` are what the developer gave the agent.
 - Agents propose, your code executes. Give an agent no tool that does what needs a person's approval: it returns a typed proposal (or calls a `propose_*` tool that only writes one), your application shows it, and plain code acts after the approval. Only the streaming agent talks to the user; a sub-agent or a background job has its own read tools. A job that needs an answer ends with `open_questions` and is resumed with `resume_from`. See [`docs/specs/approvals.md`](docs/specs/approvals.md).
 - The framework stores metadata only (status, tokens, timing, hashes). Results and inputs go to stores you provide.

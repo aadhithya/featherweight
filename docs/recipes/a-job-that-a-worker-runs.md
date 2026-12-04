@@ -52,4 +52,4 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-Run as many workers as you like: a worker that dies loses its lease, and another takes the job over (`executions` + 1; a resumable job reuses its finished steps). A job must be safe to run twice, and `@job(timeout=...)` (600 s by default) stops one that hangs. [The submitted jobs guide](../submitted-jobs.md) has cancelling, shutdown, leases and writing your own queue. `examples/jobs` runs it, and `takeover.py` kills a worker mid-job.
+Run as many workers as you like: a worker that dies loses its lease, and another takes the job over (`executions` + 1; a resumable job reuses its finished steps). A job must be safe to run twice (it can run again by itself), and `@job(timeout=...)` (600 s by default) stops one that hangs. [The submitted jobs guide](../submitted-jobs.md) has cancelling, shutdown, leases and writing your own queue. `examples/jobs` runs it, and `takeover.py` kills a worker mid-job. For an event that must make only one job, see [one job for one event](one-job-for-one-event.md).

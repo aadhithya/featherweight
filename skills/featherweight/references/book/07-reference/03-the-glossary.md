@@ -23,7 +23,7 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **delivery count** | How many times a queue has delivered a message. Higher than one means it came back. [A job queue](../06-bring-your-own-storage/03-a-job-queue.md) |
 | **depth** | How far down a chain of launches an agent is: 1 at the top. `max_depth` limits it. [Sub-agents](../02-abilities/04-sub-agents.md) |
 | **event** | One record for each change of a job's status (`queued`, `running`, `succeeded`...), streamed as SSE. [Status and events](../03-jobs-and-pipelines/02-status-and-events.md) |
-| **execution** | How many times a worker has started a job: one, and one more for each takeover. Not an attempt. [Several workers](../05-in-production/02-several-workers.md) |
+| **execution** | One start of a job by a worker. A job has a new one each time it is started again: after a takeover, or after it was given back to the queue. Not an attempt. [Several workers](../05-in-production/02-several-workers.md) |
 | **extra** | An optional install: `featherweight[mcp]`, `[anthropic]`, `[openai]`, `[postgres]`, `[otel]`, or `[all]`. [Install](../01-your-first-agent/01-install-and-set-up.md) |
 | **hash** | A fingerprint, stored instead of the content: `agent_hash` (the whole declaration), `job_hash`, `input_hash`, `output_hash` and `identity_hash`. [What happened](../01-your-first-agent/04-what-happened.md) |
 | **history** | The messages of a chat. It is yours: featherweight keeps none. [Stopping and the conversation](../04-chat/03-stopping-and-the-conversation.md) |
@@ -56,6 +56,7 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **streaming agent** | An agent that streams its answer, for chat: a `StreamingAgent`. [A streaming agent](../04-chat/01-a-streaming-agent.md) |
 | **sub-agent** | An agent that another agent launches and waits for. Written `sub-agent` in prose, and `subagents` for the field that lists them. [Sub-agents](../02-abilities/04-sub-agents.md) |
 | **takeover** | Another worker taking a job whose worker died, as the same job with a higher execution. [Several workers](../05-in-production/02-several-workers.md) |
+| **trigger** | What caused a job (`Trigger(source, id, scheduled_for)`): `client.trigger` makes one job for it, however often it is called. Not a scheduler, and not an event of a job. [One job for one event](../../submitted-jobs.md#one-job-for-one-event-trigger) |
 | **tool** | A function an agent may call. [Tools](../02-abilities/01-tools.md) |
 | **trace context** | The W3C carrier of a trace (`traceparent`) that travels in a queue message, so that a worker's span joins the trace of the client. [Observability](../05-in-production/04-observability.md) |
 | **worker** | `JobWorker`: the process that takes jobs from a queue and runs them. [Submit and a worker](../05-in-production/01-submit-and-a-worker.md) |

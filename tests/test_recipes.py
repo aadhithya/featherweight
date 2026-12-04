@@ -620,6 +620,43 @@ async def test_a_worker_runs_the_job_that_was_submitted(recipes, capsys):
     assert capsys.readouterr().out.splitlines() == ["queued", "running", "succeeded", "shouted='HELLO'"]
 
 
+# one job for one event
+
+
+async def test_one_event_makes_one_job_and_a_failed_send_is_finished_by_the_next_call(recipes, capsys):
+    ns = await run_recipe("one-job-for-one-event.md")
+
+    assert capsys.readouterr().out.splitlines() == [
+        "same email, same job: True",
+        "same run, same job: True",
+        "next week, same job: False",
+        "SUCCESS",
+        "SUCCESS",
+        "SUCCESS",
+    ]
+    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+        queue = featherweight.SqliteQueue(db)
+        client = featherweight.JobClient(db, queue)
+        send = queue.enqueue
+
+        async def refuse(message):
+            raise ConnectionError("the queue is down")
+
+        queue.enqueue = refuse
+        with pytest.raises(ConnectionError):
+            await ns["on_email"](client, "u2", "msg-7", "other")
+        queue.enqueue = send
+        # another mailbox with the same message id has a job of its own, and the next call queues it
+        job_id = await ns["on_email"](client, "u2", "msg-7", "other")
+        assert job_id != await ns["on_email"](client, "u1", "msg-7", "the numbers")
+        row = await client.status(job_id)
+        assert row.status is featherweight.Status.INIT and row.queued_at is not None
+        delivery = await queue.receive(1.0)
+        assert delivery is not None and delivery.message.job_id == job_id
+        assert delivery.message.input == {"text": "other"}
+        assert await queue.receive(0.05) is None  # the repeated calls sent nothing
+
+
 # a result store of your own
 
 

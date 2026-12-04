@@ -109,7 +109,8 @@ there is no job span, and your spans are simply roots.
 
 A job that a client submits and a worker runs is one trace. `JobClient(db, queue, observers=[OTelObserver()])` puts the W3C trace
 context in the message, and the worker's job span joins it. Both sides need an observer; the context travels in the message only,
-and is stored in no table.
+and is stored in no table. Observers hear `submitted` before each message is sent, so a [`trigger`](submitted-jobs.md#one-job-for-one-event-trigger) that is called again and sends
+again is heard again, with the same job id.
 
 ## Evaluation
 
