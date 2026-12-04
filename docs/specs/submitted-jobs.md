@@ -322,7 +322,8 @@ behaviours would be hard to follow. The common steps (validating the input and t
 | The send fails | the job is `FAILED` | the job stays `INIT` |
 | Calling again | another job | finishes the same job, or raises `JobAlreadyExists` |
 
-`submit` otherwise stays as it is: the rules below are for jobs made by `trigger`.
+`submit` otherwise stays as it is: the rules below are for jobs made by `trigger`. One thing is shared: **`submit` sets `queued_at` too**, after a send that worked, so the column means the same for every job. Nothing retries or
+behaves differently by it for a `submit` job.
 
 ### What the statuses mean
 
