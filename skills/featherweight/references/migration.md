@@ -80,6 +80,17 @@ of deliveries and your dead-letter handling. `client.fail` returns `False` for a
 - `worker.run()` no longer raises when `receive`, `ack` or `nack` fails: it logs and goes on. If a supervisor restarted your worker on that error, alert on the logs `worker_receive_failed`, `worker_ack_failed` and `worker_nack_failed`.
 - A takeover of a job whose cancel was requested does not run it, and the unfinished attempts of a lost execution are now `CANCELLED`, not left `RUNNING`.
 
+**A job's final status is retried, and a job in your process is not left unfinished.** No code changes, but check what relied on the old behaviour:
+
+- The write of `SUCCESS`, `FAILED` or `CANCELLED` is tried 4 times, 2 seconds apart, so with a database that is down, `run_job` raises and a worker gives the job
+  back some seconds later than before, and `worker.stop` can take that much longer than its `grace`.
+- A task of `run_job` that is cancelled while the final status is written is cancelled after the write.
+- Where an error left a job of `run_job` (or a background job that runs here) `RUNNING` or `INIT`, it is now `FAILED`; `run_job` still raises. If you had a script
+  that cleaned such rows up, it finds fewer.
+- A background job that runs here whose record cannot be finished is reported to its parent as `FAILED`, where the parent waited for ever.
+
+A plain `runner.run` can still leave an attempt `RUNNING` when its run log fails.
+
 **`JobQueue.nack` takes no `requeue`** ([why](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#nack-gives-the-message-back)). It is `nack(delivery)`, and it
 always gives the message back: it is delivered again after a pause. `ack` is the only way a receiver removes a message.
 

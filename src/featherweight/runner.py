@@ -26,7 +26,7 @@ from langchain_core.tools import BaseTool, tool
 from pydantic import ValidationError
 
 from featherweight import config
-from featherweight.background import BackgroundChildren, BackgroundResults, background_result_message
+from featherweight.background import BackgroundChildren, BackgroundResults, background_result_message, wait_for_child
 from featherweight.context import (
     CURRENT_ATTEMPT_ID,
     CURRENT_IDENTITY,
@@ -36,6 +36,7 @@ from featherweight.context import (
     RunContext,
 )
 from featherweight.db import (
+    FINAL,
     AttemptFinish,
     AttemptRecord,
     AttemptRow,
@@ -1360,13 +1361,13 @@ class AgentRunner:
             except ValidationError as exc:
                 return f"The input for '{agent_name}' is not valid: {exc}. Check `get_agent_schema` and try again."
             try:
-                job_id = await self._start_background(entry, declared, child_input, context)
+                job_id, task = await self._start_background(entry, declared, child_input, context)
             except Exception as exc:  # a refusing queue, a database that fails: the model reads it, the run goes on
                 logger.exception(
                     "background_start_failed agent=%s parent_attempt_id=%s", agent_name, context.attempt_id
                 )
                 return f"'{agent_name}' could not be started ({type(exc).__name__}). Carry on without it."
-            children.add(job_id)
+            children.add(job_id, task)
             return json.dumps({"status": "STARTED", "agent": agent_name, "job_id": job_id})
 
         tools: list[BaseTool] = [launch_agent] if can_launch else []
@@ -1393,8 +1394,11 @@ class AgentRunner:
             return await background_result_message(self.background.db, self.background.results, job_id)
         return await background_result_message(self.db, self.results, job_id)
 
-    async def _start_background(self, entry: Any, declared: Any, child_input: Any, context: RunContext) -> str:
-        """Start the child as a job of its own and return its id: on a worker, through the client, or here, as a task."""
+    async def _start_background(
+        self, entry: Any, declared: Any, child_input: Any, context: RunContext
+    ) -> "tuple[str, asyncio.Task[Any] | None]":
+        """Start the child as a job of its own: on a worker, through the client, or here, as a task. Returns its id, and its task
+        when it runs here."""
         parent = context.attempt_id
         tool_call_id = CURRENT_TOOL_CALL_ID.get()  # set by the callback of the tool that is running: for the trace only
         task: asyncio.Task[Any] | None = None
@@ -1443,8 +1447,8 @@ class AgentRunner:
             placement,
             parent,
         )
-        self._announce_background(parent, job_id, declared.name)
-        return job_id
+        self._announce_background(parent, job_id, declared.name, task)
+        return job_id, task
 
     async def _run_background(
         self, declared: Any, job_id: str, child_input: Any, identity: Any, trace_context: dict[str, str] | None = None
@@ -1467,31 +1471,33 @@ class AgentRunner:
         except Exception:
             logger.exception("background_failed job_id=%s", job_id)
 
-    def _announce_background(self, attempt_id: str, job_id: str, agent: str) -> None:
+    def _announce_background(self, attempt_id: str, job_id: str, agent: str, task: "asyncio.Task[Any] | None") -> None:
         """On the stream of a chat run that is open: `background_started` now, and `background_finished` when the child's
-        job is final. Metadata only: the application reads the result itself, from its store."""
+        job is final, or its task here is done. Metadata only: the application reads the result itself, from its store."""
         emit = self._emitters.get(attempt_id)
         if emit is None:
             return  # not a streamed run, or its stream has ended
         emit(CustomEvent(name="background_started", value={"job_id": job_id, "agent": agent}))
-        watcher = asyncio.create_task(self._watch_background(attempt_id, job_id, agent))
+        watcher = asyncio.create_task(self._watch_background(attempt_id, job_id, agent, task))
         self._watchers.setdefault(attempt_id, []).append(watcher)
 
-    async def _watch_background(self, attempt_id: str, job_id: str, agent: str) -> None:
-        from featherweight.events import wait_for_job  # events.py imports the database, as this module does
-
+    async def _watch_background(
+        self, attempt_id: str, job_id: str, agent: str, task: "asyncio.Task[Any] | None"
+    ) -> None:
         db = self.background.db if self.background is not None else self.db
         try:
-            row = await wait_for_job(db, job_id)
+            row = await wait_for_child(db, job_id, task)
         except Exception:
             logger.exception("background_watch_failed job_id=%s", job_id)
             return
         emit = self._emitters.get(attempt_id)
         if emit is not None:  # the stream is still open; after it ended the application follows the job's own events
+            # A record that is not final is of a task that is over: a child that failed
+            status = row.status if row.status in FINAL else Status.FAILED
             emit(
                 CustomEvent(
                     name="background_finished",
-                    value={"job_id": job_id, "agent": agent, "status": row.status.value, "error_type": row.error_type},
+                    value={"job_id": job_id, "agent": agent, "status": status.value, "error_type": row.error_type},
                 )
             )
 

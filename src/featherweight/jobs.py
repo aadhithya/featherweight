@@ -15,7 +15,7 @@ from typing import Any, ClassVar, Generic, TypeVar, get_type_hints, overload
 from pydantic import BaseModel, ConfigDict
 
 from featherweight.context import CURRENT_JOB_EXECUTION, IN_BACKGROUND_JOB
-from featherweight.db import JobLost, JobOwner, is_run_log_error, new_id, run_log_call
+from featherweight.db import FINAL, Database, JobLost, JobOwner, is_run_log_error, new_id, run_log_call
 from featherweight.fingerprint import agent_hash, error_fields, input_hash, job_hash
 from featherweight.models import AgentBase, AgentInput, AgentResult, Status
 from featherweight.observers import Entered, JobEnd, JobStart
@@ -29,6 +29,9 @@ MAX_ERROR_CHARS = 2000
 JOB_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")  # use `fullmatch`: `$` also matches before a trailing newline
 
 DEFAULT_JOB_TIMEOUT = 600.0  # seconds: ten minutes
+
+FINAL_WRITE_TRIES = 4  # the write of a job's final status: the first try, and three more
+FINAL_WRITE_PAUSE = 2.0  # seconds between two tries
 
 
 class JobTimeout(TimeoutError):
@@ -224,6 +227,99 @@ class InvalidJobOutput(Exception):
     """A job returned something that is not an instance of its output model."""
 
 
+async def _not_cut_off(write: Awaitable[None]) -> None:
+    """Await a write of a job's end, which a cancellation does not cut off: the cancellation is raised once the write is over. If
+    the write itself failed, its error is raised, and not the cancellation."""
+    task = asyncio.ensure_future(write)
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait([task])  # which does not cancel the task when this one is cancelled
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    task.result()
+    if cancelled is not None:
+        raise cancelled
+
+
+async def write_final_status(
+    db: Database,
+    job_id: str,
+    status: Status,
+    *,
+    owner: JobOwner | None,
+    error_type: str | None = None,
+    error_hash: str | None = None,
+) -> None:
+    """Write the final status of a job that ran, trying `FINAL_WRITE_TRIES` times, `FINAL_WRITE_PAUSE` seconds apart. Before
+    each new try the job is read: if an earlier write went through (and only its answer was lost), there is nothing more to do,
+    where a second write would find the job not `RUNNING` and raise `JobLost`. A read that fails uses up the try. `LookupError`,
+    `ValueError` and `JobLost` are answers of the `Database`, and are not tried again. The last error is raised, as it is.
+
+    A cancellation during the tries or the pauses does not stop them: it is raised when they are over."""
+
+    async def write() -> None:
+        for attempt in range(1, FINAL_WRITE_TRIES + 1):
+            try:
+                if attempt > 1:
+                    row = await db.get_job(job_id)
+                    if (
+                        row is not None
+                        and row.status is status
+                        and (owner is None or (row.worker_id, row.executions) == (owner.worker_id, owner.executions))
+                    ):
+                        return
+                await db.set_job_status(job_id, status, error_type=error_type, error_hash=error_hash, owner=owner)
+                return
+            except (LookupError, ValueError, JobLost):
+                raise
+            except Exception as exc:
+                if attempt == FINAL_WRITE_TRIES:
+                    raise
+                logger.warning(
+                    "job_status_not_written job_id=%s status=%s try=%d/%d error_type=%s",
+                    job_id,
+                    status.value,
+                    attempt,
+                    FINAL_WRITE_TRIES,
+                    type(exc).__name__,
+                )
+                await asyncio.sleep(FINAL_WRITE_PAUSE)
+
+    with run_log_call():
+        await _not_cut_off(write())
+
+
+async def _fail_unfinished(db: Database, job_id: str, worker_id: str, owner: JobOwner | None, error: Exception) -> None:
+    """Mark `FAILED` a job in this process that `error` left unfinished. It is tried once: if that fails too, it is logged and
+    the job stays as it is. `owner` is None when the error came before the execution was known: the job is then read first, and
+    only one that this call started, or that nobody did (`INIT`), is failed. It never raises an error of its own."""
+    error_type, error_hash = error_fields(error)
+
+    async def write() -> None:
+        try:
+            current = owner
+            if current is None:
+                row = await db.get_job(job_id)
+                if row is None or row.status in FINAL:
+                    return
+                if row.status is Status.INIT:  # it was never started
+                    if await db.fail_queued_job(job_id, error_type, error_hash):
+                        logger.error("job_failed job_id=%s error_type=%s: it was left unfinished", job_id, error_type)
+                    return
+                if row.worker_id != worker_id:
+                    return
+                current = JobOwner(worker_id=worker_id, executions=row.executions)
+            await db.set_job_status(job_id, Status.FAILED, error_type=error_type, error_hash=error_hash, owner=current)
+            logger.error("job_failed job_id=%s error_type=%s: it was left unfinished", job_id, error_type)
+        except JobLost:
+            logger.info("job_not_failed job_id=%s: it has ended, or is another's", job_id)
+        except Exception:
+            logger.exception("job_left_unfinished job_id=%s: it could not be marked FAILED", job_id)
+
+    await _not_cut_off(write())
+
+
 async def execute_job(
     runner: AgentRunner,
     job: type[Job],
@@ -237,6 +333,7 @@ async def execute_job(
     lost: Callable[[], bool] | None = None,
     identity: Any = None,
     let_run_log_errors_out: bool = False,
+    ending: Callable[[], None] | None = None,
 ) -> JobOutcome[BaseModel]:
     """Run a job that has been started (its row is `RUNNING`), keep its result and set its final status. This is the one function
     that runs a job, for `run_job` (in your process) and for the worker, so that the two cannot differ: the same row, hashes,
@@ -255,7 +352,11 @@ async def execute_job(
     job was lost (`lost()` says so) writes nothing to the job either.
 
     `let_run_log_errors_out` is the worker's: an error of the run log while the job runs is then not an outcome of the job. It is
-    raised (the observers' scope ends with its error type), and the worker gives the job back."""
+    raised (the observers' scope ends with its error type), and the worker gives the job back.
+
+    The write of the final status is retried (`write_final_status`); an error that it still raises comes out of this function.
+    `ending` is the worker's too: it is called before the `SUCCESS` or `FAILED` of the job is written, so that the worker stops
+    cancelling its task."""
     observers = runner._observers
     scope: Entered | None = None
     with run_log_call():
@@ -281,7 +382,7 @@ async def execute_job(
         token = IN_BACKGROUND_JOB.set(True) if in_background else None  # what it runs cannot start background jobs
         try:
             outcome, error_type = await _execute(
-                runner, job, job_id, job_input, results, on_cancel, owner, identity, let_run_log_errors_out
+                runner, job, job_id, job_input, results, on_cancel, owner, identity, let_run_log_errors_out, ending
             )
         finally:
             if token is not None:
@@ -336,6 +437,7 @@ async def _execute(
     owner: JobOwner | None,
     identity: Any = None,
     let_run_log_errors_out: bool = False,
+    ending: Callable[[], None] | None = None,
 ) -> tuple[JobOutcome[BaseModel], str | None]:
     """The run itself, and the type of the error if it failed."""
     logger.info("job_started job_id=%s job=%s", job_id, job.name)
@@ -371,8 +473,7 @@ async def _execute(
         if on_cancel is not None:
             await on_cancel()
         else:
-            with run_log_call():
-                await runner.db.set_job_status(job_id, Status.CANCELLED, owner=owner)
+            await write_final_status(runner.db, job_id, Status.CANCELLED, owner=owner)
             logger.warning("job_cancelled job_id=%s job=%s", job_id, job.name)
         raise
     except JobLost:
@@ -382,14 +483,16 @@ async def _execute(
             raise  # not an error of the job: the worker gives the job back
         error = f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]
         error_type, error_hash = error_fields(exc)  # the text is returned and logged, not kept
-        with run_log_call():
-            await runner.db.set_job_status(
-                job_id, Status.FAILED, error_type=error_type, error_hash=error_hash, owner=owner
-            )
+        if ending is not None:
+            ending()
+        await write_final_status(
+            runner.db, job_id, Status.FAILED, owner=owner, error_type=error_type, error_hash=error_hash
+        )
         logger.error("job_failed job_id=%s job=%s error=%s", job_id, job.name, error, exc_info=exc)
         return JobOutcome[BaseModel](job_id=job_id, status=Status.FAILED, error=error), error_type
-    with run_log_call():
-        await runner.db.set_job_status(job_id, Status.SUCCESS, owner=owner)
+    if ending is not None:
+        ending()
+    await write_final_status(runner.db, job_id, Status.SUCCESS, owner=owner)
     logger.info("job_finished job_id=%s job=%s status=SUCCESS", job_id, job.name)
     return JobOutcome[BaseModel](job_id=job_id, status=Status.SUCCESS, result=output), None
 
@@ -449,17 +552,32 @@ async def run_job(
     # The same compare-and-set step as the worker's. A job run in your process has an owner (this call) and no lease: nothing
     # renews one, and nobody else takes it over, so there is no lease to lose.
     worker_id = f"process-{new_id()}"
-    with run_log_call():
-        taken = await db.start_job(job_id, worker_id=worker_id)
-    if not taken:
+    owner: JobOwner | None = None
+    try:
         with run_log_call():
-            row = await db.get_job(job_id)
-        status = row.status if row is not None else Status.FAILED
-        logger.info("job_not_started job_id=%s status=%s", job_id, status.value)
-        return JobOutcome[Any](job_id=job_id, status=status, error=f"The job is {status.value}, so it did not run")
+            taken = await db.start_job(job_id, worker_id=worker_id)
+        if taken:
+            with run_log_call():
+                started = await db.get_job(job_id)
+            if started is not None:
+                owner = JobOwner(worker_id=worker_id, executions=started.executions)
+            return await execute_job(
+                runner,
+                declared,
+                job_id,
+                input,
+                runner.results,
+                owner=owner,
+                trace_context=trace_context,
+                identity=identity,
+            )
+    except JobLost:
+        raise  # it is not ours any more: nothing is written to it
+    except Exception as exc:  # nothing else will finish a job in this process
+        await _fail_unfinished(db, job_id, worker_id, owner, exc)
+        raise
     with run_log_call():
-        started = await db.get_job(job_id)
-    owner = JobOwner(worker_id=worker_id, executions=started.executions) if started is not None else None
-    return await execute_job(
-        runner, declared, job_id, input, runner.results, owner=owner, trace_context=trace_context, identity=identity
-    )
+        row = await db.get_job(job_id)
+    status = row.status if row is not None else Status.FAILED
+    logger.info("job_not_started job_id=%s status=%s", job_id, status.value)
+    return JobOutcome[Any](job_id=job_id, status=status, error=f"The job is {status.value}, so it did not run")

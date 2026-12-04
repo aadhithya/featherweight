@@ -46,6 +46,12 @@ behaviour changes), the timeout 600 seconds (a job that runs longer fails with `
 A **job** is a pipeline declared as a class with typed input and output, like an agent. It runs in your process with `run_job`, or on a worker ([submitted jobs](submitted-jobs.md)), and it is the same job either way. `run_job` creates it, marks it `RUNNING`,
 runs it and marks it `SUCCESS`, or `FAILED` with the error. A job that raises comes back as a failed `JobOutcome`, not an exception.
 
+**If the database fails as a job ends,** the write of its final status is tried 4 times, 2 seconds apart, in your process and on a worker, before anything else
+happens (a task that is cancelled meanwhile is cancelled once the tries are over). If `run_job` still cannot write it, it marks the job `FAILED` (tried once) and
+raises the database's error, and the same for any error that would leave the job unfinished. If even that fails, the row stays `RUNNING` and the log says
+`job_left_unfinished`. A worker gives such a job [back to the queue](submitted-jobs.md#running-a-worker) instead. A plain `runner.run` outside a job has no such
+recovery: when its run log fails it raises, and its attempt can stay `RUNNING`.
+
 ```python
 from featherweight import AgentRunner, JobContext, job, run_job
 

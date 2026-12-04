@@ -122,13 +122,16 @@ await worker.stop(grace=30)
   runs again after the queue's pause. If it cannot even be put back, the message is left alone and the job is taken over once its lease ends. An error from your job's own code, or from your result store, fails the job.
   featherweight knows its own database calls: a call that your code makes to a database is your code's error. If your job catches a run log error that comes out of `ctx.run`, it has handled it, so let it through
   unless you mean that. `run_job` has no queue, so there the job is `FAILED`.
+- **The final status is retried first.** The write of `SUCCESS`, `FAILED` or `CANCELLED` is tried 4 times, 2 seconds apart, and the job is given back only if
+  all fail. A job that is writing its `SUCCESS` or `FAILED` is no longer cancelled.
 - **A queue that fails does not stop the worker.** An error of `receive`, `ack` or `nack` is logged (`worker_receive_failed`, `worker_ack_failed`, `worker_nack_failed`) and the worker goes on: after a failed
   `receive` it waits `FTW_WORKER_RECEIVE_TIMEOUT` and asks again. `worker.run()` does not raise for them, so watch the logs.
 - The result is written to your result store, keyed by the job id, the job hash and the input hash. If it cannot be written, the job fails.
 - While it runs jobs, the worker holds a **lease** on each (`FTW_JOB_LEASE`, 60 seconds) and renews it, and the queue's lease of the message, every third of
   it (`FTW_HEARTBEAT`). A worker that finds a job taken from it stops that job at once and writes nothing more to it. A job must be safe to run twice.
 - On `stop`, the worker takes no new messages, waits up to `grace` seconds, then cancels what is left, `nack`s those messages and
-  sets those jobs back to `INIT`, so they run again after the queue's pause (`SqliteQueue`: `FTW_QUEUE_NACK_DELAY`, 30 seconds).
+  sets those jobs back to `INIT`, so they run again after the queue's pause (`SqliteQueue`: `FTW_QUEUE_NACK_DELAY`, 30 seconds). A job that is writing its final status
+  is waited for instead, which can take a few seconds past `grace` when the database is failing.
 
 ### Jobs that are not declared in code
 

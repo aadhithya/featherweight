@@ -7,6 +7,9 @@ call that started it (a provider rejects a tool result with no call), so it come
     { the output, as JSON }
     </background_result>
 
+A child that runs here has ended when its record is final **or its task is done**; a task that is done with a record that is not
+final (the database failed when the job was finished) is a child that failed.
+
 While the parent's loop runs, `BackgroundResults` adds the message of each child that has finished before the parent's next model call, once
 for each, after the results of the round's tool calls. A run that is not a chat also *waits*: when its model would end the run while a child is
 still running, it waits for the child, adds its result, and lets the model go on. A chat turn does not wait: the application does it (see
@@ -47,6 +50,34 @@ async def _stored_output(results: ResultStore | None, row: JobRow) -> str | None
     return None if stored is None else json.dumps(stored)
 
 
+def _tag(attributes: dict[str, str]) -> str:
+    """The opening of a `<background_result>` message, without its end."""
+    return "<background_result " + " ".join(f'{k}="{html.escape(v, quote=True)}"' for k, v in attributes.items())
+
+
+async def wait_for_child(db: Database, job_id: str, task: "asyncio.Task[Any] | None") -> JobRow:
+    """The row of a child once it has ended: when its record is final, or, for a child that runs here (`task`), when its task is
+    done, whichever comes first. A row that is not final then is of a child that failed. Ending the wait never cancels the
+    task."""
+    if task is None:  # on a worker: only its record says
+        return await wait_for_job(db, job_id)
+    record = asyncio.ensure_future(wait_for_job(db, job_id))
+    try:
+        await asyncio.wait([record, task], return_when=asyncio.FIRST_COMPLETED)
+        if record.done() and record.exception() is None:
+            return record.result()
+        if record.done():  # the record cannot be followed: the task says when it ends
+            logger.warning("background_record_unfollowed job_id=%s", job_id, exc_info=record.exception())
+        await asyncio.wait([task])
+    finally:
+        record.cancel()
+        await asyncio.gather(record, return_exceptions=True)
+    row = await db.get_job(job_id)
+    if row is None:
+        raise LookupError(f"No such job: {job_id}")
+    return row
+
+
 async def background_result_message(db: Database, results: ResultStore | None, job_id: str) -> HumanMessage:
     """The user message that tells a model how a background job ended: its status, the type of its error if it failed, and its output
     if it succeeded (read from the result store). A job that succeeded and whose result is gone says `output="missing"`. `LookupError`
@@ -60,7 +91,7 @@ async def background_result_message(db: Database, results: ResultStore | None, j
     output = await _stored_output(results, row) if row.status is Status.SUCCESS else None
     if row.status is Status.SUCCESS and output is None:
         attributes["output"] = "missing"
-    opening = "<background_result " + " ".join(f'{k}="{html.escape(v, quote=True)}"' for k, v in attributes.items())
+    opening = _tag(attributes)
     if output is None:
         return HumanMessage(content=opening + " />")
     return HumanMessage(content=f"{opening}>\n{output}\n</background_result>")
@@ -77,9 +108,20 @@ class BackgroundChildren:
         self.started: list[str] = []
         self.injected: set[str] = set()  # the children whose result was given to the model
         self._final: set[str] = set()  # the children known to have ended
+        self._tasks: dict[str, asyncio.Task[Any]] = {}  # the tasks of the children that run here
 
-    def add(self, job_id: str) -> None:
+    def add(self, job_id: str, task: "asyncio.Task[Any] | None" = None) -> None:
+        """A child that was started: its job, and its task when it runs here."""
         self.started.append(job_id)
+        if task is not None:
+            self._tasks[job_id] = task
+
+    async def _read(self, job_id: str) -> tuple[JobRow | None, bool]:
+        """The row of a child, and whether the child has ended: its record is final, or its task is done."""
+        task = self._tasks.get(job_id)
+        done = task is not None and task.done()  # asked before the read: a task that is done writes nothing after it
+        row = await self.db.get_job(job_id)
+        return row, row is not None and (done or row.status in FINAL)
 
     async def live(self) -> int:
         """How many of the children have not ended."""
@@ -88,8 +130,8 @@ class BackgroundChildren:
             if job_id in self._final:
                 continue
             with run_log_call():
-                row = await self.db.get_job(job_id)
-            if row is not None and row.status in FINAL:
+                row, ended = await self._read(job_id)
+            if ended:
                 self._final.add(job_id)
             elif row is not None:
                 live += 1
@@ -105,12 +147,17 @@ class BackgroundChildren:
         messages: list[HumanMessage] = []
         try:
             for job_id in self.outstanding():
-                row = await self.db.get_job(job_id)
-                if row is None or row.status not in FINAL:
+                row, ended = await self._read(job_id)
+                if row is None or not ended:
                     continue
                 self._final.add(job_id)
                 self.injected.add(job_id)  # before it is built: a message is given once, whatever happens next
-                messages.append(await background_result_message(self.db, self.results, job_id))
+                if row.status in FINAL:
+                    messages.append(await background_result_message(self.db, self.results, job_id))
+                else:  # its task is over and its record was never finished: a child that failed
+                    logger.warning("background_child_unfinished job_id=%s status=%s", job_id, row.status.value)
+                    failed = {"job_id": job_id, "agent": row.name, "status": Status.FAILED.value}
+                    messages.append(HumanMessage(content=_tag(failed) + " />"))
         except Exception:
             logger.exception("background_collect_failed")
         return messages
@@ -124,7 +171,10 @@ class BackgroundChildren:
         if slot is not None:
             slot.leave()
         try:
-            waiters = [asyncio.ensure_future(wait_for_job(self.db, job_id)) for job_id in self.outstanding()]
+            waiters = [
+                asyncio.ensure_future(wait_for_child(self.db, job_id, self._tasks.get(job_id)))
+                for job_id in self.outstanding()
+            ]
             try:
                 await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
             finally:
