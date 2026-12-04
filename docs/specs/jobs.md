@@ -36,12 +36,13 @@ process or on a worker. `run_job(runner, job, input, *, job_id=None, resume_from
 
 - `job` is a `Job` class, or a plain (non-streaming) agent class, as for `submit`; the input must be an instance of its input model
   (`TypeError` otherwise). A plain function is not a job: `@job` makes one from it.
-- A job that raises is a **failed outcome**, not an exception. The error is `ExceptionType: message`, up to 2,000 characters.
+- A job that raises is a **failed outcome**, not an exception. The error is `ExceptionType: message`, up to 2,000 characters. On a worker, an error of the run log is not the job's: the job is given back
+  ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)). In `run_job` it fails the job like any error.
 - A cancelled task marks the job `CANCELLED` and re-raises the cancellation.
 - **The write of a final status is retried** (designed, not built): `SUCCESS`, `FAILED` and `CANCELLED`, in your process and on a worker, a few times, a few
   seconds apart (the numbers are set when it is built; there is no setting). Before each retry the job is read: if the earlier write went through,
   there is nothing more to do (a second write would find the job not `RUNNING` and report it lost). Only this write is retried: others, such as
-  creating a job, are not safe to repeat. It needs nothing new of a `Database`.
+  creating a job, are not safe to repeat. It needs nothing new of a `Database`. (Until then, a worker gives back a job whose final status it could not write.)
 - **If the final status cannot be written** after that (designed, not built), a job in your process (`run_job`, or a background job that runs here) is marked `FAILED`
   instead, tried once; the error is raised as before. The same holds for any error that leaves such a job unfinished, as a database read before it starts. If that write fails too, it is logged and the row stays `RUNNING`. A job on a worker is not
   failed for this: it is put back to run again ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)).
@@ -146,7 +147,7 @@ parent and `(job_id, agent_hash, input_hash)` (the lookup for reuse) keep the qu
 | `RUNNING` | The pipeline runs | Holds a slot and runs |
 | `SUCCESS` | The pipeline returned | The output validated |
 | `FAILED` | The pipeline raised, or was cancelled | The attempt failed |
-| `CANCELLED` | The task running the pipeline was cancelled (`run_job`), or the job was cancelled before it ran | The attempt was cancelled: the task that awaited it was cancelled, a launched agent whose parent was, or a [streaming](streaming.md) run that was stopped |
+| `CANCELLED` | The task running the pipeline was cancelled (`run_job`), or the job was cancelled before it ran | The attempt was cancelled: the task that awaited it was cancelled, a launched agent whose parent was, or a [streaming](streaming.md) run that was stopped. Or its execution was lost and it was never finished ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)) |
 
 `finish_attempt` accepts only a terminal status (`SUCCESS`, `FAILED` or `CANCELLED`).
 

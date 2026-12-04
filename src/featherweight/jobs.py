@@ -15,7 +15,7 @@ from typing import Any, ClassVar, Generic, TypeVar, get_type_hints, overload
 from pydantic import BaseModel, ConfigDict
 
 from featherweight.context import CURRENT_JOB_EXECUTION, IN_BACKGROUND_JOB
-from featherweight.db import JobLost, JobOwner, new_id
+from featherweight.db import JobLost, JobOwner, is_run_log_error, new_id, run_log_call
 from featherweight.fingerprint import agent_hash, error_fields, input_hash, job_hash
 from featherweight.models import AgentBase, AgentInput, AgentResult, Status
 from featherweight.observers import Entered, JobEnd, JobStart
@@ -236,6 +236,7 @@ async def execute_job(
     owner: JobOwner | None = None,
     lost: Callable[[], bool] | None = None,
     identity: Any = None,
+    let_run_log_errors_out: bool = False,
 ) -> JobOutcome[BaseModel]:
     """Run a job that has been started (its row is `RUNNING`), keep its result and set its final status. This is the one function
     that runs a job, for `run_job` (in your process) and for the worker, so that the two cannot differ: the same row, hashes,
@@ -251,10 +252,14 @@ async def execute_job(
     `owner` (who started the job) makes every write to the job conditional on it still being the owner, in the statement itself.
     A write that finds the job taken from it raises `JobLost` and writes nothing: this function lets it through (the observers'
     scope ends with error type `JobLost`, for tracing only) and the caller drops the job. A task that is cancelled because the
-    job was lost (`lost()` says so) writes nothing to the job either."""
+    job was lost (`lost()` says so) writes nothing to the job either.
+
+    `let_run_log_errors_out` is the worker's: an error of the run log while the job runs is then not an outcome of the job. It is
+    raised (the observers' scope ends with its error type), and the worker gives the job back."""
     observers = runner._observers
     scope: Entered | None = None
-    row = await runner.db.get_job(job_id)
+    with run_log_call():
+        row = await runner.db.get_job(job_id)
     in_background = row is not None and row.parent_attempt_id is not None  # started as a background job
     if observers:
         scope = await observers.enter(
@@ -275,7 +280,9 @@ async def execute_job(
     try:
         token = IN_BACKGROUND_JOB.set(True) if in_background else None  # what it runs cannot start background jobs
         try:
-            outcome, error_type = await _execute(runner, job, job_id, job_input, results, on_cancel, owner, identity)
+            outcome, error_type = await _execute(
+                runner, job, job_id, job_input, results, on_cancel, owner, identity, let_run_log_errors_out
+            )
         finally:
             if token is not None:
                 IN_BACKGROUND_JOB.reset(token)
@@ -289,6 +296,10 @@ async def execute_job(
     except JobLost:
         if scope is not None:
             await scope.leave(JobEnd(status=Status.FAILED, error_type="JobLost"))
+        raise
+    except Exception as exc:  # not an outcome of the job (the run log failed): for tracing only
+        if scope is not None:
+            await scope.leave(JobEnd(status=Status.FAILED, error_type=type(exc).__name__))
         raise
     if scope is not None:
         await scope.leave(
@@ -324,6 +335,7 @@ async def _execute(
     on_cancel: Callable[[], Awaitable[None]] | None,
     owner: JobOwner | None,
     identity: Any = None,
+    let_run_log_errors_out: bool = False,
 ) -> tuple[JobOutcome[BaseModel], str | None]:
     """The run itself, and the type of the error if it failed."""
     logger.info("job_started job_id=%s job=%s", job_id, job.name)
@@ -337,11 +349,14 @@ async def _execute(
         if not isinstance(output, job.output_model):
             raise InvalidJobOutput(f"{job.name} returned {type(output).__name__}, not {job.output_model.__name__}")
         if results is not None:  # the output is the job's product: if it cannot be kept, the job fails
-            if owner is not None and not await runner.db.owns_job(job_id, owner):
+            with run_log_call():
+                owned = owner is None or await runner.db.owns_job(job_id, owner)
+            if not owned:
                 # Not atomic with the write below (the store is the user's), so a very small window remains: for the same input
                 # the later write wins. Better than writing a result for a job that another worker has taken.
                 raise JobLost(f"Job {job_id} is not owned by {owner} any more")
-            row = await runner.db.get_job(job_id)
+            with run_log_call():
+                row = await runner.db.get_job(job_id)
             if row is not None and row.job_hash and row.job_hash != job.job_hash():
                 logger.warning(
                     "job_hash_differs job_id=%s: this process's %s is not the one that was submitted", job_id, job.name
@@ -356,18 +371,25 @@ async def _execute(
         if on_cancel is not None:
             await on_cancel()
         else:
-            await runner.db.set_job_status(job_id, Status.CANCELLED, owner=owner)
+            with run_log_call():
+                await runner.db.set_job_status(job_id, Status.CANCELLED, owner=owner)
             logger.warning("job_cancelled job_id=%s job=%s", job_id, job.name)
         raise
     except JobLost:
         raise  # not an error of the job: it is not ours any more, and nothing is written to it
     except Exception as exc:
+        if let_run_log_errors_out and is_run_log_error(exc):
+            raise  # not an error of the job: the worker gives the job back
         error = f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]
         error_type, error_hash = error_fields(exc)  # the text is returned and logged, not kept
-        await runner.db.set_job_status(job_id, Status.FAILED, error_type=error_type, error_hash=error_hash, owner=owner)
+        with run_log_call():
+            await runner.db.set_job_status(
+                job_id, Status.FAILED, error_type=error_type, error_hash=error_hash, owner=owner
+            )
         logger.error("job_failed job_id=%s job=%s error=%s", job_id, job.name, error, exc_info=exc)
         return JobOutcome[BaseModel](job_id=job_id, status=Status.FAILED, error=error), error_type
-    await runner.db.set_job_status(job_id, Status.SUCCESS, owner=owner)
+    with run_log_call():
+        await runner.db.set_job_status(job_id, Status.SUCCESS, owner=owner)
     logger.info("job_finished job_id=%s job=%s status=SUCCESS", job_id, job.name)
     return JobOutcome[BaseModel](job_id=job_id, status=Status.SUCCESS, result=output), None
 
@@ -415,23 +437,28 @@ async def run_job(
             "resumable=...)"
         )
     db = runner.db
-    job_id = job_id or await db.create_job(
-        declared.name,
-        resume_from=resume_from,
-        resumable=resumable,
-        job_version=declared.version,
-        job_hash=declared.job_hash(),
-        input_hash=input_hash(input),
-    )
+    with run_log_call():  # for a job that runs this one: these are calls of ours too
+        job_id = job_id or await db.create_job(
+            declared.name,
+            resume_from=resume_from,
+            resumable=resumable,
+            job_version=declared.version,
+            job_hash=declared.job_hash(),
+            input_hash=input_hash(input),
+        )
     # The same compare-and-set step as the worker's. A job run in your process has an owner (this call) and no lease: nothing
     # renews one, and nobody else takes it over, so there is no lease to lose.
     worker_id = f"process-{new_id()}"
-    if not await db.start_job(job_id, worker_id=worker_id):
-        row = await db.get_job(job_id)
+    with run_log_call():
+        taken = await db.start_job(job_id, worker_id=worker_id)
+    if not taken:
+        with run_log_call():
+            row = await db.get_job(job_id)
         status = row.status if row is not None else Status.FAILED
         logger.info("job_not_started job_id=%s status=%s", job_id, status.value)
         return JobOutcome[Any](job_id=job_id, status=status, error=f"The job is {status.value}, so it did not run")
-    started = await db.get_job(job_id)
+    with run_log_call():
+        started = await db.get_job(job_id)
     owner = JobOwner(worker_id=worker_id, executions=started.executions) if started is not None else None
     return await execute_job(
         runner, declared, job_id, input, runner.results, owner=owner, trace_context=trace_context, identity=identity

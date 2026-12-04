@@ -37,8 +37,10 @@ results = await runner.run_many(AgentClass, inputs, job_id=job_id)
 - `job_id` is optional. Runs of one pipeline share a job. Without one, the runs have no job.
 - `identity=` is who the run is for. Whether it is optional or required depends on the type the runner declares (`AgentRunner(db, identity_type=...)`): a declared type makes it required, a union with `None` allows none, and with nothing declared passing one is an error. `run`, `run_many` and `stream` take it. See [identity](identity.md#declaring-and-passing-it).
 - **Runtime failures are values.** `run` returns a `FAILED` result. It does not raise.
-- **A run log that fails is the exception, and a known limit:** `run` raises when a write of its own to the `Database` fails. An attempt that could not be
-  finished, or a run without a job that is cut off, stays `RUNNING`: with no job, nothing closes it later.
+- **A run log that fails is the exception, and a known limit:** `run` raises when a call of its own to the `Database` fails, with the database's own error. This holds for a
+  call of a launched agent too: its error comes out of the parent's run, and the parent's attempt is not failed or retried for it. An attempt that could not be
+  finished (and those above it), or a run without a job that is cut off, stays `RUNNING`: with no job, nothing closes it later. In a job on a worker, the error is not the job's: the job is given back, and
+  its attempts are closed ([how it is told apart](submitted-jobs.md#nack-gives-the-message-back)).
 - **Programming errors raise:** an input of the wrong type (`TypeError`), a `job_id` that does not exist, an identity that is missing, of the wrong type, or given when no type is declared (`TypeError`), and an identity that is not the one of the job: **a job is for one identity** (`ValueError`, [identity](identity.md#declaring-and-passing-it)). `run_many` checks the identity once, at the call, also for no inputs; `stream` checks the job's identity when the loop starts.
 - **A streaming agent** is not run with `run`: it raises `TypeError` and names `stream`. `stream(StreamingAgent, ChatInput, job_id=...)`
   returns a `StreamingRun` at once, whose events come as the model writes ([streaming agents](streaming.md)). It takes a
@@ -149,7 +151,7 @@ max_depth`):
 `input_json` is a **string**, because Gemini can reject a function parameter that is an object with no declared
 properties (checked with the real model).
 
-**Both tools always return text and never raise into the parent's run**, so that the model can read what happened:
+**Both tools return text for whatever happens to the child, and do not raise into the parent's run** (a [run log that fails](#running) is the exception), so that the model can read what happened:
 
 | Case | What comes back |
 |---|---|

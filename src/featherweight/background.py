@@ -23,7 +23,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import hook_config
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
-from featherweight.db import FINAL, Database, JobRow
+from featherweight.db import FINAL, Database, JobRow, run_log_call
 from featherweight.events import wait_for_job
 from featherweight.models import Status
 from featherweight.results import ResultKey, ResultStore
@@ -87,7 +87,8 @@ class BackgroundChildren:
         for job_id in self.started:
             if job_id in self._final:
                 continue
-            row = await self.db.get_job(job_id)
+            with run_log_call():
+                row = await self.db.get_job(job_id)
             if row is not None and row.status in FINAL:
                 self._final.add(job_id)
             elif row is not None:

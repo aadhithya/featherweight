@@ -168,25 +168,34 @@ waits for the idle time before it runs again.
 reads `FTW_QUEUE_NACK_DELAY` (one of [the settings](configuration.md#the-settings)), and `MemoryQueue(nack_delay=)` is an argument, as its lease is. `SqliteQueue`'s limit stays 3, with every delivery
 counted, so a job interrupted by three shutdowns is failed. `check_queue` waits for a `nack`ed message up to the lease it asked `make_queue` for, so a queue under test pauses no longer than that.
 
-**The worker's two rules** (the first is built, [#295](https://github.com/aadhithya/featherweight/issues/295); the second is designed, not built: until then a
-shutdown puts the job back to `INIT` and `nack`s, and an unexpected error only `nack`s the message, so a job that was already taken waits for its lease):
+**The worker's two rules** (built: the first [#295](https://github.com/aadhithya/featherweight/issues/295), the second [#298](https://github.com/aadhithya/featherweight/issues/298)):
 - **`ack` only when the job is over,** or the message has nothing left to do (its job is final or unknown, or it is [outdated](#a-second-message)). A message
   for a job that is `RUNNING`, here or elsewhere, is left alone, not acknowledged: it comes back, and if the job's lease has expired by then, a worker takes the job over. The same goes for a message that lost a step to another worker (the start, the
   takeover, or the failing of a job that cannot run): the worker reads the job again, and acknowledges only if it has ended, is unknown, or the message is outdated.
   **Why:** the queue's lease starts at `receive` and the job's when the worker takes the job, so a dead worker's message can come back a moment before the job's lease
   ends. Acknowledged then, nothing would take the job over, and it would stay `RUNNING`. Each time it comes back is a delivery, which a queue with a limit counts.
-- **One way to give up a job that did not finish,** for a shutdown and for an unexpected error alike: put the job back to `INIT`, then `nack`. It runs again after the queue's pause, with no lease to wait for. If the database does not let the job be put back, the message is left alone, and the first rule recovers it.
-  This includes an error of the run log (`Database`) while the job runs, which today can mark the job `FAILED`: it is not the job's failure. The runner has
-  to let such an error out, and not return it as a failed run. How the job tells such an error from one of its own code is worked out when it is built. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
+- **One way to give up a job that did not finish,** for a shutdown and for an unexpected error alike: put the job back to `INIT`, then `nack`. It runs again after the queue's pause, with no lease to wait for. Only the worker that owns the job puts it back. If the database does not let the job be put back, the message is left alone, and the first rule recovers it (the attempts of that execution are still closed, as it is over: the write may have gone through and only its answer been lost).
+  This includes an error of the run log (`Database`) while the job runs: it is not the job's failure. The runner lets such an error out, and does not return it as a failed run. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
 
-**Also** (designed, not built):
-- **Attempts of a lost execution are closed** (agreed in principle). An attempt that was never finished is finished as `CANCELLED` by the worker that gives the job
+**How a run log error is told from the job's own** ([#298](https://github.com/aadhithya/featherweight/issues/298)). featherweight **marks the exception** that comes out of a call of its own to the `Database`
+while a job or a run goes on, and the worker looks for the mark: on the exception, on what it was raised `from`, and in an exception group. The exception keeps its type and its text, and nothing new is asked of a `Database`.
+Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or a job's `except`, would no longer see the database's error), and a new exception that every `Database` has to raise.
+
+- `LookupError`, `ValueError` and `JobLost` are not marked: they are answers of the `Database` contract (no such job, a job that cannot be resumed), and the job fails as before.
+- **Only our calls.** An error of a call that the job's own code makes to a database (the run log included) is the job's.
+- **What the job's code does with it counts.** One that it lets out, or raises another exception `from`, is the run log's. One that it catches is dealt with: what the job returns or raises afterwards is its own.
+- Where the runner already goes on after such an error, it still does: `start_background` tells the model, and a result that could not be kept for a resume is logged.
+- **A known limit:** a streamed run inside a job ends with `RUN_ERROR` and does not raise, so the worker does not see the error.
+- **`run_job`** has no queue to give a job back to: there the job is still `FAILED`.
+
+**Also** (built, [#298](https://github.com/aadhithya/featherweight/issues/298)):
+- **Attempts of a lost execution are closed.** An attempt that was never finished is finished as `CANCELLED` by the worker that gives the job
   back after an error, by the worker that takes the job over, and by whatever fails the job when the queue gave up (`client.fail`, or `SqliteQueue` itself), with the operations `Database` already has (`list_attempts`, `finish_attempt`): nothing new is asked of a
-  `Database`. If that fails, it is logged and the job goes on. There is no sweeper. Today only a runner that is still alive closes them.
+  `Database`. If that fails, it is logged and the job goes on. There is no sweeper. A worker closes the attempts of its own execution and earlier ones, never of a later one.
 - **A takeover honours a cancel request.** After it takes a job over, and before it runs it, the worker reads `cancel_requested`: if it is set, the job is
-  marked `CANCELLED`, not run, and its message is acknowledged. Today the job runs, and only the cancel poll can stop it.
-- **A job's task is cancelled once.** The cancel poll does not cancel a task again while it writes its end: a second cancel would cut off the write and its
-  retries, and leave the job or an attempt `RUNNING`. Today the poll cancels it every second until the job is final.
+  marked `CANCELLED`, not run, and its message is acknowledged.
+- **A job's task is cancelled once.** Nothing (the cancel poll, `worker.cancel`, a shutdown) cancels a task again while it writes its end: a second cancel would cut off the write, and leave the job or an attempt
+  `RUNNING`. A job whose own code swallows the cancellation is therefore not cancelled again; its `timeout` still applies.
 - **A known limit:** a shutdown that lands in the instant between taking a job and starting its task does not give the job back. Its message is not
   acknowledged, so it returns, and the job is taken over once its lease ends.
 - **A failing queue does not stop the worker.** If `receive` raises, it logs the error, waits (`FTW_WORKER_RECEIVE_TIMEOUT`) and asks again; if `ack` or `nack`
@@ -243,8 +252,7 @@ database, the queue and the user's store. `jobs` are the jobs declared in code; 
    worker**: the user resumes it. The failure is a recorded outcome, not a delivery failure, so there is nothing to dead-letter.
 
 **An error the worker did not expect** while it handles a message (the database fails, say) is not an outcome of the job: the worker
-puts the job back to `INIT` and `nack`s the message, as for a shutdown ([the worker's two rules](#nack-gives-the-message-back)). The `nack` is built; putting
-the job back is designed and not built.
+puts the job back to `INIT` and `nack`s the message, as for a shutdown ([the worker's two rules](#nack-gives-the-message-back)).
 
 **Shutdown.** `await worker.stop(grace)` takes no new messages, waits the grace period for running jobs, then cancels the rest and
 `nack`s their messages: those jobs return to `INIT` (a `queued` event), the interrupted attempts are `CANCELLED`,
@@ -316,7 +324,7 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   and not that a job makes progress: that is the timeout.
 - **Takeover** (built, [#106](https://github.com/aadhithya/featherweight/issues/106)). A message comes back after its lease ended and reaches a worker. If the job is `RUNNING` and its lease has expired, the
   worker takes it over with one compare-and-set (`Database.take_over_job`): the job goes back to `INIT` (a `lost` event), and at once
-  to `RUNNING` with the new owner and `executions` higher by one (a `running` event), in one transaction. If the lease has not
+  to `RUNNING` with the new owner and `executions` higher by one (a `running` event), in one transaction. The worker then closes the attempts that were left, and does not run a job whose cancel was requested ([the worker's two rules](#nack-gives-the-message-back), #298). If the lease has not
   expired (a duplicate delivery of a job that is alive, or a dead worker's message that came back early), the worker leaves the job and the message alone; so it does for a
   message for a job that **this worker** is running (its heartbeat can still renew a lease that merely expired, because renewing needs only the
   ownership). Neither message is acknowledged (built, #295: [the worker's two rules](#nack-gives-the-message-back)). A job whose message never comes back is not found: the queue's redelivery is the only trigger, and there is no sweeper.
@@ -348,7 +356,7 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   the message `dead` and fails the job with error type `DeadLettered`. A user's queue that dead-letters a message ends its
   job with **`client.fail(job_id)`** (built, #106), from its dead-letter handler: a compare-and-set that moves a job that is not running to `FAILED`
   with error type `DeadLettered` (a `failed` event, and `queued_at` set if it was empty): one that is still `INIT`, or `RUNNING` with an expired lease (its worker was lost). It returns
-  `False` for a job that runs with a live lease, is final, or does not exist. Until it is called, the job stays as it was. `SqliteQueue` calls it itself.
+  `False` for a job that runs with a live lease, is final, or does not exist. Until it is called, the job stays as it was. `SqliteQueue` calls it itself. Both close the attempts that were never finished.
 
 ## Cancelling
 
@@ -357,7 +365,8 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 - **A running job:** `cancel` sets `cancel_requested` (a `cancel_requested` event). Inside the worker each running job is an asyncio
   task, so cancelling it is `task.cancel()`, which is event-driven. **In the same process**, `worker.cancel(job_id)` does it at once.
   **From another process**, one background task of the worker checks, about every second, which of **its own** running jobs have the
-  flag, in one query, and cancels them. The job is then `CANCELLED` and its interrupted attempts are `CANCELLED`.
+  flag, in one query, and cancels them. The job is then `CANCELLED` and its interrupted attempts are `CANCELLED`. A task is cancelled once.
+- **A job whose worker was lost:** the worker that takes it over reads the flag, and does not run it.
 - **A final job:** `cancel` returns `False` and changes nothing.
 
 ## Triggers
@@ -643,7 +652,7 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 - **`nack`** (built, #297): a `nack`ed message comes back after the pause and not before, with a higher count; `SqliteQueue` marks it `dead` and fails its job on
   the last allowed delivery, also after the job's lease when that is still alive; the kit fails a queue that drops a `nack`ed message; a worker whose handling
   raises gives the message back.
-- **The worker's other rules** (not built): a worker whose database fails once while it starts a job does not lose the job, before and after the job is taken; an error of the database during a run puts the job back, and does not fail it; a worker whose queue raises on `receive`, `ack` or `nack` goes on; a takeover and `client.fail` leave no attempt `RUNNING`; a taken-over job whose cancel was requested is not run.
+- **The worker's other rules** (built, #298, [test_worker_failures.py](../../tests/test_worker_failures.py)): a worker whose database fails once while it starts a job does not lose the job, before and after the job is taken, also when the step committed and then raised; an error of the database during a run puts the job back, and does not fail it, while an error of the job's own does; a job that cannot be put back keeps its message; a worker whose queue raises on `receive`, `ack` or `nack` goes on; a task is cancelled once; a takeover, `client.fail` and `SqliteQueue` leave no attempt `RUNNING`; a taken-over job whose cancel was requested is not run.
 - **A message of a job that is running** (built, #295): on `MemoryQueue` and `SqliteQueue`, it is not acknowledged, whether this worker or another runs the job, also when the
   start was lost to another worker; one that comes back before the dead worker's job lease ends comes back again, and the job is taken over and finishes.
 - **The queue:** `check_queue` against `SqliteQueue` and `MemoryQueue`, two receivers on one queue; the input hash of a received message is that of what was sent, and

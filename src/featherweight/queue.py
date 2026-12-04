@@ -17,7 +17,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from featherweight import config
-from featherweight.db import FINAL, now
+from featherweight.db import FINAL, cancel_unfinished_attempts, now
 from featherweight.fingerprint import text_hash
 from featherweight.sqlite import SqliteDatabase
 
@@ -190,7 +190,9 @@ class SqliteQueue(JobQueue):
         for row in due:
             try:
                 again: str | None = None  # the job is over or unknown: nothing more to do
-                if not await self.db.fail_queued_job(row["job_id"], DEAD_LETTERED, text_hash(DEAD_LETTERED)):
+                if await self.db.fail_queued_job(row["job_id"], DEAD_LETTERED, text_hash(DEAD_LETTERED)):
+                    await cancel_unfinished_attempts(self.db, row["job_id"])
+                else:
                     job = await self.db.get_job(row["job_id"])
                     if job is not None and job.status not in FINAL:
                         ends = job.lease_expires_at  # None: it was put back a moment ago, so the next call ends it

@@ -102,7 +102,7 @@ await client.cancel(job_id)  # False if the job is already final, or does not ex
 
 A queued job becomes `CANCELLED` at once, and the worker skips its message. A running job is asked to stop: the worker sees
 the request within about a second (at once when the worker is in the same process), and the job ends `CANCELLED`. The client and the worker race for
-a queued job, and exactly one of them wins: a job is never both cancelled and run.
+a queued job, and exactly one of them wins: a job is never both cancelled and run. A running job is cancelled once: if its own code swallows the cancellation, it is not cancelled again.
 
 ## Events and SSE
 
@@ -118,6 +118,12 @@ await worker.stop(grace=30)
 
 - It runs only the jobs you list (and the ones your `jobs_lookup` finds, [below](#jobs-that-are-not-declared-in-code)); a message for another name fails that job.
 - It never retries a failed job. If the job was `resumable`, you resume it with a new job ([Persistence](persistence.md)).
+- **An error of its own plumbing is not a failed job.** If the run log (`Database`) fails while the worker handles a message or while the job runs, the job goes back to `INIT`, its message is `nack`ed, and it
+  runs again after the queue's pause. If it cannot even be put back, the message is left alone and the job is taken over once its lease ends. An error from your job's own code, or from your result store, fails the job.
+  featherweight knows its own database calls: a call that your code makes to a database is your code's error. If your job catches a run log error that comes out of `ctx.run`, it has handled it, so let it through
+  unless you mean that. `run_job` has no queue, so there the job is `FAILED`.
+- **A queue that fails does not stop the worker.** An error of `receive`, `ack` or `nack` is logged (`worker_receive_failed`, `worker_ack_failed`, `worker_nack_failed`) and the worker goes on: after a failed
+  `receive` it waits `FTW_WORKER_RECEIVE_TIMEOUT` and asks again. `worker.run()` does not raise for them, so watch the logs.
 - The result is written to your result store, keyed by the job id, the job hash and the input hash. If it cannot be written, the job fails.
 - While it runs jobs, the worker holds a **lease** on each (`FTW_JOB_LEASE`, 60 seconds) and renews it, and the queue's lease of the message, every third of
   it (`FTW_HEARTBEAT`). A worker that finds a job taken from it stops that job at once and writes nothing more to it. A job must be safe to run twice.
@@ -161,7 +167,7 @@ several, share one database (`PostgresDatabase` ships in the package) and use a 
 
 - **A worker that dies.** While a worker runs a job it renews two leases about every 20 seconds (a third of `lease`, 60 seconds by default): the
   job's, in the database, and its message's, in the queue. If the worker dies, the leases run out. The message comes back to another worker,
-  which sees that the job's lease expired and **takes it over**: the same job, with `executions` one higher and a `lost` event in its
+  which sees that the job's lease expired and **takes it over** (and does not run it if a cancel was requested: it is `CANCELLED`). The attempts that the dead worker never finished are closed as `CANCELLED`. It is the same job, with `executions` one higher and a `lost` event in its
   events (queued, running, lost, running, succeeded). A message that arrives while the job is running and its lease is still alive is left alone, and so is the job: it is not acknowledged, so it comes back
   after the queue's lease, until the job has ended (then it is acknowledged) or its lease has expired (then the job is taken over). A dead worker's message can
   come back a moment before the job's lease ends, and the job is then taken over the next time.
@@ -173,12 +179,12 @@ several, share one database (`PostgresDatabase` ships in the package) and use a 
   to run twice**, because what its own code already did (a mail sent, an API called) is not undone.
 - **A job that hangs.** The heartbeat only shows that a worker is alive. Each job has a `timeout` (`@job(timeout=...)`, 600 seconds by default, `None` for no limit):
   when it passes, the job is cancelled and fails with error type `JobTimeout`. It is not retried; you resume it.
-- **A message that is given back.** A worker that shuts down, or meets an error it did not expect while it handles a message, `nack`s it: the queue
+- **A message that is given back.** A worker that shuts down, or meets an error it did not expect (in the run log, say), puts its job back to `INIT`, closes the attempts it left unfinished, and `nack`s the message: the queue
   delivers it again after a pause, never at once. `SqliteQueue` waits `FTW_QUEUE_NACK_DELAY` (30 seconds).
 - **How often a message may come back** is your queue's policy. `SqliteQueue` counts every delivery, however the message came back (a shutdown's `nack`
   included): after `FTW_QUEUE_MAX_DELIVERIES` (3) it marks the message `dead` and fails its job (`DeadLettered`), so a job that three shutdowns interrupt
   is failed. A job whose lease is still alive then is failed once the lease ends. If your own queue dead-letters a message, call `client.fail(job_id)`
-  from its dead-letter handler to end the job; it returns `False` while the job's lease is alive, so call it again after `FTW_JOB_LEASE`.
+  from its dead-letter handler to end the job (it closes the attempts that were left too); it returns `False` while the job's lease is alive, so call it again after `FTW_JOB_LEASE`.
 
 `examples/jobs/takeover.py` does it: it kills a worker with SIGKILL in the middle of a job, and another one takes the job over (`make example-takeover`).
 

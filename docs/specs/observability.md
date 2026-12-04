@@ -90,7 +90,8 @@ the job input and output, the agent input and output, messages, system instructi
 results, and error text.
 
 - **A job** (`JobStart`/`JobEnd`): `job_id`, `name`, `version`, `job_hash`, `input_hash`, `resumable`, `resumed_from`, and the
-  trace carrier that came with the message (see [OpenTelemetry](#opentelemetry)); at the end: status, error type.
+  trace carrier that came with the message (see [OpenTelemetry](#opentelemetry)); at the end: status, error type. A job that a worker gives back after an error it did not expect
+  ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)) ends `FAILED` with that error's type, for the trace only: the job is not `FAILED`.
 - **An attempt**: one per row of `attempts`. Agent name, version, description and hash, `run_id`, `attempt`,
   `parent_attempt_id` (the agent that launched it), `parent_tool_call_id` (the tool call that launched it), `depth`, provider, model, whether it is a streaming run; at the end: status, tokens, `final` (the
   attempt succeeded, or it was the last one allowed), error type.
