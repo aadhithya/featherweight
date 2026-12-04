@@ -106,7 +106,8 @@ class SqliteQueue(JobQueue):
     `delivery_count`. `ack` deletes the row; `nack` gives the message back, to be delivered again in its place after `FTW_QUEUE_NACK_DELAY`
     seconds (30 by default). Every delivery counts: one that has been delivered `FTW_QUEUE_MAX_DELIVERIES` times (3 by default) and is
     `nack`ed, or whose lease ends again, is marked `dead`: it stays in the table, and is not delivered. Its job is failed (`DeadLettered`);
-    one whose lease is still alive is failed once that lease ends, at a later `receive`.
+    one whose lease is still alive is failed once that lease ends, at a later `receive`. A job with another message that is not `dead` is not
+    failed while that message is there.
     A delivery's token names its claim, so that a stale delivery cannot touch the message after it was delivered again. The
     input stays in the table until the message is acknowledged, on the same terms as the sqlite result store: sqlite is for
     local development."""
@@ -180,11 +181,15 @@ class SqliteQueue(JobQueue):
 
     async def _fail_dead_jobs(self) -> None:
         """End the job of every dead message that is due: it will never run. A job whose lease is still alive counts as running,
-        so it is tried again when that lease ends. The table keeps the time, so another process, or a restart, goes on with it.
+        so it is tried again when that lease ends. A dead message whose job has another message that is not dead waits, still due, until that one is
+        acknowledged or dead: it may yet run the job. Only a send adds a message, and one made just as the job is failed is dropped
+        like one made just after. The table keeps the time, so another process, or a restart, goes on with it.
         An error is logged, and the next call tries again."""
         async with self.db.transaction() as conn:
             async with conn.execute(
-                "SELECT seq, job_id FROM job_queue WHERE state = 'dead' AND lease_expires_at <= ?", (_stamp(now()),)
+                """SELECT seq, job_id FROM job_queue AS dead WHERE state = 'dead' AND lease_expires_at <= ?
+                   AND NOT EXISTS (SELECT 1 FROM job_queue AS other WHERE other.job_id = dead.job_id AND other.state != 'dead')""",
+                (_stamp(now()),),
             ) as cur:
                 due = await cur.fetchall()
         for row in due:

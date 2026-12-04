@@ -150,6 +150,16 @@ for ever. When it gives up, `client.fail(job_id)` ends the job ([several workers
 finds it ended, and stops). The time is in the table, so no timer is needed and a restart loses nothing; a failure to write it is logged and tried again. It needs
 someone to receive from the queue, as a lease that ends does.
 
+**`SqliteQueue` does not fail a job that has another message on the queue** (decided on 2026-12-04, [#310](https://github.com/aadhithya/featherweight/issues/310)).
+A job can have two messages ([a second message](#a-second-message)), and the one that the queue gives up on need not be the one that runs it. While another
+message for the same `job_id` is not `dead` (waiting, paused or claimed), the `dead` row stays due and every later `receive` looks again. Once there is none
+(it was acknowledged, or it is `dead` too), the job is failed, unless it has ended.
+**Why:** that message can still run the job. If it cannot, it is acknowledged or becomes `dead` itself, and the job is still ended.
+The check and the failing are two steps. In between, a message of the job can be claimed, acknowledged or become `dead`, in this process or another: none of
+that adds a message. Only a send does, and a `trigger` that sends just as the job is failed meets the same end as one that sends just after: its message is dropped.
+Making the two one step would not change that, and was not taken. Nor was a change to `JobQueue`: `client.fail` is as it was, and a queue of your own
+[keeps this limit](#a-second-message).
+
 **How it maps** (from the providers' documentation: featherweight ships none of these, and none was tested):
 
 | Provider | `ack` | `nack` | `extend` | Giving up |
@@ -357,7 +367,7 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   heartbeats.
 - **Delivery count.** `Delivery.delivery_count` says how many times a message has been delivered. **How many redeliveries are allowed is the
   queue's business**: a broker has its own policy and dead-letter queue. Ours, `SqliteQueue`, allows 3 by default (`FTW_QUEUE_MAX_DELIVERIES`), then marks
-  the message `dead` and fails the job with error type `DeadLettered`. A user's queue that dead-letters a message ends its
+  the message `dead` and fails the job with error type `DeadLettered` (once no other message of the job is left: [why](#nack-gives-the-message-back)). A user's queue that dead-letters a message ends its
   job with **`client.fail(job_id)`** (built, #106), from its dead-letter handler: a compare-and-set that moves a job that is not running to `FAILED`
   with error type `DeadLettered` (a `failed` event, and `queued_at` set if it was empty): one that is still `INIT`, or `RUNNING` with an expired lease (its worker was lost). It returns
   `False` for a job that runs with a live lease, is final, or does not exist. Until it is called, the job stays as it was. `SqliteQueue` calls it itself. Both close the attempts that were never finished.
@@ -501,14 +511,16 @@ could come out in another order, and a valid message would be dropped.
 
 A test must send two messages for one job, with equal and with different inputs, also at the same time, and see one run.
 
-**A dead-lettered old message is a known limit.** `client.fail` gets only a `job_id`, so it cannot tell which message the queue gave up on. If an old or duplicate message of a `trigger` job is dead-lettered without a worker having
-received it (it expired while it waited, say), the job is marked `FAILED` although a newer message is on the queue, and that one is then dropped. Calling `trigger` again raises `JobAlreadyExists`; the caller recovers with its `job_id`,
-by resuming the job (if it was resumable) or submitting it again. It takes several things going wrong at once, and it is visible. Passing the message to `client.fail` was not taken: it would change what every deployment's
-dead-letter handling calls.
+**A dead-lettered message of a job with another one is a known limit of your own queue.** `client.fail` gets only a `job_id`, so it cannot tell which
+message the queue gave up on, or whether another is left. `SqliteQueue` can, and waits for the other ([nack gives the message back](#nack-gives-the-message-back), #310).
+With a queue of your own, two cases mark a job `FAILED` although a message that could run it is queued, and that one is then dropped:
+- an old or duplicate message of a `trigger` job is dead-lettered without a worker having received it (it expired while it waited, say);
+- a duplicate of a running job's message comes back, unacknowledged, until the queue gives up on it, and the dead-letter handler calls `client.fail`
+  after the job was put back to `INIT` (a shutdown, an unexpected error) and before a worker started it again.
 
-**So can a second message of a job that is running** (found while building #288; whether to change it is open). A message of a running job is left unacknowledged ([the worker's two rules](#nack-gives-the-message-back)), so a
-duplicate with the same input comes back until the queue gives up on it. If the job is then put back to `INIT` (a shutdown, an unexpected error) and `SqliteQueue` tries to end the job of the dead message before a worker has started it again,
-the job is marked `FAILED` although the other message is on the queue. A queue of your own whose dead-letter handler calls `client.fail` at such a moment does the same.
+Calling `trigger` again raises `JobAlreadyExists`; the caller recovers with its `job_id`, by resuming the job (if it was resumable) or submitting it again.
+It takes several things going wrong at once, and it is visible. Passing the message to `client.fail` was not taken: it would change what every
+deployment's dead-letter handling calls.
 
 **An old identity can win: a known limit.** The hash covers the input only. If the first message was sent, the process died before setting `queued_at`, and the identity changed before the retry sent the same input again, both
 messages pass the check and the first to arrive runs, usually with the **old** identity. So "the latest identity wins" holds only when the earlier message was not sent. If that execution dies after recording attempts and the other
