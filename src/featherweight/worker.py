@@ -175,7 +175,7 @@ class JobWorker:
 
     async def stop(self, grace: float = 30.0) -> None:
         """Take no new messages, wait up to `grace` seconds for the running jobs, then cancel the ones still running and
-        return their messages to the queue (`nack` with `requeue=True`): those jobs go back to `INIT`, and run again."""
+        give their messages back (`nack`): those jobs go back to `INIT`, and run again after the queue's pause."""
         if not self._running:
             return
         self._grace = grace
@@ -202,13 +202,13 @@ class JobWorker:
             if delivery is None:
                 continue
             if self._stopping:  # arrived as it stopped: not ours to run
-                await self.queue.nack(delivery, requeue=True)
+                await self.queue.nack(delivery)
                 break
             try:
                 await self._start(delivery)
             except Exception:
                 logger.exception("worker_message_failed job_id=%s", delivery.message.job_id)
-                await self.queue.nack(delivery, requeue=False)
+                await self.queue.nack(delivery)  # not handled: it comes back after the queue's pause
 
     async def _start(self, delivery: Delivery) -> None:
         message = delivery.message
@@ -404,7 +404,7 @@ class JobWorker:
             try:
                 if job_id in self._requeue:  # a shutdown: back to the queue, to run again
                     await self.db.set_job_status(job_id, Status.INIT, owner=owner)
-                    await self.queue.nack(delivery, requeue=True)
+                    await self.queue.nack(delivery)
                     logger.warning("job_requeued job_id=%s", job_id)
                 else:  # a client asked, or `cancel()` was called
                     await self.db.set_job_status(job_id, Status.CANCELLED, owner=owner)

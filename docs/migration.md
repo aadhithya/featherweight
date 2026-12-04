@@ -4,7 +4,7 @@ Everything that breaks between 0.1 and 0.2, and [after 0.2](#after-02): what to 
 
 The rename of the units is [specified](specs/units.md), and a test checks the names of its tables against the code (the Python, SQL, settings, spans and logs, and the steps for coding agents).
 
-- [After 0.2: `submit` takes no `job_id`, and Postgres has a connection pool](#after-02)
+- [After 0.2: `submit` takes no `job_id`, `nack` takes no flag, and Postgres has a connection pool](#after-02)
 - [What breaks, in the order you are likely to meet it](#what-breaks)
 - [The run store is gone](#the-run-store-is-gone)
 - [`background_agents` is `background_jobs`](#background_agents-is-background_jobs)
@@ -68,6 +68,30 @@ run `testing.check_database` against it.
 **A worker no longer acknowledges the message of a job that is running.** It acknowledged one as a duplicate, and a dead worker's job could stay `RUNNING`.
 No code changes. With a queue of your own, such a message now comes back after its lease until the job has ended, and each time is a delivery: check your limit
 of deliveries and your dead-letter handling. `client.fail` returns `False` for a job whose lease is still alive ([several workers](submitted-jobs.md#several-workers)).
+
+**`JobQueue.nack` takes no `requeue`** ([why](specs/submitted-jobs.md#nack-gives-the-message-back)). It is `nack(delivery)`, and it
+always gives the message back: it is delivered again after a pause. `ack` is the only way a receiver removes a message.
+
+If you own a queue (or a wrapper of one):
+
+1. Change the signature to `async def nack(self, delivery: Delivery) -> None`. The old one raises `TypeError` when a worker calls it.
+2. Make it deliver the message again after a pause, never at once, with a higher `delivery_count`. The pause is your queue's setting: on SQS,
+   a visibility timeout above 0.
+3. Delete the branch that dropped a message. Where your own code called `nack(delivery, requeue=False)` to remove one (a wrapper that
+   refuses a forged message, say), call `ack(delivery)`.
+4. Have a limit of deliveries and a dead-letter queue, or a message that always fails comes back for ever. Call `client.fail(job_id)` from
+   the dead-letter handler. It returns `False` for a job whose lease is still alive: call it again after `FTW_JOB_LEASE`.
+5. Run `testing.check_queue`. It waits for a `nack`ed message up to the lease it asked your factory for (30 seconds), so the queue it
+   tests must pause no longer than that.
+
+With `SqliteQueue` or `testing.MemoryQueue` no code changes, but their behaviour does:
+
+- A `nack`ed message, such as one that a shutdown gave back, comes back after 30 seconds, not at once: `FTW_QUEUE_NACK_DELAY` for
+  `SqliteQueue`, `MemoryQueue(nack_delay=)` in a test. A test that stops a worker and expects another to run the job at once needs a short one.
+- `SqliteQueue` counts every delivery against `FTW_QUEUE_MAX_DELIVERIES` (3), a shutdown's `nack` included: a job interrupted by three
+  shutdowns is `FAILED` with `DeadLettered`.
+
+Search: `requeue`, `def nack`. Check: your type checker, `testing.check_queue` against your queue, and your tests pass.
 
 ## What breaks
 
@@ -387,7 +411,7 @@ You are changing a project that uses featherweight 0.1 to the next release. Work
    (`rg --hidden -g "!.git"`), where `.env` and CI files are:
 
    ```
-   rg -n "RunStore|store_get|store_set|background_agents|agent_run_id|invocation_id|AgentRunRow|AgentRunFailed|RunStatus|ReusedRun|RunStart|RunEnd|max_background=|MAX_AGENT_DEPTH|MAX_AGENT_LAUNCHES|ENV_MAX_|DEFAULT_MAX_|_from_env|NO_JOB|observer_timeout|receive_timeout|cancel_poll|heartbeat=|lease=|max_deliveries|list_runs|get_run|create_run|finish_run|mark_run_running|find_reusable_run|agent_runs|MAX_CONCURRENT_AGENT_RUNS|ftw\.run\.id|ftw\.invocation\.id|reused_from_agent_run_id|\binvocation_(started|finished)\b"
+   rg -n "RunStore|store_get|store_set|background_agents|agent_run_id|invocation_id|AgentRunRow|AgentRunFailed|RunStatus|ReusedRun|RunStart|RunEnd|max_background=|MAX_AGENT_DEPTH|MAX_AGENT_LAUNCHES|ENV_MAX_|DEFAULT_MAX_|_from_env|NO_JOB|observer_timeout|receive_timeout|cancel_poll|heartbeat=|lease=|max_deliveries|list_runs|get_run|create_run|finish_run|mark_run_running|find_reusable_run|agent_runs|MAX_CONCURRENT_AGENT_RUNS|ftw\.run\.id|ftw\.invocation\.id|reused_from_agent_run_id|\binvocation_(started|finished)\b|requeue"
    ```
 
 2. **Remove what is gone,** by hand: the run store ([the first section](#the-run-store-is-gone)). It has no replacement; ask the owner where the state should live if the code relied on it across agents.
@@ -429,7 +453,7 @@ You are changing a project that uses featherweight 0.1 to the next release. Work
 5. **Build every agent, and fix what is refused** ([typed output](#typed-output-what-is-now-refused)). No search finds this: write
    or run a test that calls `TheAgent()` for every agent class, and every model it can be given. It calls no model. For each
    agent on Haiku with tools, check that every tool that acts is safe to run twice, and tell the owner which are not.
-6. **Ask the owner** about: a `submit` that passes a `job_id`, and whatever relied on that id ([after 0.2](#after-02)), a chat that looks up the row of a stream by the `run_id` of its events (`get_attempt(` or `get_run(` with a stream's id, which is now `None`: use the stream's `attempt_id`, or `list_attempts(run_id=...)`), a `Database` or a queue the project implements (change them as the two sections above say, then run the kits), dashboards, alerts and log queries that are not in the repository, and what [the stricter checks](#stricter-checks-identity-job-names-and-skills) and [the attachments table](#attachments-in-a-chat) list: one `job_id` given to runs for several identities, an identity model with an `exclude=True` field and no default, job names built from user input, a skill whose `aread` can return `None`, how to reshape an output model that is refused (it changes the code that reads the output, and results already stored from a dictionary field may be empty), an `except ValueError` around `runner.stream()` (answer `AttachmentLimitError` with a 413), and a client that matches the text of an error message.
+6. **Ask the owner** about: a `submit` that passes a `job_id`, and whatever relied on that id ([after 0.2](#after-02)), a chat that looks up the row of a stream by the `run_id` of its events (`get_attempt(` or `get_run(` with a stream's id, which is now `None`: use the stream's `attempt_id`, or `list_attempts(run_id=...)`), a `Database` or a queue the project implements or wraps (change them as the two sections above and [after 0.2](#after-02) say, then run the kits), dashboards, alerts and log queries that are not in the repository, and what [the stricter checks](#stricter-checks-identity-job-names-and-skills) and [the attachments table](#attachments-in-a-chat) list: one `job_id` given to runs for several identities, an identity model with an `exclude=True` field and no default, job names built from user input, a skill whose `aread` can return `None`, how to reshape an output model that is refused (it changes the code that reads the output, and results already stored from a dictionary field may be empty), an `except ValueError` around `runner.stream()` (answer `AttachmentLimitError` with a 413), and a client that matches the text of an error message.
 7. **Check.** Run the search from step 1 again: outside this page it must return only what you have read and meant to keep, such as
    `MemoryQueue(lease=)`, a name that already starts with `FTW_`, or a word of the project's own. Run the project's tests. If the project has a database that matters, test the upgrade on a copy. Then run `git diff --stat` and read it: every change should be one of the rows above.
 8. **Do not** rename a variable that happens to be called `run_id` or `attempt_id` in the project's own code, and do not touch the OpenTelemetry span names.

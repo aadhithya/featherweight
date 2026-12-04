@@ -476,7 +476,14 @@ async def test_a_worker_that_lost_the_job_it_took_over_does_not_fail_it(db):
 # shutdown, and a message that comes back
 
 
-@pytest.mark.parametrize("make_queue", [lambda db: MemoryQueue(), SqliteQueue], ids=["memory", "sqlite"])
+def sqlite_with_a_short_pause(db):
+    with settings(queue_nack_delay=0.05):
+        return SqliteQueue(db)
+
+
+@pytest.mark.parametrize(
+    "make_queue", [lambda db: MemoryQueue(nack_delay=0.05), sqlite_with_a_short_pause], ids=["memory", "sqlite"]
+)
 async def test_a_shutdown_returns_the_job_and_its_message_runs_it_again(db, make_queue):
     queue = make_queue(db)
     job_id = await triggered(db)

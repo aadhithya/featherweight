@@ -46,6 +46,7 @@ A setting that applies to a whole deployment is set where a deployment is config
 | `FTW_HEARTBEAT` | a third of the job's lease | none | How often a worker renews the leases of its jobs and of their messages |
 | `FTW_QUEUE_LEASE` | 60 s | none | How long a message that was received stays invisible to other receivers, in the queues featherweight ships (`SqliteQueue`) |
 | `FTW_QUEUE_MAX_DELIVERIES` | 3 | none | How many times `SqliteQueue` delivers a message before it marks it `dead` |
+| `FTW_QUEUE_NACK_DELAY` | 30 s | none | How long before `SqliteQueue` delivers a `nack`ed message again ([submitted jobs](submitted-jobs.md#nack-gives-the-message-back)) |
 | `FTW_JOBS_LOOKUP_TIMEOUT` | 15 s | none | How long `jobs_lookup` may take ([submitted jobs](submitted-jobs.md#jobs-that-are-not-declared-in-code)) |
 | `FTW_SKILL_READ_TIMEOUT` | 15 s | none | How long a skill's `aread` may take ([skills](skills.md#reading-a-skill-from-somewhere-else)) |
 | `FTW_PG_POOL_SIZE` | 5 | `PostgresDatabase(pool_size=)` | Most connections of a `PostgresDatabase`'s pool ([persistence](persistence.md#the-connection-pool)) |
@@ -60,7 +61,7 @@ A setting that applies to a whole deployment is set where a deployment is config
 - **A timeout that belongs to a typed definition** differs per job or per server, so it is in the definition: a job's `timeout`, an MCP server's `timeout_s`.
 - **The attachment limits** (`max_attachments`, `max_bytes`) are class attributes of the streaming agent: they differ per agent, so they are in the definition ([attachments](attachments.md#limits)). There is no variable for them and no runner argument.
 - **A runner's own behaviour in code:** `max_attempts` and `retry_delay_s` stay arguments of `AgentRunner`.
-- **`MemoryQueue(lease=)`** (in `featherweight.testing`, for tests) is an argument: [the queue kit](submitted-jobs.md#the-queue) builds queues with `make_queue(lease)`, and a queue that someone else writes reads its own setting.
+- **`MemoryQueue(lease=, nack_delay=)`** (in `featherweight.testing`, for tests) are arguments: [the queue kit](submitted-jobs.md#the-queue) builds queues with `make_queue(lease)`, and a queue that someone else writes reads its own setting.
 
 ## Decisions
 

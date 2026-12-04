@@ -101,8 +101,7 @@ class JobQueue(ABC):
     async def extend(self, delivery: Delivery) -> None   # still working: renew the lease of a received message
 ```
 
-**Designed, not built: `nack` without a flag** ([why](#nack-gives-the-message-back)). The code still has `nack(delivery, *, requeue: bool)`,
-where `requeue=False` drops the message, and `SqliteQueue` does not yet apply its limit or a delay to a `nack`ed message. The guides describe the code.
+`nack` has no flag (built, [#297](https://github.com/aadhithya/featherweight/issues/297): [why](#nack-gives-the-message-back)).
 
 **The contract:** delivery is at-least-once. A message comes back as it was sent, and its input exactly (`check_queue` compares its hash:
 [a second message](#a-second-message)). A received message is invisible to other receivers until it is acknowledged or
@@ -117,9 +116,9 @@ over one is thin. How many redeliveries are allowed is the queue's business. `fe
 
 **What we ship:**
 - **`SqliteQueue(db)`**: a `job_queue` table in the run log's sqlite file, for local development, and our only product
-  implementation. A message is claimed atomically, `ack` deletes the row, `nack` gives it back, to be delivered again after a delay. With the lease (`FTW_QUEUE_LEASE`, 60 seconds, and `FTW_QUEUE_MAX_DELIVERIES`, 3: [configuration](configuration.md)): `SqliteQueue(db)`; a message whose lease ends is delivered again (`ready` or `claimed` with an expired lease, in the order it went in), and one that was delivered `FTW_QUEUE_MAX_DELIVERIES` times and whose lease ends again is marked `dead`, kept in the table for inspection, and logged (`queue_message_dead`). Its job is then failed (`DeadLettered`, [#106](https://github.com/aadhithya/featherweight/issues/106)). A delivery's token names its claim (`<seq>:<delivery count>`), so that a stale `ack`, `nack` or `extend` cannot touch a message that was delivered again. **Every delivery counts** against `max_deliveries`, however the message came back (a `nack`, a shutdown's included, or a lease that ended): a `nack` of the last allowed delivery marks it `dead` too. The payload is in the table
+  implementation. A message is claimed atomically, `ack` deletes the row, `nack` gives it back, to be delivered again after a delay (`FTW_QUEUE_NACK_DELAY`, 30 seconds). With the lease (`FTW_QUEUE_LEASE`, 60 seconds, and `FTW_QUEUE_MAX_DELIVERIES`, 3: [configuration](configuration.md)): `SqliteQueue(db)`; a message whose lease ends is delivered again (`ready` or `claimed` with an expired lease, in the order it went in), and one that was delivered `FTW_QUEUE_MAX_DELIVERIES` times and whose lease ends again is marked `dead`, kept in the table for inspection, and logged (`queue_message_dead`). Its job is then failed (`DeadLettered`, [#106](https://github.com/aadhithya/featherweight/issues/106)). A delivery's token names its claim (`<seq>:<delivery count>`), so that a stale `ack`, `nack` or `extend` cannot touch a message that was delivered again. **Every delivery counts** against `max_deliveries`, however the message came back (a `nack`, a shutdown's included, or a lease that ended): a `nack` of the last allowed delivery marks it `dead` too. The payload is in the table
   until it is acknowledged, on the same terms as the sqlite result store: sqlite is for local development.
-- **`MemoryQueue(lease=60)`**, in `featherweight.testing`, for tests: the same lease semantics (pass a very short lease in a test), and no limit on redeliveries.
+- **`MemoryQueue(lease=60, nack_delay=30)`**, in `featherweight.testing`, for tests: the same lease and `nack` semantics (pass very short ones in a test), and no limit on redeliveries.
 
 There is no Redis, SQS or Postgres queue: how jobs travel in a deployment is the user's decision, and the abstract class and its
 kit are how they check theirs. Dead-lettering is the user's broker's business.
@@ -147,7 +146,9 @@ for ever. When it gives up, `client.fail(job_id)` ends the job ([several workers
 
 **A queue can give up before the job's lease ends** (a short pause and a low limit, with a job whose worker could not put it back). `client.fail` then returns
 `False`, because the job still counts as running: call it again after the lease (`FTW_JOB_LEASE`), or give the queue enough tries to last longer than the lease.
-`SqliteQueue` does the same for the jobs it gives up on.
+`SqliteQueue` does the same for the jobs it gives up on: the `dead` row keeps the time the job's lease ends, and the first `receive` after it fails the job (or
+finds it ended, and stops). The time is in the table, so no timer is needed and a restart loses nothing; a failure to write it is logged and tried again. It needs
+someone to receive from the queue, as a lease that ends does.
 
 **How it maps** (from the providers' documentation: featherweight ships none of these, and none was tested):
 
@@ -164,10 +165,11 @@ waits for the idle time before it runs again.
 **Breaking** for a user's own queue and for `check_queue`.
 
 **Our queues.** `SqliteQueue` and `MemoryQueue` both pause 30 seconds by default before they deliver a `nack`ed message again: `SqliteQueue`
-reads `FTW_QUEUE_NACK_DELAY` (it joins [the settings](configuration.md#the-settings) when built), and `MemoryQueue(nack_delay=)` is an argument, as its lease is. `SqliteQueue`'s limit stays 3, with every delivery
+reads `FTW_QUEUE_NACK_DELAY` (one of [the settings](configuration.md#the-settings)), and `MemoryQueue(nack_delay=)` is an argument, as its lease is. `SqliteQueue`'s limit stays 3, with every delivery
 counted, so a job interrupted by three shutdowns is failed. `check_queue` waits for a `nack`ed message up to the lease it asked `make_queue` for, so a queue under test pauses no longer than that.
 
-**The worker's two rules** (the first is built, [#295](https://github.com/aadhithya/featherweight/issues/295); the second is designed, not built):
+**The worker's two rules** (the first is built, [#295](https://github.com/aadhithya/featherweight/issues/295); the second is designed, not built: until then a
+shutdown puts the job back to `INIT` and `nack`s, and an unexpected error only `nack`s the message, so a job that was already taken waits for its lease):
 - **`ack` only when the job is over,** or the message has nothing left to do (its job is final or unknown, or it is [outdated](#a-second-message)). A message
   for a job that is `RUNNING`, here or elsewhere, is left alone, not acknowledged: it comes back, and if the job's lease has expired by then, a worker takes the job over. The same goes for a message that lost a step to another worker (the start, the
   takeover, or the failing of a job that cannot run): the worker reads the job again, and acknowledges only if it has ended, is unknown, or the message is outdated.
@@ -241,11 +243,12 @@ database, the queue and the user's store. `jobs` are the jobs declared in code; 
    worker**: the user resumes it. The failure is a recorded outcome, not a delivery failure, so there is nothing to dead-letter.
 
 **An error the worker did not expect** while it handles a message (the database fails, say) is not an outcome of the job: the worker
-puts the job back to `INIT` and `nack`s the message, as for a shutdown ([the worker's two rules](#nack-gives-the-message-back), designed and not built).
+puts the job back to `INIT` and `nack`s the message, as for a shutdown ([the worker's two rules](#nack-gives-the-message-back)). The `nack` is built; putting
+the job back is designed and not built.
 
 **Shutdown.** `await worker.stop(grace)` takes no new messages, waits the grace period for running jobs, then cancels the rest and
 `nack`s their messages: those jobs return to `INIT` (a `queued` event), the interrupted attempts are `CANCELLED`,
-and a worker (this one, later, or another) runs them again, as a takeover does ([several workers](#several-workers)): the steps that finished
+and a worker (this one, later, or another) runs them again after the queue's pause, as a takeover does ([several workers](#several-workers)): the steps that finished
 before the interruption are reused if the job is `resumable`.
 
 ## Jobs that are not declared in code
@@ -637,8 +640,10 @@ stream, no stream of all jobs.
 No live model call. Fake models, `MemoryQueue`, the dict result store.
 
 - **The job class:** the contract, the hash, an agent as a job, a streaming agent refused, `@job`.
-- **`nack`** (not built): a `nack`ed message comes back with a higher count; `SqliteQueue` marks it `dead` and fails its job on the last allowed delivery;
-  a worker whose database fails once while it starts a job does not lose the job, before and after the job is taken; an error of the database during a run puts the job back, and does not fail it; a worker whose queue raises on `receive`, `ack` or `nack` goes on; a takeover and `client.fail` leave no attempt `RUNNING`; a taken-over job whose cancel was requested is not run.
+- **`nack`** (built, #297): a `nack`ed message comes back after the pause and not before, with a higher count; `SqliteQueue` marks it `dead` and fails its job on
+  the last allowed delivery, also after the job's lease when that is still alive; the kit fails a queue that drops a `nack`ed message; a worker whose handling
+  raises gives the message back.
+- **The worker's other rules** (not built): a worker whose database fails once while it starts a job does not lose the job, before and after the job is taken; an error of the database during a run puts the job back, and does not fail it; a worker whose queue raises on `receive`, `ack` or `nack` goes on; a takeover and `client.fail` leave no attempt `RUNNING`; a taken-over job whose cancel was requested is not run.
 - **A message of a job that is running** (built, #295): on `MemoryQueue` and `SqliteQueue`, it is not acknowledged, whether this worker or another runs the job, also when the
   start was lost to another worker; one that comes back before the dead worker's job lease ends comes back again, and the job is taken over and finishes.
 - **The queue:** `check_queue` against `SqliteQueue` and `MemoryQueue`, two receivers on one queue; the input hash of a received message is that of what was sent, and

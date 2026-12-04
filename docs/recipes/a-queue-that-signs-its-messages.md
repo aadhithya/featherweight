@@ -44,16 +44,16 @@ class HmacQueue(JobQueue):
             if hmac.compare_digest(message.trace_context.get(SIGNATURE, ""), self._sign(plain)):
                 return delivery.model_copy(update={"message": plain})  # as it was put in
             logger.warning("message_dropped job_id=%s: its signature is not valid", message.job_id)
-            await self.inner.nack(
-                delivery, requeue=False
-            )  # the job row is not touched: a forged message may name a real job
+            await self.inner.ack(
+                delivery
+            )  # removed, and the job row is not touched: a forged message may name a real job
         return None
 
     async def ack(self, delivery: Delivery) -> None:
         await self.inner.ack(delivery)
 
-    async def nack(self, delivery: Delivery, *, requeue: bool) -> None:
-        await self.inner.nack(delivery, requeue=requeue)
+    async def nack(self, delivery: Delivery) -> None:
+        await self.inner.nack(delivery)
 
     async def extend(self, delivery: Delivery) -> None:
         await self.inner.extend(delivery)
@@ -67,7 +67,10 @@ from featherweight import JobClient, JobWorker, testing
 from featherweight.queue import SqliteQueue
 from featherweight.testing import MemoryQueue
 
-await testing.check_queue(lambda lease: HmacQueue(MemoryQueue(lease=lease), key=b"a secret from your vault"))
+# a short pause after a `nack`, so that the kit does not wait out the default of 30 seconds
+await testing.check_queue(
+    lambda lease: HmacQueue(MemoryQueue(lease=lease, nack_delay=0.1), key=b"a secret from your vault")
+)
 
 queue = HmacQueue(SqliteQueue(db), key)
 client, worker = JobClient(db, queue), JobWorker(db, queue, runner, jobs=[...])
@@ -75,7 +78,7 @@ client, worker = JobClient(db, queue), JobWorker(db, queue, runner, jobs=[...])
 
 <!-- skill:omit -->
 - **The signature covers the whole message:** the job id and name, the input, the identity and its kind, and the trace context, so an identity cannot be moved onto another job. It is a signature, not encryption: the message stays readable.
-- **A forged or changed message is dropped** (`nack(requeue=False)`), and the job row is left alone, because the `job_id` of a forged message can name someone's real job.
+- **A forged or changed message is dropped** (`ack` removes it: a `nack` would bring it back), and the job row is left alone, because the `job_id` of a forged message can name someone's real job.
 - **A replay does no harm.** A valid message that someone puts on the queue again (a copy of one they saw) is for a job that already ran: the worker starts only a job that is queued, so it acknowledges the message and runs nothing. The signature binds the job, the input and the identity, so a replay can at most start that same job, once. If you also want to refuse old messages, put a timestamp in `trace_context` and check it in `receive`.
 - **Rotating the key:** accept a list of keys on `receive` and sign with the first.
 - **Encryption** is the same shape: encrypt `input` and `identity` in `enqueue` and decrypt them in `receive`, and leave `job_id`, `job_name` and `trace_context` readable, because a broker uses them. featherweight

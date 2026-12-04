@@ -20,8 +20,8 @@ class SqsQueue(JobQueue):
     async def ack(self, delivery: Delivery) -> None:
         raise NotImplementedError  # delete_message(ReceiptHandle=delivery.token)
 
-    async def nack(self, delivery: Delivery, *, requeue: bool) -> None:
-        raise NotImplementedError  # requeue: change_message_visibility(..., 0); otherwise delete_message, or let the redrive policy dead-letter it
+    async def nack(self, delivery: Delivery) -> None:
+        raise NotImplementedError  # change_message_visibility(..., <a pause above 0>); a redrive policy dead-letters what keeps coming back
 
     async def extend(self, delivery: Delivery) -> None:
         raise NotImplementedError  # change_message_visibility(..., self.lease)

@@ -159,9 +159,9 @@ def settled(queue) -> list[tuple[str, int]]:
         calls.append(("ack", delivery.delivery_count))
         await ack(delivery)
 
-    async def nacked(delivery, *, requeue):
+    async def nacked(delivery):
         calls.append(("nack", delivery.delivery_count))
-        await nack(delivery, requeue=requeue)
+        await nack(delivery)
 
     queue.ack, queue.nack = acked, nacked
     return calls

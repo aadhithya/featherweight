@@ -11,13 +11,13 @@ import json
 import logging
 import time
 from abc import ABC, abstractmethod
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
 from featherweight import config
-from featherweight.db import now
+from featherweight.db import FINAL, now
 from featherweight.fingerprint import text_hash
 from featherweight.sqlite import SqliteDatabase
 
@@ -66,14 +66,17 @@ class JobQueue(ABC):
       delivery has a higher `delivery_count`;
     - `extend` renews the lease of a received message. A stale delivery (one whose message was delivered again since) has no
       effect: not on the message, and not on the lease of the new delivery;
-    - `nack(requeue=True)` makes it available again; `nack(requeue=False)` drops it (a broker may dead-letter it);
+    - a message that is not acknowledged comes back, until the queue gives up on it. `nack` says that it was not handled:
+      the queue delivers it again after a pause, never at once, and how long is set in the queue. `ack` is the only way a
+      receiver removes a message;
     - messages come out in the order they went in, where the implementation can;
     - `receive` returns `None` after the timeout;
     - calls can be concurrent.
 
     These are what real brokers already have: SQS's visibility timeout (`ChangeMessageVisibility` is `extend`) and
     `ApproximateReceiveCount` (the delivery count), or a Redis stream's pending list (`XAUTOCLAIM`, and its delivery counter).
-    How many redeliveries are allowed is the queue's business: a broker has its own policy and dead-letter queue.
+    How many redeliveries are allowed is the queue's business: a broker has its own policy and dead-letter queue. A queue should
+    have a limit, and when it gives up on a message, `JobClient.fail(job_id)` ends the job.
     """
 
     @abstractmethod
@@ -89,8 +92,8 @@ class JobQueue(ABC):
         """The message was handled: remove it."""
 
     @abstractmethod
-    async def nack(self, delivery: Delivery, *, requeue: bool) -> None:
-        """The message was not handled: put it back (`requeue=True`) or drop it (`requeue=False`)."""
+    async def nack(self, delivery: Delivery) -> None:
+        """The message was not handled: deliver it again, later (after a pause that is set in the queue)."""
 
     @abstractmethod
     async def extend(self, delivery: Delivery) -> None:
@@ -100,8 +103,10 @@ class JobQueue(ABC):
 class SqliteQueue(JobQueue):
     """A `job_queue` table in the run log's sqlite file, for local development. A message is claimed atomically for
     `FTW_QUEUE_LEASE` seconds (60 by default); if its receiver does not `ack`, `nack` or `extend` it in time, it is delivered again, with a higher
-    `delivery_count`. One that has been delivered `FTW_QUEUE_MAX_DELIVERIES` times (3 by default) and whose lease ends again is marked
-    `dead`: it stays in the table, and is not delivered. `ack` deletes the row; `nack` puts it back in its place or deletes it.
+    `delivery_count`. `ack` deletes the row; `nack` gives the message back, to be delivered again in its place after `FTW_QUEUE_NACK_DELAY`
+    seconds (30 by default). Every delivery counts: one that has been delivered `FTW_QUEUE_MAX_DELIVERIES` times (3 by default) and is
+    `nack`ed, or whose lease ends again, is marked `dead`: it stays in the table, and is not delivered. Its job is failed (`DeadLettered`);
+    one whose lease is still alive is failed once that lease ends, at a later `receive`.
     A delivery's token names its claim, so that a stale delivery cannot touch the message after it was delivered again. The
     input stays in the table until the message is acknowledged, on the same terms as the sqlite result store: sqlite is for
     local development."""
@@ -113,6 +118,7 @@ class SqliteQueue(JobQueue):
         self.db = db
         self.lease = float(config.QUEUE_LEASE.read() or 0)  # FTW_QUEUE_LEASE
         self.max_deliveries = int(config.QUEUE_MAX_DELIVERIES.read() or 0)  # FTW_QUEUE_MAX_DELIVERIES
+        self.nack_delay = float(config.QUEUE_NACK_DELAY.read() or 0)  # FTW_QUEUE_NACK_DELAY
 
     async def enqueue(self, message: JobMessage) -> None:
         async with self.db.transaction() as conn:
@@ -131,34 +137,30 @@ class SqliteQueue(JobQueue):
             )
 
     async def _claim(self) -> Delivery | None:
-        dead_jobs: list[str] = []
+        # `lease_expires_at` is what a row waits for: a claimed one for the end of its lease, a ready one that was `nack`ed for the
+        # end of its pause, and a dead one for the next try to end its job (NULL: nothing to wait for).
         async with self.db.transaction() as conn:
             moment = now()
             # A message whose lease ended after its last allowed delivery is dead: it is not delivered, and stays for inspection.
             async with conn.execute(
-                """UPDATE job_queue SET state = 'dead', lease_expires_at = NULL
+                """UPDATE job_queue SET state = 'dead', lease_expires_at = ?
                    WHERE state = 'claimed' AND lease_expires_at <= ? AND delivery_count >= ?
                    RETURNING job_id""",
-                (_stamp(moment), self.max_deliveries),
+                (_stamp(moment), _stamp(moment), self.max_deliveries),
             ) as cur:
                 for dead in await cur.fetchall():
-                    dead_jobs.append(dead["job_id"])
-                    logger.warning(
-                        "queue_message_dead job_id=%s max_deliveries=%d", dead["job_id"], self.max_deliveries
-                    )
+                    self._log_dead(dead["job_id"])
             async with conn.execute(
                 """UPDATE job_queue SET state = 'claimed', claimed_at = ?, lease_expires_at = ?, delivery_count = delivery_count + 1
                    WHERE seq = (SELECT seq FROM job_queue
-                                WHERE state = 'ready' OR (state = 'claimed' AND lease_expires_at <= ?)
+                                WHERE (state = 'ready' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))
+                                   OR (state = 'claimed' AND lease_expires_at <= ?)
                                 ORDER BY seq LIMIT 1)
                    RETURNING seq, job_id, job_name, input, trace_context, identity, identity_kind, delivery_count""",
-                (_stamp(moment), _stamp(moment + timedelta(seconds=self.lease)), _stamp(moment)),
+                (_stamp(moment), _stamp(moment + timedelta(seconds=self.lease)), _stamp(moment), _stamp(moment)),
             ) as cur:
                 row = await cur.fetchone()
-        for (
-            job_id
-        ) in dead_jobs:  # its job will never run: end it, once the table is free (the database lock is not reentrant)
-            await self.db.fail_queued_job(job_id, DEAD_LETTERED, text_hash(DEAD_LETTERED))
+        await self._fail_dead_jobs()  # once the table is free (the database lock is not reentrant)
         if row is None:
             return None
         message = JobMessage(
@@ -172,6 +174,34 @@ class SqliteQueue(JobQueue):
         return Delivery(
             message=message, token=f"{row['seq']}:{row['delivery_count']}", delivery_count=row["delivery_count"]
         )
+
+    def _log_dead(self, job_id: str) -> None:
+        logger.warning("queue_message_dead job_id=%s max_deliveries=%d", job_id, self.max_deliveries)
+
+    async def _fail_dead_jobs(self) -> None:
+        """End the job of every dead message that is due: it will never run. A job whose lease is still alive counts as running,
+        so it is tried again when that lease ends. The table keeps the time, so another process, or a restart, goes on with it.
+        An error is logged, and the next call tries again."""
+        async with self.db.transaction() as conn:
+            async with conn.execute(
+                "SELECT seq, job_id FROM job_queue WHERE state = 'dead' AND lease_expires_at <= ?", (_stamp(now()),)
+            ) as cur:
+                due = await cur.fetchall()
+        for row in due:
+            try:
+                again: str | None = None  # the job is over or unknown: nothing more to do
+                if not await self.db.fail_queued_job(row["job_id"], DEAD_LETTERED, text_hash(DEAD_LETTERED)):
+                    job = await self.db.get_job(row["job_id"])
+                    if job is not None and job.status not in FINAL:
+                        ends = job.lease_expires_at  # None: it was put back a moment ago, so the next call ends it
+                        again = _stamp(ends.astimezone(UTC) if ends is not None else now())
+                async with self.db.transaction() as conn:
+                    await conn.execute(
+                        "UPDATE job_queue SET lease_expires_at = ? WHERE seq = ? AND state = 'dead'",
+                        (again, row["seq"]),
+                    )
+            except Exception:
+                logger.exception("queue_dead_job_not_failed job_id=%s", row["job_id"])
 
     async def receive(self, timeout: float) -> Delivery | None:
         deadline = time.monotonic() + timeout
@@ -198,19 +228,22 @@ class SqliteQueue(JobQueue):
                 "DELETE FROM job_queue WHERE seq = ? AND state = 'claimed' AND delivery_count = ?", (seq, count)
             )
 
-    async def nack(self, delivery: Delivery, *, requeue: bool) -> None:
+    async def nack(self, delivery: Delivery) -> None:
         seq, count = self._claim_of(delivery)
+        last = count >= self.max_deliveries  # every delivery counts, so there is no other one to wait for
         async with self.db.transaction() as conn:
-            if requeue:  # back to ready, and the sequence number keeps its place in the order
-                await conn.execute(
-                    "UPDATE job_queue SET state = 'ready', claimed_at = NULL, lease_expires_at = NULL "
-                    "WHERE seq = ? AND state = 'claimed' AND delivery_count = ?",
-                    (seq, count),
-                )
-            else:
-                await conn.execute(
-                    "DELETE FROM job_queue WHERE seq = ? AND state = 'claimed' AND delivery_count = ?", (seq, count)
-                )
+            moment = now()
+            due = moment if last else moment + timedelta(seconds=self.nack_delay)
+            # a `ready` row keeps its sequence number, and so its place in the order
+            async with conn.execute(
+                "UPDATE job_queue SET state = ?, lease_expires_at = ? "
+                "WHERE seq = ? AND state = 'claimed' AND delivery_count = ? RETURNING job_id",
+                ("dead" if last else "ready", _stamp(due), seq, count),
+            ) as cur:
+                row = await cur.fetchone()
+        if last and row is not None:  # None: a stale delivery, which changes nothing
+            self._log_dead(row["job_id"])
+            await self._fail_dead_jobs()
 
     async def extend(self, delivery: Delivery) -> None:
         seq, count = self._claim_of(delivery)

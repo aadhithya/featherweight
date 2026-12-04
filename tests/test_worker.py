@@ -132,7 +132,15 @@ async def final(db, job_id):
 
 @pytest.fixture(params=["memory", "sqlite"])
 def queue(request, db):
-    return MemoryQueue() if request.param == "memory" else SqliteQueue(db)
+    return short_pause(request.param, db)
+
+
+def short_pause(kind: str, db, max_deliveries: int = 3):
+    """A queue of the kind whose nacked messages come back soon."""
+    if kind == "memory":
+        return MemoryQueue(nack_delay=0.05)
+    with settings(queue_nack_delay=0.05, queue_max_deliveries=max_deliveries):
+        return SqliteQueue(db)
 
 
 # success and failure
@@ -384,7 +392,7 @@ async def test_stop_cancels_a_job_that_outlasts_the_grace_and_returns_it_to_the_
     assert again is not None and again.message.job_id == job_id  # the message is receivable again
 
     GATE.release.set()  # and another worker runs it from the start
-    await queue.nack(again, requeue=True)
+    await queue.nack(again)
     async with Running(make(db, queue, [Slow])):
         assert (await final(db, job_id)).status is Status.SUCCESS
 
@@ -399,6 +407,38 @@ async def test_a_worker_whose_task_is_cancelled_returns_its_jobs_to_the_queue(db
         await task
     assert (await db.get_job(job_id)).status is Status.INIT
     assert (await queue.receive(1.0)) is not None
+
+
+async def test_a_message_that_the_worker_could_not_handle_is_given_back_and_runs_the_job(
+    db, queue, monkeypatch, caplog
+):
+    job_id = await submit(db, queue, Shout, "hello")
+    start_job = db.start_job
+
+    async def down_once(wanted, **kwargs):
+        monkeypatch.setattr(db, "start_job", start_job)
+        raise OSError("the database is away")
+
+    monkeypatch.setattr(db, "start_job", down_once)
+    async with Running(make(db, queue, [Shout])):
+        row = await final(db, job_id)
+
+    assert row.status is Status.SUCCESS, "the message was not removed: it came back, and the job ran"
+    assert "worker_message_failed" in caplog.text
+
+
+async def test_a_shutdown_on_the_last_delivery_of_the_sqlite_queue_fails_the_job(db):
+    queue = short_pause("sqlite", db, max_deliveries=1)
+    job_id = await submit(db, queue, Slow)
+    worker = make(db, queue, [Slow])
+    task = asyncio.create_task(worker.run())
+    await asyncio.wait_for(GATE.started.wait(), timeout=5)
+    await worker.stop(grace=0.1)
+    await asyncio.wait_for(task, timeout=5)
+
+    row = await db.get_job(job_id)
+    assert row is not None and (row.status, row.error_type) == (Status.FAILED, "DeadLettered")
+    assert await queue.receive(0.2) is None
 
 
 async def test_a_worker_can_be_stopped_when_it_is_not_running_and_cannot_run_twice(db):

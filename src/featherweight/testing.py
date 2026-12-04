@@ -930,15 +930,20 @@ async def check_database(make_db: Callable[[], Database]) -> None:
 class MemoryQueue(JobQueue):
     """A `JobQueue` in memory: nothing survives the process. For tests, and the smallest example of the class. A received message
     is leased for `lease` seconds (pass a very short one in a test): if it is not acked, nacked or extended in time, it is
-    delivered again with a higher `delivery_count`. There is no limit on redeliveries."""
+    delivered again with a higher `delivery_count`. A nacked one is delivered again after `nack_delay` seconds. There is no limit
+    on redeliveries."""
 
-    def __init__(self, lease: float = 60.0) -> None:
+    def __init__(self, lease: float = 60.0, *, nack_delay: float = 30.0) -> None:
         if lease <= 0:
             raise ValueError("lease must be positive")
+        if nack_delay <= 0:
+            raise ValueError("nack_delay must be positive")
         self.lease = lease
+        self.nack_delay = nack_delay
         self._seq = 0
         self._ready: list[tuple[int, int, JobMessage]] = []  # seq, deliveries so far, message
         self._claimed: dict[str, tuple[int, int, JobMessage, float]] = {}  # token -> seq, count, message, lease ends
+        self._nacked: list[tuple[int, int, JobMessage, float]] = []  # seq, count, message, pause ends
 
     async def enqueue(self, message: JobMessage) -> None:
         self._seq += 1
@@ -948,6 +953,11 @@ class MemoryQueue(JobQueue):
         for token, (seq, count, message, ends) in list(self._claimed.items()):
             if ends <= moment:  # its receiver went quiet: available again, in its place
                 del self._claimed[token]
+                self._ready.append((seq, count, message))
+        for item in list(self._nacked):
+            seq, count, message, ends = item
+            if ends <= moment:  # its pause is over
+                self._nacked.remove(item)
                 self._ready.append((seq, count, message))
         self._ready.sort(key=lambda item: item[0])
 
@@ -970,12 +980,11 @@ class MemoryQueue(JobQueue):
     async def ack(self, delivery: Delivery) -> None:
         self._claimed.pop(delivery.token, None)  # a stale token is not a claim any more: nothing happens
 
-    async def nack(self, delivery: Delivery, *, requeue: bool) -> None:
+    async def nack(self, delivery: Delivery) -> None:
         claimed = self._claimed.pop(delivery.token, None)
-        if claimed is not None and requeue:
+        if claimed is not None:
             seq, count, message, _ = claimed
-            self._ready.append((seq, count, message))
-            self._ready.sort(key=lambda item: item[0])  # back in its place in the order
+            self._nacked.append((seq, count, message, asyncio.get_running_loop().time() + self.nack_delay))
 
     async def extend(self, delivery: Delivery) -> None:
         claimed = self._claimed.get(delivery.token)
@@ -987,7 +996,9 @@ class MemoryQueue(JobQueue):
 async def check_queue(make_queue: Callable[[float], JobQueue | Awaitable[JobQueue]]) -> None:
     """Run the `JobQueue` contract against a queue. `make_queue(lease)` returns a fresh, empty queue whose lease is `lease`
     seconds (it may be async): the kit uses a short one to see a message come back, and needs a queue that delivers a message at
-    least three times. Raises `AssertionError` that says which rule a queue breaks.
+    least three times. It waits for a `nack`ed message up to the lease it asked for (30 seconds), so the queue under test pauses
+    no longer than that: set a short pause in `make_queue` to make the kit quick. Raises `AssertionError` that says which rule a
+    queue breaks.
 
         async def test_my_queue():
             await check_queue(lambda lease: MyQueue(visibility_timeout=lease))
@@ -1069,21 +1080,20 @@ async def check_queue(make_queue: Callable[[float], JobQueue | Awaitable[JobQueu
         await queue.ack(delivery)
     assert order == [f"job-{n}" for n in range(5)], "messages must come out in the order they went in"
 
-    queue = await fresh()
+    # nack gives the message back: it is delivered again, after the queue's pause. Only ack removes a message
+    held_for = 30.0
+    queue = await fresh(held_for)
     await queue.enqueue(message(1))
-    await queue.enqueue(message(2))
     first = await queue.receive(1.0)
-    assert first is not None and first.message.job_id == "job-1"
-    await queue.nack(first, requeue=True)
-    again = await queue.receive(1.0)
-    assert again is not None and again.message.job_id == "job-1", (
-        "nack(requeue=True) must make the message available again, in its place"
+    assert first is not None
+    await queue.nack(first)
+    again = await queue.receive(held_for)
+    assert again is not None and again.message == first.message, (
+        f"a nacked message must be delivered again, and it did not come back within the {held_for:g} seconds of the lease "
+        "that the kit asked for: nack must not remove it, and a queue under test pauses no longer than that"
     )
-    await queue.nack(again, requeue=False)
-    rest = await queue.receive(1.0)
-    assert rest is not None and rest.message.job_id == "job-2", "nack(requeue=False) must drop the message"
-    await queue.ack(rest)
-    assert await queue.receive(0.05) is None, "a dropped message must not come back"
+    assert again.delivery_count == 2, "a message that is delivered again after a nack must have a higher delivery_count"
+    await queue.ack(again)
 
     # the lease: a message whose receiver goes quiet comes back, with a higher delivery count
     lease = 0.4
@@ -1119,7 +1129,7 @@ async def check_queue(make_queue: Callable[[float], JobQueue | Awaitable[JobQueu
     assert stale is not None
     current = await queue.receive(lease * 6)
     assert current is not None and current.delivery_count == 2
-    for stale_call in (queue.ack(stale), queue.extend(stale), queue.nack(stale, requeue=False)):
+    for stale_call in (queue.ack(stale), queue.extend(stale), queue.nack(stale)):
         try:  # a queue may refuse a stale delivery with an error, or ignore it; either is fine
             await stale_call
         except Exception:  # noqa: S110

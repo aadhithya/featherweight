@@ -74,11 +74,12 @@ def test_the_environment_only_settings_reach_the_worker_and_the_queue(db):
         worker_cancel_poll=0.3,
         queue_lease=8,
         queue_max_deliveries=2,
+        queue_nack_delay=9,
     ):
         worker = JobWorker(db, MemoryQueue(), runner, [])
         queue = SqliteQueue(db)
     assert (worker.lease, worker.heartbeat, worker.receive_timeout, worker.cancel_poll) == (30, 4, 0.2, 0.3)
-    assert (queue.lease, queue.max_deliveries) == (8, 2)
+    assert (queue.lease, queue.max_deliveries, queue.nack_delay) == (8, 2, 9)
     default = JobWorker(db, MemoryQueue(), runner, [])
     assert default.heartbeat == default.lease / 3  # no FTW_HEARTBEAT: a third of the job's lease
 
