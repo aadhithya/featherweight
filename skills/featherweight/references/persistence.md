@@ -13,6 +13,7 @@ data has to be kept for a feature ([resuming a job](jobs.md#resuming-a-job)), yo
 - [What the run log holds](#what-the-run-log-holds)
 - [A result store of your own](#a-result-store-of-your-own)
 - [Choosing a database](#choosing-a-database)
+- [The connection pool of Postgres](#the-connection-pool-of-postgres)
 - [Migrations](#migrations)
 - [Adding another database](#adding-another-database)
 - [Tenants](#tenants)
@@ -114,6 +115,25 @@ runner = AgentRunner(db)
 
 Rows come back as Pydantic models (`JobRow`, `AttemptRow`) with timezone-aware `datetime`s, whichever database it is.
 
+## The connection pool of Postgres
+
+A `PostgresDatabase` keeps a pool of connections ([`psycopg_pool`](https://www.psycopg.org/psycopg3/docs/advanced/pool.html), which the
+`postgres` extra installs), and each call takes one of its own, so that the calls of a worker that runs several jobs do not share a transaction.
+
+```python
+db = PostgresDatabase("postgresql://...", pool_size=10)  # else FTW_PG_POOL_SIZE, else 5
+```
+
+- **Up to 5 server connections a process,** 1 kept when idle. Count them against the server's limit: every process that uses the database
+  (each API process and each worker) may hold that many.
+- **Each connection is checked before use,** so that one that died (a restart of Postgres, a dropped idle connection) is replaced and not handed
+  out. It costs one small query for each call.
+- **A call waits up to 30 seconds for a connection,** and then raises `psycopg_pool.PoolTimeout` (a `psycopg.OperationalError`). A wait of 1 second or
+  more logs the warning `db_pool_wait`: the pool is too small for the process, or Postgres is slow. A pool that stays full for most of a job's lease
+  can delay a worker's heartbeat, and the job is then taken over.
+- **A network that goes silent** is for the settings of your connection string (keepalives and timeouts).
+- **There is no `db.conn`.** For queries of your own, open a connection of your own with `psycopg`.
+
 ## Migrations
 
 The tables are made by **numbered migrations**, written by hand for each dialect (`featherweight/migrations.py`): a version, a name, and the SQL
@@ -142,6 +162,9 @@ Implement `Database` (write every abstract method) and run the conformance kit a
 ```python
 await testing.check_database(lambda: MyDatabase(...))  # an unopened database; the kit opens and closes it
 ```
+
+**Calls can be concurrent:** a worker that runs several jobs calls its database at the same time, and the kit makes calls together. Calls must not
+share a transaction (a call that fails would undo what another wrote). How you keep them apart is up to you: a connection for each call, or a lock.
 
 Records go in as frozen Pydantic models (`AttemptRecord`, `AttemptFinish`), so statuses, hash formats and non-negative numbers are checked
 once, for every database. The rows that you build (`JobRow`, `AttemptRow`, `JobEvent`) ignore a column that they do not know; on Postgres, name

@@ -13,8 +13,8 @@ This is an outline, and the biggest of the four. The databases are `SqliteDataba
    that take, cancel, renew or take over a job; the steps for the one job of a trigger (create or find it, update it while it is not queued, mark it
    queued); the events of a job; and the runs (create, mark running, finish, get, list, find one to reuse).
    Records go in and rows come out as Pydantic models, so a wrong type fails when the row is built.
-3. **Mind the two hard rules.** An event is written in the same transaction as the status change, and a compare-and-set step is one atomic statement, so
-   that of a worker and a client exactly one wins.
+3. **Mind the three hard rules.** An event is written in the same transaction as the status change; a compare-and-set step is one atomic statement, so
+   that of a worker and a client exactly one wins; and calls can be concurrent, so they must not share a transaction.
 4. **Check it** with the kit. It gives you a fresh, empty and unopened database, opens and closes it itself, and names the rule that you break:
 
 ```python

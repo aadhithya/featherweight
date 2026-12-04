@@ -30,7 +30,7 @@ flowchart LR
 
 | Piece | What featherweight ships | A good choice (swap it freely) |
 |---|---|---|
-| **Metadata database** (jobs, events, the run log, leases) | `SqliteDatabase` and `PostgresDatabase` | **Postgres**, in anything that is not a toy. The API and every worker point at the same one. sqlite is for local work: one machine, one file. |
+| **Metadata database** (jobs, events, the run log, leases) | `SqliteDatabase` and `PostgresDatabase` | **Postgres**, in anything that is not a toy. The API and every worker point at the same one, and each process holds up to 5 server connections ([the connection pool](persistence.md#the-connection-pool-of-postgres)): count them against the server's limit. sqlite is for local work: one machine, one file. |
 | **Job queue** | `SqliteQueue` (one machine) and `MemoryQueue` (tests) | **Implement `JobQueue`** over what your environment already runs. Good choices: Postgres (a table with `SELECT ... FOR UPDATE SKIP LOCKED`, and `LISTEN/NOTIFY` to wake a worker), Redis streams, or a cloud queue (SQS, Pub/Sub). We do not ship these: they are thin and specific to where you run. The interface asks for a lease, `extend` and a delivery count, which these already have: see [your own queue](submitted-jobs.md#your-own-queue). |
 | **Result store** | `SqliteResultStore` | **You own the schema.** Keep only what you need for resume, audit and your product. A table in Postgres is the usual start. For large outputs, keep the output in object storage (S3, GCS) and store a reference. See [persistence](persistence.md). |
 | **The API** | none: featherweight runs no server | Your web framework (FastAPI, for example). It submits with `JobClient` and streams a job's events to the browser over SSE (`sse.encode`). |

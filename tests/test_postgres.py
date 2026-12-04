@@ -2,17 +2,24 @@
 compose service `postgres` provides it in Docker); without it the tests that need a server are skipped."""
 
 import asyncio
+import contextlib
 import hashlib
 import json
+import logging
 import os
 import sys
 import uuid
 from typing import Any
 
+import psycopg
 import pytest
 from fakes import Echo, EchoInput, Reactive, structured_reply
+from psycopg.conninfo import make_conninfo
+from psycopg.rows import dict_row
 from psycopg.sql import SQL, Identifier
+from psycopg_pool import PoolTimeout
 
+from featherweight import testing
 from featherweight.db import AttemptRecord
 from featherweight.errors import SetupError
 from featherweight.migrations import MIGRATIONS, Migration
@@ -32,21 +39,28 @@ def sha(text: str) -> str:
 @pytest.fixture
 async def schema():
     """A schema of its own for each test, dropped after it."""
-    import psycopg
-
     name = f"ftw_test_{uuid.uuid4().hex[:12]}"
     yield name
     async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
         await conn.execute(SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(Identifier(name)))
 
 
-async def query(schema: str, sql: Any, *params: Any):
-    import psycopg
-    from psycopg.rows import dict_row
-
+@contextlib.asynccontextmanager
+async def own_connection(schema: str):
+    """A connection that is not the database's: what it reads was committed, and what it holds blocks the database's calls."""
     async with await psycopg.AsyncConnection.connect(URL, autocommit=True, row_factory=dict_row) as conn:
         await conn.execute(SQL("SET search_path TO {}").format(Identifier(schema)))
+        yield conn
+
+
+async def query(schema: str, sql: Any, *params: Any):
+    async with own_connection(schema) as conn:
         return await (await conn.execute(sql, params)).fetchall()
+
+
+async def execute(schema: str, sql: Any, *params: Any) -> None:
+    async with own_connection(schema) as conn:
+        await conn.execute(sql, params or None)
 
 
 # the contract
@@ -129,8 +143,16 @@ async def test_a_new_migration_is_applied_once_and_a_failing_one_is_rolled_back(
         sql={"sqlite": "", "postgres": "CREATE TABLE half (x integer); SELECT nope FROM nowhere;"},
     )
     monkeypatch.setattr("featherweight.postgres.MIGRATIONS", [*MIGRATIONS, good, bad])
-    with pytest.raises(Exception, match="nowhere"):
-        await PostgresDatabase(URL, schema=schema).connect()
+    failed = PostgresDatabase(URL, schema=schema)
+    with pytest.raises(psycopg.errors.UndefinedTable, match="nowhere"):
+        await failed.connect()
+    with pytest.raises(RuntimeError, match="not connected"):
+        await failed.get_job(job)
+    async with own_connection(schema) as conn:  # the lock that connect() takes is free for the next process
+        cur = await conn.execute(
+            "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS free", (f"featherweight:{schema}",)
+        )
+        assert (await cur.fetchone())["free"] is True
     tables = {
         r["table_name"]
         for r in await query(schema, "SELECT table_name FROM information_schema.tables WHERE table_schema = %s", schema)
@@ -185,12 +207,10 @@ async def test_the_columns_have_native_types_and_there_is_no_content_column(sche
 
 @needs_postgres
 async def test_the_database_itself_refuses_what_the_schema_forbids(schema):
-    import psycopg
-
     async with PostgresDatabase(URL, schema=schema) as db:
         with pytest.raises(psycopg.errors.CheckViolation):
-            await db.conn.execute(
-                "INSERT INTO jobs (job_id, name, status, created_at) VALUES ('j', 'p', 'BOGUS', now())"
+            await execute(
+                schema, "INSERT INTO jobs (job_id, name, status, created_at) VALUES ('j', 'p', 'BOGUS', now())"
             )
         await db.create_attempt(
             AttemptRecord(
@@ -210,7 +230,7 @@ async def test_the_database_itself_refuses_what_the_schema_forbids(schema):
             )  # fmt: skip
         )
         with pytest.raises(psycopg.errors.CheckViolation):
-            await db.conn.execute("UPDATE attempts SET input_tokens = -1")
+            await execute(schema, "UPDATE attempts SET input_tokens = -1")
 
 
 @needs_postgres
@@ -250,16 +270,14 @@ async def test_the_jobs_of_a_schema_from_before_triggers_keep_their_rows_and_hav
 @needs_postgres
 @pytest.mark.parametrize("scheduled", [None, "2026-11-27T07:30:00+00:00"], ids=["no scheduled_for", "scheduled"])
 async def test_postgres_itself_refuses_a_second_job_for_a_trigger(schema, scheduled):
-    import psycopg
-
     insert = (
         "INSERT INTO jobs (job_id, name, status, created_at, trigger_source, trigger_id, scheduled_for) "
         "VALUES (%s, 'p', 'INIT', now(), 'mail', 'm-1', %s)"
     )
-    async with PostgresDatabase(URL, schema=schema) as db:
-        await db.conn.execute(insert, ("first", scheduled))
+    async with PostgresDatabase(URL, schema=schema):
+        await execute(schema, insert, "first", scheduled)
         with pytest.raises(psycopg.errors.UniqueViolation):
-            await db.conn.execute(insert, ("second", scheduled))
+            await execute(schema, insert, "second", scheduled)
 
 
 @needs_postgres
@@ -442,3 +460,251 @@ async def test_the_constraints_and_the_indexes_of_attempts_do_not_carry_the_reti
     ]
     assert names and not [n for n in names if "agent_run" in n], names
     assert {"attempts_pkey", "attempts_status_check", "attempts_job_id_fkey"} <= set(names)
+
+
+# the connection pool, and calls made at the same time
+
+
+def labelled(schema: str, **more: str) -> str:
+    """A connection string whose server connections can be told from all others, by their `application_name`."""
+    return make_conninfo(URL, application_name=schema, **more)
+
+
+async def server_connections(schema: str) -> list[int]:
+    rows = await query("public", "SELECT pid FROM pg_stat_activity WHERE application_name = %s", schema)
+    return [row["pid"] for row in rows]
+
+
+async def until(condition) -> None:
+    async with asyncio.timeout(5):
+        while not await condition():
+            await asyncio.sleep(0.01)
+
+
+class OneSharedConnection(PostgresDatabase):
+    """What a `PostgresDatabase` was before the pool: every call on one connection, so their transactions overlap."""
+
+    async def connect(self) -> None:
+        await super().connect()
+        self.shared = await psycopg.AsyncConnection.connect(self.dsn, autocommit=True, row_factory=dict_row)
+        await self._configure(self.shared)
+
+    async def close(self) -> None:
+        await self.shared.close()
+        await super().close()
+
+    @contextlib.asynccontextmanager
+    async def _connection(self):
+        yield self.shared
+
+
+@needs_postgres
+@pytest.mark.parametrize("check", ["_check_creates_together", "_check_steps_together", "_check_failure_beside_writes"])
+async def test_each_check_of_calls_made_together_fails_on_one_shared_connection(schema, check):
+    async with OneSharedConnection(URL, schema=schema) as db:
+        with pytest.raises(AssertionError):
+            await asyncio.wait_for(getattr(testing, check)(db), 10)
+
+
+@needs_postgres
+async def test_the_kit_fails_a_database_on_one_shared_connection(schema):
+    with pytest.raises(AssertionError, match="together"):
+        await asyncio.wait_for(check_database(lambda: OneSharedConnection(URL, schema=schema)), 30)
+
+
+@needs_postgres
+async def test_what_calls_made_together_write_is_read_from_a_second_connection(schema):
+    async with PostgresDatabase(URL, schema=schema) as db:
+        jobs = await asyncio.gather(*(db.create_job("p") for _ in range(12)))
+        results = await asyncio.gather(
+            db.set_job_status("no-such-job", Status.RUNNING),
+            *(db.set_job_status(job, Status.RUNNING) for job in jobs),
+            return_exceptions=True,
+        )
+        assert isinstance(results[0], LookupError) and results[1:] == [None] * 12
+        # read while the database is still open: nothing waits in an open transaction
+        assert await query(schema, "SELECT status, count(*) AS n FROM jobs GROUP BY status") == [
+            {"status": "RUNNING", "n": 12}
+        ]
+        assert await query(schema, "SELECT type, count(*) AS n FROM job_events GROUP BY type ORDER BY type") == [
+            {"type": "queued", "n": 12},
+            {"type": "running", "n": 12},
+        ]
+
+
+@needs_postgres
+async def test_every_connection_of_the_pool_is_set_up_alike(schema):
+    elsewhere = labelled(schema, options="-c timezone=Asia/Tokyo -c search_path=public")
+    async with PostgresDatabase(elsewhere, schema=schema, pool_size=3) as db:
+        async with db._connection() as first, db._connection() as second, db._connection() as third:
+            for conn in (first, second, third):
+                assert conn.autocommit is True
+                assert await (await conn.execute("SHOW search_path")).fetchone() == {"search_path": schema}
+                assert await (await conn.execute("SHOW timezone")).fetchone() == {"TimeZone": "UTC"}
+            assert len({c.info.backend_pid for c in (first, second, third)}) == 3
+
+
+@needs_postgres
+async def test_a_terminated_connection_is_replaced_by_one_set_up_alike(schema):
+    dsn = labelled(schema, options="-c timezone=Asia/Tokyo")
+    async with PostgresDatabase(dsn, schema=schema, pool_size=1) as db:
+        job = await db.create_job("p")
+        (dead,) = await server_connections(schema)
+        await query("public", "SELECT pg_terminate_backend(%s)", dead)
+        await until(lambda: gone(schema, dead))
+
+        row = await asyncio.wait_for(db.get_job(job), 10)  # not handed the dead one: no error, and the schema is found
+
+        assert row is not None and row.created_at.utcoffset().total_seconds() == 0
+        (new,) = await server_connections(schema)
+        assert new != dead
+        other = await db.create_job("p")
+        assert len(await query(schema, "SELECT 1 FROM jobs WHERE job_id = %s", other)) == 1  # each statement commits
+
+
+async def gone(schema: str, pid: int) -> bool:
+    return pid not in await server_connections(schema)
+
+
+@needs_postgres
+@pytest.mark.parametrize("cancels", [1, 2], ids=["cancelled once", "cancelled twice"])
+async def test_a_call_that_is_cancelled_writes_nothing_and_gives_the_pool_back_what_it_took(schema, cancels):
+    dsn = labelled(schema)
+
+    async def blocked() -> bool:
+        rows = await query(
+            "public", "SELECT 1 FROM pg_stat_activity WHERE application_name = %s AND wait_event_type = 'Lock'", schema
+        )
+        return bool(rows)
+
+    async with PostgresDatabase(dsn, schema=schema, pool_size=1) as db:
+        job = await db.create_job("p")
+        async with own_connection(schema) as holder:
+            async with holder.transaction():
+                await holder.execute("SELECT 1 FROM jobs WHERE job_id = %s FOR UPDATE", (job,))
+                call = asyncio.create_task(db.set_job_status(job, Status.RUNNING))
+                await until(blocked)  # in its transaction, waiting for the row
+                for _ in range(cancels):
+                    call.cancel()
+                    await asyncio.sleep(0)
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(call, 10)
+        # the one connection of the pool (or the one that replaced it) serves the next calls, outside any transaction
+        row = await asyncio.wait_for(db.get_job(job), 10)
+        assert row is not None and row.status is Status.INIT
+        assert [e.type for e in await db.list_job_events(job)] == ["queued"]
+        await asyncio.wait_for(db.set_job_status(job, Status.RUNNING), 10)
+        assert await query(schema, "SELECT status FROM jobs") == [{"status": "RUNNING"}]
+        assert len(await server_connections(schema)) == 1
+
+
+@needs_postgres
+async def test_a_call_that_is_cancelled_while_it_waits_for_a_connection_loses_none(schema):
+    async with PostgresDatabase(URL, schema=schema, pool_size=1) as db:
+        async with db._connection():
+            call = asyncio.create_task(db.create_job("p", job_id="cancelled"))
+            await asyncio.sleep(0.05)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        assert await asyncio.wait_for(db.get_job("cancelled"), 5) is None
+
+
+@needs_postgres
+async def test_a_full_pool_makes_a_call_wait_and_a_long_wait_is_a_warning(schema, monkeypatch, caplog):
+    monkeypatch.setattr("featherweight.postgres.LONG_WAIT_S", 0.1)
+    async with PostgresDatabase(URL, schema=schema, pool_size=1) as db:
+        with caplog.at_level(logging.WARNING, logger="featherweight.postgres"):
+            await db.create_job("p")
+            assert "db_pool_wait" not in caplog.text  # a free connection is not a wait
+            async with db._connection():
+                call = asyncio.create_task(db.create_job("p", job_id="waited"))
+                await asyncio.sleep(0.3)
+                assert not call.done()
+            assert await asyncio.wait_for(call, 5) == "waited"
+        (warning,) = [r for r in caplog.records if r.message.startswith("db_pool_wait")]
+        assert warning.levelno == logging.WARNING and f"schema={schema}" in warning.message
+        assert "pool_size=1" in warning.message
+
+
+@needs_postgres
+async def test_a_call_that_gets_no_connection_fails_with_the_pools_error_and_warns(schema, monkeypatch, caplog):
+    monkeypatch.setattr("featherweight.postgres.LONG_WAIT_S", 0.1)
+    async with PostgresDatabase(URL, schema=schema, pool_size=1) as db:
+        db._pool.timeout = 0.2  # 30 seconds is the pool's own default
+        async with db._connection():
+            with pytest.raises(PoolTimeout):
+                await db.create_job("p")
+        assert "db_pool_wait" in caplog.text
+        await db.create_job("p")
+
+
+@needs_postgres
+async def test_the_pool_opens_no_more_server_connections_than_its_size_and_close_ends_them(schema):
+    seen: list[int] = []
+    async with PostgresDatabase(labelled(schema), schema=schema, pool_size=2) as db:
+
+        async def watch() -> None:
+            while True:
+                seen.append(len(await server_connections(schema)))
+                await asyncio.sleep(0.005)
+
+        watcher = asyncio.create_task(watch())
+        await asyncio.gather(*(db.create_job("p") for _ in range(100)))
+        watcher.cancel()
+        assert max(seen) <= 2 and len(await server_connections(schema)) == 2
+    await until(lambda: none_left(schema))
+    with pytest.raises(RuntimeError, match="not connected"):
+        await db.get_job("x")
+    async with db:  # connect() again opens a new pool
+        assert await db.get_job("x") is None
+
+
+async def none_left(schema: str) -> bool:
+    return not await server_connections(schema)
+
+
+@needs_postgres
+@pytest.mark.parametrize(
+    "argument, variable, size", [(None, None, 5), (None, "2", 2), (3, "2", 3)], ids=["default", "variable", "argument"]
+)
+async def test_the_size_of_the_pool(schema, monkeypatch, argument, variable, size):
+    if variable is None:
+        monkeypatch.delenv("FTW_PG_POOL_SIZE", raising=False)
+    else:
+        monkeypatch.setenv("FTW_PG_POOL_SIZE", variable)
+    async with PostgresDatabase(URL, schema=schema, pool_size=argument) as db:
+        assert db.pool_size == size and (db._pool.min_size, db._pool.max_size) == (1, size)
+
+
+def test_a_pool_size_that_is_not_a_positive_count_is_refused(monkeypatch):
+    with pytest.raises(ValueError, match="pool_size"):
+        PostgresDatabase("postgresql://x", pool_size=0)
+    monkeypatch.setenv("FTW_PG_POOL_SIZE", "many")
+    with pytest.raises(ValueError, match="FTW_PG_POOL_SIZE"):
+        PostgresDatabase("postgresql://x")
+
+
+async def test_a_wrong_connection_string_raises_its_own_error():
+    db = PostgresDatabase("host=127.0.0.1 port=1 user=nobody connect_timeout=2")
+    with pytest.raises(psycopg.OperationalError, match="(?i)connection refused") as raised:
+        await asyncio.wait_for(db.connect(), 10)
+    assert not isinstance(raised.value, PoolTimeout)
+
+
+@needs_postgres
+async def test_a_database_that_does_not_exist_raises_its_own_error():
+    db = PostgresDatabase(make_conninfo(URL, dbname="no_such_database"))
+    with pytest.raises(psycopg.OperationalError, match="no_such_database") as raised:
+        await asyncio.wait_for(db.connect(), 10)
+    assert not isinstance(raised.value, PoolTimeout)
+
+
+def test_there_is_no_one_connection_to_give():
+    assert not hasattr(PostgresDatabase("postgresql://x"), "conn")
+
+
+async def test_a_missing_psycopg_pool_says_which_extra_to_install(monkeypatch):
+    monkeypatch.setitem(sys.modules, "psycopg_pool", None)
+    with pytest.raises(SetupError, match=r"psycopg_pool is not installed.*featherweight\[postgres\]"):
+        await PostgresDatabase("postgresql://x").connect()

@@ -200,6 +200,9 @@ class Database(ABC):
     `featherweight.testing.check_database` against it. The schema is documented in docs/specs/persistence.md.
 
     Rows come back in the order they were made. Timestamps are timezone-aware `datetime`s: convert what your database stores.
+
+    **Calls can be concurrent:** a worker that runs several jobs calls its database at the same time, and a call that fails must
+    not undo what another one wrote. How an implementation keeps its calls apart is its own business.
     """
 
     def _publish(self, event: JobEvent) -> None:

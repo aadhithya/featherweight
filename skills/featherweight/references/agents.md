@@ -259,7 +259,7 @@ An agent does not ask for approval and does not hold a permission. It **proposes
 ## Configuration
 
 Every environment variable of featherweight starts with `FTW_`. A few settings can also be passed in code, while you try something out: the argument wins over the variable, and the variable over the default.
-The rest are environment only: they tune a deployment, and nobody sets them for one worker. A value is read when the runner or the worker is built; one that is not a positive number raises `ValueError` that names the variable.
+The rest are environment only: they tune a deployment, and nobody sets them for one worker. A value is read when the runner, the worker or the database is built; one that is not a positive number raises `ValueError` that names the variable.
 There is no way to switch a timeout off: set a very large one.
 
 | Variable | Default | Argument | |
@@ -279,6 +279,7 @@ There is no way to switch a timeout off: set a very large one.
 | `FTW_QUEUE_MAX_DELIVERIES` | 3 | | How many times `SqliteQueue` delivers a message before it marks it `dead` |
 | `FTW_JOBS_LOOKUP_TIMEOUT` | 15 s | | How long `jobs_lookup` may take |
 | `FTW_SKILL_READ_TIMEOUT` | 15 s | | How long a skill's `aread` may take |
+| `FTW_PG_POOL_SIZE` | 5 | `PostgresDatabase(pool_size=)` | Most connections that a `PostgresDatabase` holds: [the connection pool](persistence.md#the-connection-pool-of-postgres) |
 | `FTW_DB_PATH` | `featherweight.db` | the path given to `SqliteDatabase` | The sqlite file |
 | `FTW_LOG_LEVEL` | `INFO` | the level given to `setup_logging()` | Used by `setup_logging()` |
 
