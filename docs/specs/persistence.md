@@ -93,7 +93,7 @@ not write every abstract method cannot be built.
 | `connect()`, `close()`, `async with` | Open and close; `connect()` runs the [migrations](#migrations) |
 | `create_job(...)`, `insert_job(...)`, `get_job(job_id)`, `set_job_status(...)` | Create, read and change a job. A change of status writes its [event](submitted-jobs.md#job-events) in the same transaction |
 | `start_job(job_id, ..., input_hash=)`, `cancel_queued_job(job_id)`, `fail_queued_job(job_id, error_type, error_hash)`, `request_job_cancel(job_id)`, `list_cancel_requested(job_ids)` | The compare-and-set steps that take or cancel a job, so that exactly one of a worker and a client wins ([cancelling](submitted-jobs.md#cancelling)) |
-| `list_stuck_jobs(older_than, limit)`, `fail_stuck_job(job_id, reason, stuck_before, error_type, error_hash)` | (designed, not built) Finding [stuck jobs](submitted-jobs.md#stuck-jobs), and failing one only if it is still stuck, in one atomic step |
+| `list_stuck_jobs(older_than, limit)`, `fail_stuck_job(job_id, reason, stuck_before, error_type, error_hash)` | Finding [stuck jobs](submitted-jobs.md#stuck-jobs), and failing one only if it is still stuck, in one atomic step |
 | `list_job_events(job_id, after, limit)`, `poll_job_events(job_ids, after)` | The events of one job, or of many in one query |
 | `renew_job_leases(worker_id, jobs, lease)`, `owns_job(job_id, owner)` | A worker's heartbeat (one in-place update for all of its jobs, returning the ones it still owns), and a cheap read of whether it still owns one ([several workers](submitted-jobs.md#several-workers)). `set_job_status(..., owner=)` and the lease renewal are conditional on the owner, in the statement, and raise `JobLost` when it is not |
 | `take_over_job(job_id, worker_id, lease, input_hash=)` | Taking a job whose lease expired: one transaction, a `lost` event and then a `running` event, `executions` + 1, a new lease; False if the lease is live. Where the database has a clock, it decides ([several workers](submitted-jobs.md#several-workers)) |
@@ -142,7 +142,7 @@ created at once; jobs started while they are asked to cancel; and a call that fa
 The schema is made by **hand-rolled, numbered, dialect-aware migrations**: a list of `Migration(version, name, sqlite, postgres)`,
 applied in order by `connect()`, each in a transaction, and recorded in `schema_migrations` (`version`, `name`, `applied_at`). The
 sqlite-only patching of added columns is gone. A later change is a new migration with the SQL of each dialect, and a migration is
-never edited once released. Migration 2, `identity_hash`, adds `attempts.identity_hash` (`NULL` for every run from before it). Migration 3, `queue_identity`, adds `job_queue.identity`; migration 5, `queue_identity_kind`, adds `job_queue.identity_kind`. Migration 6, `attempt_constraints`, renames the Postgres constraints of `attempts` from `agent_runs_...` to `attempts_...` (`ALTER TABLE ... RENAME` does not), and does nothing on sqlite. Migration 7, `triggers`, adds `jobs.trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, and the unique index of a [trigger](submitted-jobs.md#triggers). The migrations are not squashed into one baseline: each says what changed, and when.
+never edited once released. Migration 2, `identity_hash`, adds `attempts.identity_hash` (`NULL` for every run from before it). Migration 3, `queue_identity`, adds `job_queue.identity`; migration 5, `queue_identity_kind`, adds `job_queue.identity_kind`. Migration 6, `attempt_constraints`, renames the Postgres constraints of `attempts` from `agent_runs_...` to `attempts_...` (`ALTER TABLE ... RENAME` does not), and does nothing on sqlite. Migration 7, `triggers`, adds `jobs.trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, and the unique index of a [trigger](submitted-jobs.md#triggers). Migration 8, `unfinished_jobs`, adds the index of the jobs that are not final, for [stuck jobs](submitted-jobs.md#stuck-jobs). The migrations are not squashed into one baseline: each says what changed, and when.
 
 **The baseline migration** creates the schema of the first release, and is never edited. It carried nothing over from the database that came before
 migrations existed, which was never released: that one is **not read**. A database that has `attempts` but no `schema_migrations` raises `SetupError`
@@ -236,6 +236,9 @@ about the same: the change is in what the table holds. **Audited and kept:** `ag
 Unique index: `(name, trigger_source, trigger_id, COALESCE(scheduled_for, <a fixed value>))`, where the fixed value is `''` on sqlite and
 `'-infinity'` on Postgres, so that two triggers without a `scheduled_for` are the same one. A job without a trigger has `NULL` in `trigger_source`
 and `trigger_id`, and the index does not hold it.
+
+Index: `(status)` of the jobs that are `INIT` or `RUNNING` only, for finding [stuck jobs](submitted-jobs.md#stuck-jobs): the table keeps every job. `lease_expires_at` is
+not indexed, so that a heartbeat stays an in-place update.
 
 **`job_events`**, one row for every change of a job's status, written in the same transaction as the change: `seq` (monotonic, across all
 jobs), `job_id` (foreign key `jobs`), `type` (`queued`, `running`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `lost`), `status` (the status

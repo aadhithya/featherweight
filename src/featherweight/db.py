@@ -12,7 +12,8 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal, Self
 
@@ -124,6 +125,17 @@ class JobRow(_Row):
     created_at: datetime
     started_at: datetime | None  # when it began to run (cleared when it goes back to the queue)
     completed_at: datetime | None
+
+
+class StuckReason(StrEnum):
+    """Why a job is stuck: nothing will finish it (docs/specs/submitted-jobs.md#stuck-jobs)."""
+
+    WORKER_LOST = (
+        "WORKER_LOST"  # `RUNNING`, with a lease that has expired: the age is counted from when the lease ended
+    )
+    NOT_CONFIRMED_QUEUED = (
+        "NOT_CONFIRMED_QUEUED"  # `INIT`, no `queued_at`, never started: counted from when it was created
+    )
 
 
 class JobOwner(_Model):
@@ -505,6 +517,28 @@ class Database(ABC):
         `RUNNING` with an expired lease (its worker was lost), in one atomic step, and say whether it did. It is for a job whose
         message will never be delivered again (dead-lettered): `JobClient.fail` calls it. False means the job is running, or is
         final, or does not exist. The same step sets `queued_at` if it is empty: a message that was dead-lettered was queued."""
+
+    @abstractmethod
+    async def list_stuck_jobs(self, older_than: timedelta, limit: int) -> list[tuple[JobRow, StuckReason, datetime]]:
+        """At most `limit` jobs that are stuck, each with its reason and `stuck_before`: the time that its age was measured
+        against, `older_than` before now (the database's own clock, where it has one). A job is stuck for one of these:
+
+        - `WORKER_LOST`: it is `RUNNING` and its lease ended before `stuck_before`. A job without a lease is never stuck.
+        - `NOT_CONFIRMED_QUEUED`: it is `INIT`, has no `queued_at`, was never started (`executions` is 0), and was created
+          before `stuck_before`.
+
+        The oldest first, by the time that the age is counted from (when the lease ended, or when the job was created).
+        Nothing is written. `JobClient.list_stuck` calls it, and checks the arguments."""
+
+    @abstractmethod
+    async def fail_stuck_job(
+        self, job_id: str, reason: StuckReason, stuck_before: datetime, error_type: str, error_hash: str
+    ) -> bool:
+        """Mark a job `FAILED` (a `failed` event with the error) **only if it is still stuck for `reason` as of
+        `stuck_before`** (the rules of `list_stuck_jobs`; for `WORKER_LOST` the lease must also have expired by now, whatever
+        `stuck_before` says), **in one atomic step**, and say whether it did. The same step sets `queued_at` if it is empty and
+        ends the lease. False, and nothing written, for a job that was queued, taken over, renewed, put back, that ended, or
+        that does not exist. `stuck_before` has a time zone."""
 
     @abstractmethod
     async def renew_job_leases(self, worker_id: str, jobs: Mapping[str, int], lease: float) -> set[str]:

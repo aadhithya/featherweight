@@ -14,7 +14,7 @@ import contextlib
 import logging
 import re
 from collections.abc import AsyncGenerator, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any
 
@@ -31,6 +31,7 @@ from featherweight.db import (
     JobLost,
     JobOwner,
     JobRow,
+    StuckReason,
     now,
 )
 from featherweight.errors import SetupError
@@ -52,6 +53,21 @@ ATTEMPT_COLUMNS = ", ".join(AttemptRow.model_fields)
 
 # `scheduled_for` as the unique index of a trigger reads it: it must be written the same way to be found by that index.
 SCHEDULE_KEY = "COALESCE({}, '-infinity'::timestamptz)"
+
+
+# What makes a job stuck, for each reason (docs/specs/submitted-jobs.md#what-is-stuck). `{}` is the time that its age is measured
+# against. The statuses are written out, as in the index of the unfinished jobs, so that Postgres can use that index.
+_STUCK = {
+    StuckReason.WORKER_LOST: "status = 'RUNNING' AND lease_expires_at < {}",  # NULL, no lease, is never less
+    StuckReason.NOT_CONFIRMED_QUEUED: "status = 'INIT' AND queued_at IS NULL AND executions = 0 AND created_at < {}",
+}
+# The database's clock says what `stuck_before` is, as it says when a lease ends.
+_LIST_STUCK = (
+    f"SELECT {JOB_COLUMNS}, stuck_before, CASE status WHEN 'RUNNING' THEN lease_expires_at ELSE created_at END AS since "
+    "FROM jobs, (SELECT now() - %s AS stuck_before) AS asked WHERE status IN ('INIT', 'RUNNING') "
+    f"AND (({_STUCK[StuckReason.WORKER_LOST].format('stuck_before')}) "
+    f"OR ({_STUCK[StuckReason.NOT_CONFIRMED_QUEUED].format('stuck_before')})) ORDER BY since, job_id LIMIT %s"
+)
 
 
 class PostgresDatabase(Database):
@@ -472,6 +488,32 @@ class PostgresDatabase(Database):
                 Status.INIT.value,
                 Status.RUNNING.value,
             ),
+            "failed",
+            Status.FAILED,
+            error_type,
+            error_hash,
+        )
+
+    async def list_stuck_jobs(self, older_than: timedelta, limit: int) -> list[tuple[JobRow, StuckReason, datetime]]:
+        async with self._connection() as conn:
+            cur = await conn.execute(_LIST_STUCK, (older_than, limit))
+            rows = await cur.fetchall()
+        reasons = {Status.RUNNING: StuckReason.WORKER_LOST, Status.INIT: StuckReason.NOT_CONFIRMED_QUEUED}
+        jobs = ((JobRow(**row), row["stuck_before"]) for row in rows)
+        return [(job, reasons[job.status], stuck_before) for job, stuck_before in jobs]
+
+    async def fail_stuck_job(
+        self, job_id: str, reason: StuckReason, stuck_before: datetime, error_type: str, error_hash: str
+    ) -> bool:
+        # A `stuck_before` that is later than now must not end a job whose lease is alive. Postgres checks the whole `WHERE` again
+        # on a row that another transaction changed while this one waited for it, so the check and the write are one step.
+        expired = " AND lease_expires_at < now()" if reason == StuckReason.WORKER_LOST else ""
+        moment = now()
+        return await self._take(
+            job_id,
+            "UPDATE jobs SET status = %s, completed_at = %s, error_type = %s, error_hash = %s, lease_expires_at = NULL, "
+            f"queued_at = COALESCE(queued_at, %s) WHERE job_id = %s AND {_STUCK[reason].format('%s')}{expired}",
+            (Status.FAILED.value, moment, error_type, error_hash, moment, job_id, stuck_before),
             "failed",
             Status.FAILED,
             error_type,

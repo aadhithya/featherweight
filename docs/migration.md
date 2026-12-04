@@ -28,7 +28,7 @@ This is one upgrade, from 0.2 to the next release. Coming from 0.1, do the rest 
 1. Change your code, as below. A [`Database`](#own-database-after-02) or a queue of your own comes first.
 2. **Stop every process that uses the database:** API processes and other clients, workers, and anything that runs agents or `run_job` on it. Version 0.2 cannot read a row once the new columns are there.
 3. Take a copy of a database that matters.
-4. Upgrade all of them, and start them. The first to connect applies migration 7, `triggers`. Messages on the queue stay where they are.
+4. Upgrade all of them, and start them. The first to connect applies migration 7, `triggers`, and migration 8, `unfinished_jobs`. Messages on the queue stay where they are.
 5. Only when **every worker** is upgraded, start to use [`client.trigger`](submitted-jobs.md#one-job-for-one-event-trigger). An older worker does not check which message of a trigger job it received.
 
 This stop is for this release: from it on, a running process reads a database that has gained a column ([migrations](persistence.md#migrations)).
@@ -53,9 +53,10 @@ routed by a chosen job id has to be one per tenant.
 Search: `submit(`, and read each call, and the calls that wrap it, for `job_id`. Check: your type checker and your tests pass.
 
 <a id="own-database-after-02"></a>
-**A `Database` of your own needs new operations,** also if you never call `trigger`: the worker uses them. A class that lacks an abstract method cannot be built.
+**A `Database` of your own needs new operations,** also if you never call `trigger` (the worker uses its operations) or look for stuck jobs. A class that lacks an abstract method cannot be built.
 
 - **New abstract methods:** `insert_or_find_job`, `rewrite_unqueued_job`, `mark_job_queued` and `fail_job_from_message`. (`create_or_find_job` and `update_unqueued_job` are written for you, over the first two.)
+- **Two more, for [stuck jobs](specs/submitted-jobs.md#what-the-database-does):** `list_stuck_jobs(older_than, limit)`, which returns `(JobRow, StuckReason, stuck_before)` for each job, and `fail_stuck_job(job_id, reason, stuck_before, error_type, error_hash)`, whose check and `FAILED` write are one atomic step. Add an index of the unfinished jobs if the table is large.
 - **Changed:** `start_job` and `take_over_job` take `input_hash=`, and with it act only if it is the job's, and set `queued_at`. `fail_queued_job` sets `queued_at` too.
 - **Schema:** nullable columns `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at` on `jobs`, and a unique index of the job name and the trigger, in which an empty `scheduled_for` is a value ([the schema](specs/persistence.md#the-schema)).
 - Let a running process read newer rows: on Postgres, name the columns that you select, not `SELECT *`.
@@ -146,7 +147,7 @@ With `SqliteQueue` or `testing.MemoryQueue` no code changes, but their behaviour
 Your queue must also give the input back exactly as it was sent (`2.0` not as `2`): `check_queue` now compares its hash, and a worker drops a message of a trigger job that differs.
 
 **New, and needs no change:** [`client.trigger`](submitted-jobs.md#one-job-for-one-event-trigger) with `Trigger` and `JobAlreadyExists`; `JobRow` has `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`
-(`submit` sets `queued_at` too); `FTW_PG_POOL_SIZE` and `FTW_QUEUE_NACK_DELAY`. A job event stream no longer skips an event of another process.
+(`submit` sets `queued_at` too); `client.list_stuck` and `client.fail_stuck` with `StuckJob` and `StuckReason`, to find and fail [stuck jobs](specs/submitted-jobs.md#stuck-jobs); `FTW_PG_POOL_SIZE` and `FTW_QUEUE_NACK_DELAY`. A job event stream no longer skips an event of another process.
 
 Search: `requeue`, `def nack`. Check: your type checker, `testing.check_queue` against your queue, and your tests pass.
 

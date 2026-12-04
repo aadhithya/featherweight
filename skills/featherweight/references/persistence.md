@@ -163,7 +163,8 @@ Implement `Database` (write every abstract method) and run the conformance kit a
 await testing.check_database(lambda: MyDatabase(...))  # an unopened database; the kit opens and closes it
 ```
 
-The methods include those of a [trigger](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-changes), and the worker needs them even if you never call `trigger`.
+The methods include those of a [trigger](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-changes), and the worker needs them even if you never call `trigger`, and the two
+for [stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-the-database-does).
 
 **Calls can be concurrent:** a worker that runs several jobs calls its database at the same time, and the kit makes calls together. Calls must not
 share a transaction (a call that fails would undo what another wrote). How you keep them apart is up to you: a connection for each call, or a lock.
