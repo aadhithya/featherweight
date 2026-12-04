@@ -20,6 +20,7 @@ from test_recipes_platform import RECIPES, blocks, run_block
 
 import featherweight
 from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, Claude, Gemini, ModelSettings, OpenAI
+from featherweight.testing import MemoryQueue
 
 GETTING_STARTED = Path(__file__).parent.parent / "docs" / "getting-started.md"
 
@@ -655,6 +656,57 @@ async def test_one_event_makes_one_job_and_a_failed_send_is_finished_by_the_next
         assert delivery is not None and delivery.message.job_id == job_id
         assert delivery.message.input == {"text": "other"}
         assert await queue.receive(0.05) is None  # the repeated calls sent nothing
+
+
+# dead letters of your own queue
+
+
+async def test_a_dead_letter_ends_its_job_unless_it_is_running_or_final(recipes, capsys):
+    ns = await run_recipe("dead-letters-of-your-own-queue.md")
+
+    assert capsys.readouterr().out.splitlines() == [
+        "done with it: True",
+        "FAILED DeadLettered",
+        "done with it: False",
+        "SUCCESS",
+        "done with it: True",
+        "SUCCESS",
+    ]
+    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+        rows = {
+            r["job_id"]: r
+            for r in await (await db.conn.execute("SELECT job_id, status, resumed_from FROM jobs")).fetchall()
+        }
+        lost = next(i for i, r in rows.items() if r["status"] == "FAILED")
+        # the job that was run again resumes the lost one
+        assert [r["resumed_from"] for r in rows.values() if r["resumed_from"]] == [lost]
+
+        client = featherweight.JobClient(db, MemoryQueue())
+        assert await ns["on_dead_letter"](client, "no-such-job") is True
+
+
+async def test_the_known_limit_of_a_dead_letter_when_a_job_has_two_messages(recipes):
+    ns = await load_recipe("dead-letters-of-your-own-queue.md")
+    ns["release"].set()
+    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+        queue = MemoryQueue()
+        client = featherweight.JobClient(db, queue)
+        job_id = await client.submit(ns["file_report"], ns["Report"](text="x"))
+        first = await queue.receive(1.0)
+        assert first is not None
+        await queue.enqueue(first.message)  # a second message of the same job
+        await queue.ack(first)  # the queue gives up on the first one
+
+        assert await ns["on_dead_letter"](client, job_id) is True
+        worker = featherweight.JobWorker(db, queue, AgentRunner(db), jobs=[ns["file_report"]])
+        running = asyncio.create_task(worker.run())
+        later = await client.submit(ns["file_report"], ns["Report"](text="y"))
+        await client.wait(later, timeout=30)  # the second message came before this one
+        await worker.stop()
+        await running
+
+        row = await client.status(job_id)
+        assert (row.status, row.error_type, row.executions) == (featherweight.Status.FAILED, "DeadLettered", 0)
 
 
 # a result store of your own
