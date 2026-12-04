@@ -61,7 +61,8 @@ class JobEnd(_Record):
 
 
 class JobSubmitted(_Record):
-    """A client submitted a job. An observer may return the carrier that travels in the message."""
+    """A client is about to put a job's message on the queue (`submit`, or `trigger`, which may send one job again). An observer
+    may return the carrier that travels in the message."""
 
     content_fields: ClassVar[tuple[str, ...]] = ("input",)
 
@@ -228,7 +229,8 @@ class Observer(ABC):  # noqa: B024  # the hooks are optional: every one has a de
         return None
 
     async def submitted(self, job: JobSubmitted) -> Mapping[str, str] | None:
-        """A job was submitted. Return the carrier (for example the W3C trace context) that should travel in the message."""
+        """A job's message is about to be sent. Return the carrier (for example the W3C trace context) that should travel in it.
+        It does not say whether the send works, and `trigger` can send one job more than once."""
         return None
 
 

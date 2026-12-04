@@ -1,4 +1,4 @@
-"""`JobClient`: submit a job, follow it, cancel it, and read its result, from any process.
+"""`JobClient`: submit a job (or `trigger` it, once for one event), follow it, cancel it, and read its result, from any process.
 
 The client and the worker are independent: the queue and the database are all that connects them. The client writes the job
 row and puts a message on the queue; it never runs a job. The result is read from the user's result store, because featherweight
@@ -9,12 +9,13 @@ import logging
 from collections.abc import AsyncGenerator, Sequence
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
 
 from featherweight import config
 from featherweight.db import Database, JobEvent, JobRow, cancel_unfinished_attempts
+from featherweight.errors import JobAlreadyExists
 from featherweight.events import job_events, wait_for_job
-from featherweight.fingerprint import error_fields, input_hash, text_hash
+from featherweight.fingerprint import error_fields, json_input_hash, text_hash
 from featherweight.identity import IdentitySpec
 from featherweight.jobs import Job, as_job
 from featherweight.models import AgentBase, Status
@@ -24,6 +25,35 @@ from featherweight.results import ResultKey, ResultStore, SqliteResultStore
 from featherweight.sqlite import SqliteDatabase
 
 logger = logging.getLogger(__name__)
+
+TRIGGER_TEXT_BYTES = 512  # the longest `source` or `id` of a trigger: an index entry of a database has a limit
+
+
+class Trigger(BaseModel):
+    """What caused a job, for `JobClient.trigger`: one job is made for a job name, `source`, `id` and `scheduled_for`.
+
+    The values are compared and not understood: choosing them is the application's. `source` says where it came from, and is as
+    specific as it must be to tell apart whatever must not share a job (`"gmail:<connection id>"`, not `"gmail"`, or two users
+    whose messages have the same id share one job). `id` says which one, usually the id the source already gives. Neither may
+    be empty or longer than 512 bytes (UTF-8): shorten or hash a longer one. `scheduled_for` is for schedules only, the time
+    the run was meant for: it must have a time zone, and must be the same each time the same run is tried. Without it, two
+    triggers with the same `source` and `id` are the same."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: str
+    id: str
+    scheduled_for: AwareDatetime | None = None
+
+    @field_validator("source", "id")
+    @classmethod
+    def _bounded(cls, value: str) -> str:
+        size = len(value.encode())
+        if not size:
+            raise ValueError("must not be empty")
+        if size > TRIGGER_TEXT_BYTES:
+            raise ValueError(f"is {size} bytes, and the limit is {TRIGGER_TEXT_BYTES}: shorten it, or hash it")
+        return value
 
 
 class JobClient:
@@ -44,7 +74,7 @@ class JobClient:
         self.queue = queue
         self._observers = Observers(
             observers, float(config.OBSERVER_TIMEOUT.read() or 0)
-        )  # heard on `submit`: the carrier they return travels in the message
+        )  # heard before a message is sent: the carrier they return travels in the message
         self.results: ResultStore | None = (
             results
             if not isinstance(results, str)
@@ -67,7 +97,9 @@ class JobClient:
 
         `resume_from` is a failed job to resume: a new job that points to it, whose finished steps are reused when it runs
         (the old job must have been `resumable`, or `ValueError` says nothing was kept). If the queue refuses the message, the
-        job is marked `FAILED` and the error is raised.
+        job is marked `FAILED` and the error is raised. After a send that worked the job gets `queued_at`; if that write fails,
+        it is logged and the id is returned all the same, because the job is on the queue. Calling again makes another job: for
+        one job for one event or scheduled run, use `trigger`.
 
         `parent_attempt_id` is set by a runner that starts the job as a background job: the attempt that started it. It is stored.
         `parent_tool_call_id` is the tool call that started it: it goes to the observers (so that a trace nests the job under
@@ -75,6 +107,112 @@ class JobClient:
 
         `identity` is who the job is for. It goes in the message as JSON, and the worker rebuilds it with its own `identity_type`; it is
         stored nowhere. With an `identity_type` the client checks it first (`TypeError`); without one it accepts any Pydantic model."""
+        declared, data = self._checked(job, input, identity)
+        digest = json_input_hash(data)
+        job_id = await self.db.create_job(
+            declared.name,
+            resume_from=resume_from,
+            resumable=resumable,
+            job_version=declared.version,
+            job_hash=declared.job_hash(),
+            input_hash=digest,
+            parent_attempt_id=parent_attempt_id,
+        )
+        message = await self._message(
+            job_id,
+            declared,
+            input,
+            data,
+            identity,
+            parent_attempt_id=parent_attempt_id,
+            parent_tool_call_id=parent_tool_call_id,
+        )
+        try:
+            await self.queue.enqueue(message)
+        except Exception as exc:  # nothing can send this job again, so it is over
+            error_type, error_hash = error_fields(exc)
+            await self.db.set_job_status(job_id, Status.FAILED, error_type=error_type, error_hash=error_hash)
+            logger.error("job_not_queued job_id=%s name=%s error_type=%s", job_id, declared.name, error_type)
+            raise
+        try:
+            await self.db.mark_job_queued(job_id, digest)
+        except Exception:  # the job is on the queue: an error here would make the caller submit a second one
+            logger.exception("job_queued_at_not_set job_id=%s", job_id)
+        logger.info("job_submitted job_id=%s name=%s resume_from=%s", job_id, declared.name, resume_from)
+        return job_id
+
+    async def trigger(
+        self,
+        job: type[Job] | type[AgentBase],
+        input: BaseModel,
+        *,
+        trigger: Trigger,
+        identity: Any = None,
+        resumable: bool = False,
+        resume_from: str | None = None,
+    ) -> str:
+        """The one job of a `trigger` (an event, a scheduled run): create it and put it on the queue, or finish what an earlier call
+        left. Returns its id. Call it again whenever a call did not return. The other arguments are those of `submit`.
+
+        | The job of this trigger | `trigger` |
+        |---|---|
+        | none | creates it, queues it, sets `queued_at` |
+        | `queued_at` empty, not `CANCELLED` | queues **this** job (same id) and sets `queued_at` |
+        | `CANCELLED`, or `queued_at` set | raises `JobAlreadyExists`, which has the `job_id`; nothing is sent |
+
+        A job that is queued again takes the latest input, identity, job definition, `resumable` and `resume_from`. A send that
+        fails raises, and leaves the job `INIT` with no `queued_at`, for the next call. A job cannot resume from itself
+        (`ValueError`). There is no lock: two calls at the same moment can both send, and both return the same id; the job runs
+        once. See docs/specs/submitted-jobs.md#triggers."""
+        declared, data = self._checked(job, input, identity)
+        if not isinstance(trigger, Trigger):
+            raise TypeError(f"trigger must be a Trigger, got {type(trigger).__name__}")
+        digest, job_hash = json_input_hash(data), declared.job_hash()
+        row, created = await self.db.create_or_find_job(
+            declared.name,
+            trigger_source=trigger.source,
+            trigger_id=trigger.id,
+            scheduled_for=trigger.scheduled_for,
+            input_hash=digest,
+            resume_from=resume_from,
+            resumable=resumable,
+            job_version=declared.version,
+            job_hash=job_hash,
+        )
+        if not created:
+            if resume_from == row.job_id and row.status is Status.INIT and row.queued_at is None:
+                raise ValueError(f"Job {row.job_id} is the job of this trigger: it cannot resume from itself")
+            # Before the send, so that a fast worker does not compare the new message with the old hash. It changes only a job
+            # that is `INIT` with no `queued_at`: for any other there is nothing to send.
+            if not await self.db.update_unqueued_job(
+                row.job_id,
+                input_hash=digest,
+                job_version=declared.version,
+                job_hash=job_hash,
+                resume_from=resume_from,
+                resumable=resumable,
+            ):
+                raise JobAlreadyExists(row.job_id)
+        message = await self._message(row.job_id, declared, input, data, identity)
+        try:
+            await self.queue.enqueue(message)
+        except Exception as exc:  # the job stays as it is: calling again sends it
+            logger.error(
+                "job_not_queued job_id=%s name=%s error_type=%s", row.job_id, declared.name, error_fields(exc)[0]
+            )
+            raise
+        # Only if the job still has the input that was sent: another call may have replaced it, and then `queued_at` is its.
+        await self.db.mark_job_queued(row.job_id, digest)
+        logger.info(
+            "job_triggered job_id=%s name=%s resume_from=%s new=%s", row.job_id, declared.name, resume_from, created
+        )
+        return row.job_id
+
+    def _checked(
+        self, job: type[Job] | type[AgentBase], input: BaseModel, identity: Any
+    ) -> tuple[type[Job], dict[str, Any]]:
+        """The job class, and the input as the message will carry it, once the input and the identity are checked. The input is
+        dumped once, so that the hash on the row is the hash of what is sent."""
         declared = as_job(job)
         if not isinstance(input, declared.input_model):
             raise TypeError(f"{declared.name} expects a {declared.input_model.__name__}, got {type(input).__name__}")
@@ -82,15 +220,20 @@ class JobClient:
             self._identity.check(identity)
         elif identity is not None and not isinstance(identity, BaseModel):
             raise TypeError(f"identity must be a Pydantic model, got {type(identity).__name__}")
-        job_id = await self.db.create_job(
-            declared.name,
-            resume_from=resume_from,
-            resumable=resumable,
-            job_version=declared.version,
-            job_hash=declared.job_hash(),
-            input_hash=input_hash(input),
-            parent_attempt_id=parent_attempt_id,
-        )
+        return declared, input.model_dump(mode="json")
+
+    async def _message(
+        self,
+        job_id: str,
+        declared: type[Job],
+        input: BaseModel,
+        data: dict[str, Any],
+        identity: Any,
+        *,
+        parent_attempt_id: str | None = None,
+        parent_tool_call_id: str | None = None,
+    ) -> JobMessage:
+        """The message of a job that is about to be sent. It tells the observers, whose carrier travels in it."""
         trace_context: dict[str, str] = {}
         if self._observers:  # nothing about a trace is stored: the carrier goes in the message and nowhere else
             trace_context = await self._observers.submitted(
@@ -99,31 +242,21 @@ class JobClient:
                     name=declared.name,
                     version=declared.version,
                     job_hash=declared.job_hash(),
-                    input_hash=input_hash(input),
+                    input_hash=json_input_hash(data),
                     parent_attempt_id=parent_attempt_id,
                     parent_tool_call_id=parent_tool_call_id,
                     input=input.model_dump(mode="json") if self._observers.wants_content else None,
                 )
             )
         identity_data, identity_kind = self._identity.dump(identity)
-        try:
-            await self.queue.enqueue(
-                JobMessage(
-                    job_id=job_id,
-                    job_name=declared.name,
-                    input=input.model_dump(mode="json"),
-                    trace_context=trace_context,
-                    identity=identity_data,
-                    identity_kind=identity_kind,
-                )
-            )
-        except Exception as exc:
-            error_type, error_hash = error_fields(exc)
-            await self.db.set_job_status(job_id, Status.FAILED, error_type=error_type, error_hash=error_hash)
-            logger.error("job_not_queued job_id=%s name=%s error_type=%s", job_id, declared.name, error_type)
-            raise
-        logger.info("job_submitted job_id=%s name=%s resume_from=%s", job_id, declared.name, resume_from)
-        return job_id
+        return JobMessage(
+            job_id=job_id,
+            job_name=declared.name,
+            input=data,
+            trace_context=trace_context,
+            identity=identity_data,
+            identity_kind=identity_kind,
+        )
 
     async def status(self, job_id: str) -> JobRow:
         """The job's row. `LookupError` for a job that does not exist."""

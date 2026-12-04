@@ -1,6 +1,6 @@
 """The worker and the messages of a job made for a trigger (docs/specs/submitted-jobs.md#a-second-message): only a message whose input is
-the job's is run, any other changes nothing, and one that arrived sets `queued_at`. `client.trigger` is not built, so the jobs are
-made with the operations of the `Database`. No model is called."""
+the job's is run, any other changes nothing, and one that arrived sets `queued_at`. The jobs are made with the operations of the
+`Database`, to set up each message by hand (`client.trigger` is tested in test_trigger.py). No model is called."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -92,7 +92,7 @@ def message(job_id: str, text: str = "new", name: str = "shout", **more: Any) ->
 
 
 async def triggered(db, input: dict[str, Any] | None = None, job: type[Job] = Shout, id: str = "m-1") -> str:
-    """The job of a trigger, as `client.trigger` will make it: its row has the hash of the input of its current message."""
+    """The job of a trigger, as `client.trigger` makes it: its row has the hash of the input of its current message."""
     row, created = await db.create_or_find_job(
         job.name,
         trigger_source="mail:a",
