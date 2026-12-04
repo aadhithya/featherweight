@@ -88,6 +88,7 @@ docker compose run --rm --no-deps book python 5-1/submit.py     # terminal 2
 - **The result is in your result store.** `client.result` reads the job's output from it. The default is a sqlite store for local work, and Part 6 shows how to
   bring your own.
 - **`client.events(job_id)`** streams the job's status changes until it is final. Over SSE it is `sse.encode(client.events(job_id))`: see [events and SSE](../../submitted-jobs.md#events-and-sse).
+- **`submit` makes a new job each time.** When something happened (an email, a webhook, a schedule) and it must make only one job, use `client.trigger` ([the guide](../../submitted-jobs.md#one-job-for-one-event-trigger)).
 - **`client.cancel(job_id)`** cancels a queued job at once, and asks a running one to stop.
 - **It is the same job as in Part 3.** `run_job(runner, summarise_all, ...)` runs it here, and `client.submit(summarise_all, ...)` has a worker run it: only who runs it, and where, differs.
 
@@ -98,6 +99,7 @@ docker compose run --rm --no-deps book python 5-1/submit.py     # terminal 2
 
 - A worker can find a job that is not in its code: [`jobs_lookup`](../../specs/submitted-jobs.md#jobs-that-are-not-declared-in-code).
 - [A job that a worker runs](../../recipes/a-job-that-a-worker-runs.md), as a recipe.
+- [One job for one event](../../recipes/one-job-for-one-event.md), as a recipe.
 
 Next: more than one worker, and a worker that dies.
 

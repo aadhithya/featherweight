@@ -55,7 +55,8 @@ class SqsQueue(JobQueue):
 ```
 
 Check yours with the kit. It gives your factory a short lease, to see a message come back. For a `nack`ed message it waits up to the lease it asked
-for (30 seconds), so give the queue under test a pause no longer than that:
+for (30 seconds), so give the queue under test a pause no longer than that. It also checks that the input comes back exactly as it was sent (`2.0` not as `2`):
+a worker compares its hash for a job made by `trigger`, and drops a message that differs.
 
 ```python
 await testing.check_queue(lambda lease: SqsQueue(client, url, lease=int(lease)))

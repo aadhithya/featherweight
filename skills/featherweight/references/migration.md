@@ -2,11 +2,11 @@
 
 # Migrating from 0.1
 
-Everything that breaks between 0.1 and 0.2, and [after 0.2](#after-02): what to search for in your project, what to write instead, and how to check. It is for people, and for the coding agents that work on projects that use featherweight: the last section is written for them, and the skill carries the same page.
+Everything that breaks between 0.1 and 0.2, and [from 0.2 to the next release](#after-02): what to search for in your project, what to write instead, and how to check. It is for people, and for the coding agents that work on projects that use featherweight: the last section is written for them, and the skill carries the same page.
 
 The rename of the units is [specified](https://github.com/aadhithya/featherweight/blob/main/docs/specs/units.md), and a test checks the names of its tables against the code (the Python, SQL, settings, spans and logs, and the steps for coding agents).
 
-- [After 0.2: `submit` takes no `job_id`, `nack` takes no flag, a worker keeps its jobs through errors, and Postgres has a connection pool](#after-02)
+- [From 0.2 to the next release: stop once, `submit` takes no `job_id`, `nack` takes no flag, your own `Database` and queue, and more](#after-02)
 - [What breaks, in the order you are likely to meet it](#what-breaks)
 - [The run store is gone](#the-run-store-is-gone)
 - [`background_agents` is `background_jobs`](#background_agents-is-background_jobs)
@@ -23,7 +23,17 @@ The rename of the units is [specified](https://github.com/aadhithya/featherweigh
 
 ## After 0.2
 
-This breaks between 0.2 and the next release. Coming from 0.1, do it as well as the rest of this page.
+This is one upgrade, from 0.2 to the next release. Coming from 0.1, do the rest of this page as well, in the same upgrade.
+
+**In this order:**
+
+1. Change your code, as below. A [`Database`](#own-database-after-02) or a queue of your own comes first.
+2. **Stop every process that uses the database:** API processes and other clients, workers, and anything that runs agents or `run_job` on it. Version 0.2 cannot read a row once the new columns are there.
+3. Take a copy of a database that matters.
+4. Upgrade all of them, and start them. The first to connect applies migration 7, `triggers`. Messages on the queue stay where they are.
+5. Only when **every worker** is upgraded, start to use [`client.trigger`](submitted-jobs.md#one-job-for-one-event-trigger). An older worker does not check which message of a trigger job it received.
+
+This stop is for this release: from it on, a running process reads a database that has gained a column ([migrations](persistence.md#migrations)).
 
 **`JobClient.submit` takes no `job_id`.** The id is always generated, and `submit` returns it. A call that still passes one raises
 `TypeError`. `run_job` and `Database.create_job` still take it.
@@ -43,6 +53,16 @@ it, and pass it in the job's input or identity, where a tool reads it ([tenants]
 routed by a chosen job id has to be one per tenant.
 
 Search: `submit(`, and read each call, and the calls that wrap it, for `job_id`. Check: your type checker and your tests pass.
+
+<a id="own-database-after-02"></a>
+**A `Database` of your own needs new operations,** also if you never call `trigger`: the worker uses them. A class that lacks an abstract method cannot be built.
+
+- **New abstract methods:** `insert_or_find_job`, `rewrite_unqueued_job`, `mark_job_queued` and `fail_job_from_message`. (`create_or_find_job` and `update_unqueued_job` are written for you, over the first two.)
+- **Changed:** `start_job` and `take_over_job` take `input_hash=`, and with it act only if it is the job's, and set `queued_at`. `fail_queued_job` sets `queued_at` too.
+- **Schema:** nullable columns `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at` on `jobs`, and a unique index of the job name and the trigger, in which an empty `scheduled_for` is a value ([the schema](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#the-schema)).
+- Let a running process read newer rows: on Postgres, name the columns that you select, not `SELECT *`.
+
+What each one must do is in [the database spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#the-database). Run `testing.check_database` against it.
 
 **`PostgresDatabase` has a connection pool, and no `db.conn`.** Each call takes a connection of its own, so there is no one connection to give.
 For queries of your own, open a connection of your own:
@@ -124,6 +144,11 @@ With `SqliteQueue` or `testing.MemoryQueue` no code changes, but their behaviour
   `SqliteQueue`, `MemoryQueue(nack_delay=)` in a test. A test that stops a worker and expects another to run the job at once needs a short one.
 - `SqliteQueue` counts every delivery against `FTW_QUEUE_MAX_DELIVERIES` (3), a shutdown's `nack` included: a job interrupted by three
   shutdowns is `FAILED` with `DeadLettered`.
+
+Your queue must also give the input back exactly as it was sent (`2.0` not as `2`): `check_queue` now compares its hash, and a worker drops a message of a trigger job that differs.
+
+**New, and needs no change:** [`client.trigger`](submitted-jobs.md#one-job-for-one-event-trigger) with `Trigger` and `JobAlreadyExists`; `JobRow` has `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`
+(`submit` sets `queued_at` too); `FTW_PG_POOL_SIZE` and `FTW_QUEUE_NACK_DELAY`. A job event stream no longer skips an event of another process.
 
 Search: `requeue`, `def nack`. Check: your type checker, `testing.check_queue` against your queue, and your tests pass.
 
@@ -300,7 +325,7 @@ A file is not carried from one agent to another, or through a queue, on purpose:
 > **An agent that used to work may now raise, and a run that used to succeed may now fail.** Nothing here is found by a
 > search for an old name, so check it even if nothing else on this page applies to you.
 
-These are limits of **Anthropic's API and SDK, and of LangChain**. 0.1 let them through; the next release refuses them
+These are limits of **Anthropic's API and SDK, and of LangChain**. 0.1 let them through; 0.2 refuses them
 ([provider limits](models.md#provider-limits)). There is no setting that turns either check off.
 
 ### 1. An output model that Claude cannot fill
@@ -422,6 +447,7 @@ The span **names** do not change (`invoke_workflow`, `invoke_agent`, `chat`, `ex
 | 4, `attempts` | Renames the table and the columns of the run log ([the spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/units.md#the-database-migration)). |
 | 5, `queue_identity_kind` | Adds the column of the identity's kind to the sqlite queue table. A message that is queued with an identity when it is applied has no kind, and its job fails (`InvalidJobIdentity`). |
 | 6, `attempt_constraints` | Renames the Postgres constraints of `attempts` (`agent_runs_pkey` and the others) to `attempts_...`. Nothing on sqlite. |
+| 7, `triggers` | Adds the columns of a trigger and `queued_at` to `jobs`, and a unique index. Jobs from before it have none. New after 0.2: [stop every process first](#after-02). |
 
 Take a copy of a database that matters before you connect to it with the new version, as you would for any upgrade. There is no way back: a database that was migrated cannot be opened by 0.1.
 
@@ -439,7 +465,7 @@ None of this needs a change; it is here so that you know it exists.
 
 ## For coding agents
 
-You are changing a project that uses featherweight 0.1 to the next release. Work in this order, and stop to ask the owner where the page says to.
+You are changing a project that uses featherweight 0.1 or 0.2 to the next release. Work in this order, and stop to ask the owner where the page says to. For a project on 0.2, only [after 0.2](#after-02) applies: search for `submit(`, `.conn` on a `PostgresDatabase`, `requeue`, `def nack`, `run_many(`, subclasses of `Database` and `JobQueue`, and code that relied on a database error failing a job; tell the owner about the stop and the order of the upgrade.
 
 1. **Find the uses.** From the project root, run this and read every hit (`rg` or `git grep -n`). Search hidden files too
    (`rg --hidden -g "!.git"`), where `.env` and CI files are:

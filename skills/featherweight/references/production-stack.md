@@ -66,6 +66,8 @@ If your tools act for a user, declare the `identity_type` on the runner and on t
 secrets out of it, and secure the queue as you secure the input ([who is asking](agents.md#who-is-asking-the-identity-of-a-run)). If users define their own agents, a worker finds them with `jobs_lookup`
 ([jobs that are not declared in code](submitted-jobs.md#jobs-that-are-not-declared-in-code)).
 
+If a webhook, an inbox or a schedule starts the job, call `client.trigger` in place of `submit`, so that one event makes one job ([`trigger`](submitted-jobs.md#one-job-for-one-event-trigger)). The scheduler is yours.
+
 ## Before you rely on it
 
 - **Check what you wrote.** Each piece you implement has a conformance kit in `featherweight.testing`: `check_queue`, `check_result_store`

@@ -387,8 +387,8 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 
 **Built**, in the epic [#285](https://github.com/aadhithya/featherweight/issues/285): the database part ([#286](https://github.com/aadhithya/featherweight/issues/286): the columns, the unique index and the operations of
 [what changes](#what-changes)); the worker's side ([#287](https://github.com/aadhithya/featherweight/issues/287): the hash check of [a second message](#a-second-message), `queued_at` on a message that arrived, and the check of the input in
-`check_queue`); and the client's side ([#288](https://github.com/aadhithya/featherweight/issues/288): `client.trigger`, `Trigger`, `JobAlreadyExists`, `submit` setting `queued_at` and taking no [`job_id`](#job_id-and-resume)). The guide, the book
-and the migration guide for triggers are [#289](https://github.com/aadhithya/featherweight/issues/289).
+`check_queue`); and the client's side ([#288](https://github.com/aadhithya/featherweight/issues/288): `client.trigger`, `Trigger`, `JobAlreadyExists`, `submit` setting `queued_at` and taking no [`job_id`](#job_id-and-resume)). The [guide](../submitted-jobs.md#one-job-for-one-event-trigger), the book,
+the [recipe](../recipes/one-job-for-one-event.md) and the [migration guide](../migration.md#after-02) are [#289](https://github.com/aadhithya/featherweight/issues/289).
 
 Something outside featherweight makes a job happen: an email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and
 a call can stop halfway. A **trigger** says what caused a job, so that one cause makes one job, and calling again finishes what is left.
@@ -722,4 +722,5 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 | [#76](https://github.com/aadhithya/featherweight/issues/76) | `JobWorker` |
 | [#77](https://github.com/aadhithya/featherweight/issues/77) | The `@job` decorator |
 | [#78](https://github.com/aadhithya/featherweight/issues/78) | The guide, an example and the skill reference |
+| [#285](https://github.com/aadhithya/featherweight/issues/285) | The epic for [triggers](#triggers), with #286 to #289 |
 | [#103](https://github.com/aadhithya/featherweight/issues/103) | The epic for several workers (see [several workers](#several-workers)), with #104 to #108 |
