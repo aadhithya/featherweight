@@ -13,13 +13,13 @@
   </style>
   <rect class="card" x="0.5" y="0.5" width="959" height="445" rx="8"/>
   <text class="head" x="24" y="34">What the tests cover</text>
-  <text class="muted" x="24" y="56">1,970 tests without a real model · 96% of lines and branches covered</text>
+  <text class="muted" x="24" y="56">1,978 tests without a real model · 96% of lines and branches covered</text>
   <line class="rule" x1="24" y1="76" x2="936" y2="76"/>
   <text class="suite" x="24" y="104">Core</text>
-  <text class="muted" x="24" y="123">678 tests · 98% covered</text>
+  <text class="muted" x="24" y="123">686 tests · 98% covered</text>
   <rect class="chip" x="214" y="90" width="222" height="20" rx="4"/>
   <text class="area" x="223" y="104">Runner and agents</text>
-  <text class="count" x="427" y="104">96</text>
+  <text class="count" x="427" y="104">104</text>
   <rect class="chip" x="452" y="90" width="222" height="20" rx="4"/>
   <text class="area" x="461" y="104">Settings</text>
   <text class="count" x="665" y="104">174</text>

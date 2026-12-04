@@ -94,7 +94,9 @@ async with SqliteDatabase("featherweight.db") as db:
 
 - `run(agent_cls, agent_input, job_id=None)` runs one agent. Pass the class, not an instance.
 - `run_many(agent_cls, inputs, job_id=None)` runs one agent over many inputs at the same time (fan-out) and returns the
-  results in input order. It has no limit of its own: the runner's concurrency limit bounds it.
+  results in input order. It has no limit of its own: the runner's concurrency limit bounds it. A run that fails is a `FAILED`
+  result, and the others carry on. If one **raises** (the run log fails, say), the unfinished ones are cancelled, and once
+  they have stopped `run_many` raises that error, as it is ([the rule](specs/runner.md#when-a-run-of-run_many-raises)).
 - Several agents of one pipeline share a `job_id`. Without one, the run is logged with no job. A job is for one identity ([who is asking](#who-is-asking-the-identity-of-a-run)): give every run of a `job_id` the same one.
 - A `job_id` is **the job that the run belongs to**, not the id of the run. A job is one unit of work with a status (a pipeline
   you run with `run_job`, or one you submit to a worker): it has many runs, each with a `run_id`, and each attempt of a run has an `attempt_id`.

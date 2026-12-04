@@ -33,7 +33,7 @@ results = await runner.run_many(AgentClass, inputs, job_id=job_id)
 
 - `run` takes the **class** and an input that is an instance of its `input_model`.
 - `run_many` runs one agent over many inputs at the same time and returns the results **in input order**. It has no limit
-  of its own: the concurrency limit bounds it.
+  of its own: the concurrency limit bounds it. [When one of its runs raises](#when-a-run-of-run_many-raises), the others are cancelled.
 - `job_id` is optional. Runs of one pipeline share a job. Without one, the runs have no job.
 - `identity=` is who the run is for. Whether it is optional or required depends on the type the runner declares (`AgentRunner(db, identity_type=...)`): a declared type makes it required, a union with `None` allows none, and with nothing declared passing one is an error. `run`, `run_many` and `stream` take it. See [identity](identity.md#declaring-and-passing-it).
 - **Runtime failures are values.** `run` returns a `FAILED` result. It does not raise.
@@ -45,6 +45,35 @@ results = await runner.run_many(AgentClass, inputs, job_id=job_id)
 - **A streaming agent** is not run with `run`: it raises `TypeError` and names `stream`. `stream(StreamingAgent, ChatInput, job_id=...)`
   returns a `StreamingRun` at once, whose events come as the model writes ([streaming agents](streaming.md)). It takes a
   concurrency slot like any run, holds it for the whole stream, and is never retried. `cancel(run_id)` stops a streaming run of this runner by its id and says whether there was one ([stopping a response](streaming.md#stopping-a-response)).
+
+### When a run of `run_many` raises
+
+Decided on 2026-12-04 ([#307](https://github.com/aadhithya/featherweight/issues/307)).
+
+A run that **fails** is a `FAILED` result, and the others carry on. A run that **raises** (the run log failed, or an input has the wrong type) ends the call:
+
+1. `run_many` cancels the runs that have not finished,
+2. waits until they have stopped,
+3. and raises the error of the first run that raised, as it is: the same exception, not wrapped and not in an `ExceptionGroup`.
+
+It is the same inside a job (`ctx.run_many`) and outside one.
+
+**Why.** Nobody gets the results of the other runs, and left going they spend money on model calls. On a worker the job is given back to the queue, so they
+could also overlap with its next execution, and the same work would be paid for twice. The cost: the work of the runs that were in progress is lost.
+
+- **A run that has finished is untouched.** Its row stays, and a [resume](#resuming) reuses it.
+- **A cancelled run is [any cancelled run](#not-supported):** an attempt that is in its model or tool calls is marked `CANCELLED`, and its live background
+  children are cancelled ([background jobs](background-jobs.md#how-long-a-child-lives)). If the writes of that end fail too, the first error is still the one raised.
+  A known limit of a cancelled run: one that is cut off elsewhere (while it waits for a slot, or around a write of its own to the run log) can be left `INIT` or `RUNNING`.
+- **Cancelling the task that awaits `run_many`** cancels its runs the same way, and waits for them to stop.
+- **Each run is cancelled once** ([as a job's task is](submitted-jobs.md#nack-gives-the-message-back)). A cancel of the caller while `run_many` waits for the runs to stop
+  does not reach them again, which would cut off the writes of their end. So the wait is as long as those writes take, and a run whose own code swallows the
+  cancellation is waited for until it ends.
+- **A cancel of the caller is not lost** (chosen while building: #307 did not cover it). One that arrives while `run_many` waits for the runs to stop after an error is raised once they have stopped, in place of
+  that error (which stays in its context). Code that catches errors around `run_many` must not go on when it was cancelled.
+
+Not taken: a `FAILED` result for the run that raised (a failing run log is not the agent's failure); waiting for the runs in progress to finish (they would go on
+spending while the database may be down); `asyncio.TaskGroup` (it raises an `ExceptionGroup`, so a caller would no longer see the database's own error).
 
 ## The result
 
@@ -271,6 +300,7 @@ is needed for the real model. A missing key is a setup error: the run fails at o
 [test_runner.py](../../tests/test_runner.py) (results, retries, non-retryable errors, token sums),
 [test_limits.py](../../tests/test_limits.py) (the three limits: defaults, environment variables, arguments, and the slot
 limit with `run_many`),
+[test_run_many.py](../../tests/test_run_many.py) (a `run_many` whose run raises, or whose caller is cancelled),
 [test_concurrency.py](../../tests/test_concurrency.py) (many runs at once do not interfere),
 [test_resume.py](../../tests/test_resume.py) (resuming a job),
 [test_subagents.py](../../tests/test_subagents.py) (the allow-list, the two tools, depth and breadth, the slot hand-over
