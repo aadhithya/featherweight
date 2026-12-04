@@ -38,6 +38,13 @@ process or on a worker. `run_job(runner, job, input, *, job_id=None, resume_from
   (`TypeError` otherwise). A plain function is not a job: `@job` makes one from it.
 - A job that raises is a **failed outcome**, not an exception. The error is `ExceptionType: message`, up to 2,000 characters.
 - A cancelled task marks the job `CANCELLED` and re-raises the cancellation.
+- **The write of a final status is retried** (designed, not built): `SUCCESS`, `FAILED` and `CANCELLED`, in your process and on a worker, a few times, a few
+  seconds apart (the numbers are set when it is built; there is no setting). Before each retry the job is read: if the earlier write went through,
+  there is nothing more to do (a second write would find the job not `RUNNING` and report it lost). Only this write is retried: others, such as
+  creating a job, are not safe to repeat. It needs nothing new of a `Database`.
+- **If the final status cannot be written** after that (designed, not built), a job in your process (`run_job`, or a background job that runs here) is marked `FAILED`
+  instead, tried once; the error is raised as before. If that write fails too, it is logged and the row stays `RUNNING`. A job on a worker is not
+  failed for this: it is put back to run again ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)).
 - A job that was cancelled before it could start is not run: the outcome has the status the job has, no result, and an error that says so.
 - `run_job(..., resume_from=old_job_id)` and `db.create_job(name, resume_from=old_job_id)` create a **new** job that
   records `resumed_from` (an unknown job raises `LookupError`; `run_job` refuses `job_id` and `resume_from` together).
@@ -178,3 +185,6 @@ Failures log at warning or error.
 [test_db.py](../../tests/test_db.py) (tables, statuses, ordering, the foreign key, reopening, migration), [test_jobs.py](../../tests/test_jobs.py)
 (`run_job`, failures, cancellation), [test_resume.py](../../tests/test_resume.py) (resuming a job), [test_log.py](../../tests/test_log.py), and the log rows in
 [test_runner.py](../../tests/test_runner.py) and [test_subagents.py](../../tests/test_subagents.py).
+
+The final status (not built): a write that fails once is retried and recorded; one that went through but raised is not written twice nor reported lost; when
+every try fails, a job in this process is marked `FAILED`, and a worker puts it back.
