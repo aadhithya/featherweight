@@ -986,16 +986,16 @@ class HmacQueue(JobQueue):
             if hmac.compare_digest(message.trace_context.get(SIGNATURE, ""), self._sign(plain)):
                 return delivery.model_copy(update={"message": plain})  # as it was put in
             logger.warning("message_dropped job_id=%s: its signature is not valid", message.job_id)
-            await self.inner.nack(
-                delivery, requeue=False
-            )  # the job row is not touched: a forged message may name a real job
+            await self.inner.ack(
+                delivery
+            )  # removed, and the job row is not touched: a forged message may name a real job
         return None
 
     async def ack(self, delivery: Delivery) -> None:
         await self.inner.ack(delivery)
 
-    async def nack(self, delivery: Delivery, *, requeue: bool) -> None:
-        await self.inner.nack(delivery, requeue=requeue)
+    async def nack(self, delivery: Delivery) -> None:
+        await self.inner.nack(delivery)
 
     async def extend(self, delivery: Delivery) -> None:
         await self.inner.extend(delivery)
@@ -1009,7 +1009,10 @@ from featherweight import JobClient, JobWorker, testing
 from featherweight.queue import SqliteQueue
 from featherweight.testing import MemoryQueue
 
-await testing.check_queue(lambda lease: HmacQueue(MemoryQueue(lease=lease), key=b"a secret from your vault"))
+# a short pause after a `nack`, so that the kit does not wait out the default of 30 seconds
+await testing.check_queue(
+    lambda lease: HmacQueue(MemoryQueue(lease=lease, nack_delay=0.1), key=b"a secret from your vault")
+)
 
 queue = HmacQueue(SqliteQueue(db), key)
 client, worker = JobClient(db, queue), JobWorker(db, queue, runner, jobs=[...])

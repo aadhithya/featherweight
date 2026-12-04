@@ -240,7 +240,7 @@ async def test_the_signing_queue_passes_the_kit(db):
     class_block, use_block = blocks("a-queue-that-signs-its-messages.md")
     ns = namespace_for_the_queue(db)
     await run_block(class_block, ns)
-    kit_line = [part for part in use_block.split("\n\n") if part.startswith("await testing.check_queue")][0]
+    kit_line = [part for part in use_block.split("\n\n") if "await testing.check_queue" in part][0]
     await run_block(kit_line, ns)  # check_queue(lambda lease: HmacQueue(MemoryQueue(lease=lease), key=...))
 
 
@@ -428,7 +428,7 @@ async def test_a_message_that_is_dropped_is_gone_from_the_sqlite_queue_too(db):
 
     assert await ns["HmacQueue"](inner, KEY).receive(0.3) is None
     async with db.conn.execute("SELECT count(*) FROM job_queue") as cur:
-        assert (await cur.fetchone())[0] == 0  # `nack(requeue=False)` deletes the row: nothing of it is kept
+        assert (await cur.fetchone())[0] == 0  # `ack` deletes the row: nothing of it is kept
 
 
 async def test_the_signing_queue_passes_the_kit_on_the_sqlite_queue_too(db):
@@ -439,7 +439,7 @@ async def test_the_signing_queue_passes_the_kit_on_the_sqlite_queue_too(db):
     async def fresh(lease: float):
         await db.conn.execute("DELETE FROM job_queue")
         await db.conn.commit()
-        with settings(queue_lease=lease):
+        with settings(queue_lease=lease, queue_nack_delay=0.05):
             return ns["HmacQueue"](SqliteQueue(db), key=KEY)
 
     await testing.check_queue(fresh)

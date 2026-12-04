@@ -181,7 +181,7 @@ AGENT_STEPS = PAGE.split("## For coding agents")[1]
 # what 0.1 took and the next release does not: each must be in the search of the steps for coding agents
 GONE_WITHOUT_A_NEW_NAME = (
     "MAX_AGENT_DEPTH MAX_AGENT_LAUNCHES MAX_CONCURRENT_AGENT_RUNS ENV_MAX_ DEFAULT_MAX_ _from_env NO_JOB "
-    "observer_timeout receive_timeout cancel_poll heartbeat= lease= max_deliveries"
+    "observer_timeout receive_timeout cancel_poll heartbeat= lease= max_deliveries requeue"
 ).split()
 
 

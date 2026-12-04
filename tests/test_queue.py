@@ -1,20 +1,27 @@
 """The job queue: the contract against both queues, and what is particular to sqlite. No model is called."""
 
+import asyncio
 import unicodedata
 
 import pytest
 from fakes import settings
 from pydantic import ValidationError
 
-from featherweight.queue import Delivery, JobMessage, JobQueue, SqliteQueue
+from featherweight.db import Status
+from featherweight.queue import DEAD_LETTERED, Delivery, JobMessage, JobQueue, SqliteQueue
 from featherweight.sqlite import SqliteDatabase
 from featherweight.testing import MemoryQueue, check_queue
 
 
-def sqlite_queue(db, lease: float = 60.0, max_deliveries: int = 3) -> SqliteQueue:
-    """A `SqliteQueue` whose settings (`FTW_QUEUE_LEASE`, `FTW_QUEUE_MAX_DELIVERIES`) are these while it is built."""
-    with settings(queue_lease=lease, queue_max_deliveries=max_deliveries):
+def sqlite_queue(db, lease: float = 60.0, max_deliveries: int = 3, nack_delay: float = 0.05) -> SqliteQueue:
+    """A `SqliteQueue` whose settings (`FTW_QUEUE_LEASE`, `FTW_QUEUE_MAX_DELIVERIES`, `FTW_QUEUE_NACK_DELAY`) are these while it is
+    built."""
+    with settings(queue_lease=lease, queue_max_deliveries=max_deliveries, queue_nack_delay=nack_delay):
         return SqliteQueue(db)
+
+
+def memory_queue(lease: float) -> MemoryQueue:
+    return MemoryQueue(lease, nack_delay=0.05)
 
 
 def message(n: int) -> JobMessage:
@@ -31,7 +38,26 @@ async def test_the_sqlite_queue_follows_the_contract(db):
 
 
 async def test_the_memory_queue_follows_the_contract():
-    await check_queue(MemoryQueue)
+    await check_queue(memory_queue)
+
+
+async def test_the_contract_waits_for_a_nacked_message_for_longer_than_its_short_leases():
+    await check_queue(lambda lease: MemoryQueue(lease, nack_delay=1.0))
+
+
+async def test_the_contract_catches_a_queue_whose_nack_removes_the_message():
+    class Drops(MemoryQueue):
+        dropped = False
+
+        async def nack(self, delivery):
+            self.dropped = True
+            await self.ack(delivery)
+
+        async def receive(self, timeout):  # not to wait out the 30 seconds that the kit gives a nacked message
+            return await super().receive(0.1 if self.dropped else timeout)
+
+    with pytest.raises(AssertionError, match="nacked message must be delivered again"):
+        await check_queue(Drops)
 
 
 async def test_the_contract_catches_a_queue_that_breaks_it():
@@ -44,7 +70,7 @@ async def test_the_contract_catches_a_queue_that_breaks_it():
             return delivery
 
     with pytest.raises(AssertionError, match="invisible to other receivers"):
-        await check_queue(Greedy)
+        await check_queue(lambda lease: Greedy(lease, nack_delay=0.05))
 
 
 def _changed(value, change):
@@ -82,7 +108,7 @@ async def test_the_contract_catches_a_queue_that_changes_the_input_in_a_way_that
             await super().enqueue(message)
 
     with pytest.raises(AssertionError, match="input hash"):
-        await check_queue(Rewrites)
+        await check_queue(lambda lease: Rewrites(lease, nack_delay=0.05))
 
 
 async def test_a_queue_that_carries_the_message_as_pydantic_json_passes():
@@ -92,7 +118,7 @@ async def test_a_queue_that_carries_the_message_as_pydantic_json_passes():
         async def enqueue(self, message):
             await super().enqueue(JobMessage.model_validate_json(message.model_dump_json()))
 
-    await check_queue(AsText)
+    await check_queue(lambda lease: AsText(lease, nack_delay=0.05))
 
 
 def test_a_queue_that_misses_a_method_cannot_be_built():
@@ -141,7 +167,7 @@ async def test_a_message_whose_receiver_went_away_is_delivered_again_after_its_l
         again = await queue.receive(2.0)  # its receiver is gone: the lease ends, and it comes back
         assert again is not None and again.message == message(1) and again.delivery_count == 2
         await queue.ack(claimed)  # the first delivery is stale now, and cannot remove the new claim
-        await queue.nack(claimed, requeue=False)
+        await queue.nack(claimed)
         await queue.extend(claimed)
         rows = [tuple(r) for r in await db.conn.execute_fetchall("SELECT state, delivery_count FROM job_queue")]
         assert rows == [("claimed", 2)]
@@ -155,8 +181,6 @@ async def test_extend_renews_the_lease_in_the_table(db):
     delivery = await queue.receive(0.5)
     assert delivery is not None
     before = [tuple(r) for r in await db.conn.execute_fetchall("SELECT lease_expires_at FROM job_queue")][0][0]
-    import asyncio
-
     await asyncio.sleep(0.05)
     await queue.extend(delivery)
     after = [tuple(r) for r in await db.conn.execute_fetchall("SELECT lease_expires_at FROM job_queue")][0][0]
@@ -183,14 +207,116 @@ async def test_a_message_delivered_max_deliveries_times_is_marked_dead_and_not_d
     assert "queue_message_dead job_id=job-1" in caplog.text
 
 
-async def test_a_nack_with_requeue_does_not_count_against_max_deliveries(db):
-    queue = sqlite_queue(db, lease=5, max_deliveries=1)
+def paused_queue(kind: str, db) -> JobQueue:
+    return MemoryQueue(nack_delay=0.4) if kind == "memory" else sqlite_queue(db, nack_delay=0.4)
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+async def test_a_nacked_message_comes_back_after_the_pause_and_not_before(db, kind):
+    queue = paused_queue(kind, db)
     await queue.enqueue(message(1))
     first = await queue.receive(0.5)
     assert first is not None
-    await queue.nack(first, requeue=True)  # a graceful shutdown hands it back: that is not a lost delivery
-    second = await queue.receive(0.5)
-    assert second is not None and second.delivery_count == 2
+    await queue.nack(first)
+    await queue.extend(first)  # given back: a late extend, ack or nack of this delivery changes nothing
+    await queue.ack(first)
+    await queue.nack(first)
+    assert await queue.receive(0.1) is None  # not at once
+    await queue.enqueue(message(2))
+    other = await queue.receive(0.1)
+    assert other is not None and other.message == message(2)  # the pause holds nothing else back
+    await queue.ack(other)
+    again = await queue.receive(2.0)
+    assert again is not None and again.message == message(1) and again.delivery_count == 2
+
+
+async def test_the_pause_of_a_nack_is_30_seconds_unless_set_and_is_never_nothing(db):
+    assert SqliteQueue(db).nack_delay == 30 and MemoryQueue().nack_delay == 30
+    assert sqlite_queue(db, nack_delay=7).nack_delay == 7
+    with pytest.raises(ValueError, match="FTW_QUEUE_NACK_DELAY"):
+        sqlite_queue(db, nack_delay=0)
+    with pytest.raises(ValueError, match="nack_delay"):
+        MemoryQueue(nack_delay=0)
+
+
+async def rows(db) -> list[tuple]:
+    return [tuple(r) for r in await db.conn.execute_fetchall("SELECT state, delivery_count FROM job_queue")]
+
+
+async def test_a_nack_of_the_last_allowed_delivery_marks_the_message_dead_and_fails_its_job(db, caplog):
+    queue = sqlite_queue(db, max_deliveries=3)
+    job_id = await db.create_job("p")
+    await queue.enqueue(JobMessage(job_id=job_id, job_name="p", input={}))
+    for count in (1, 2):  # every delivery counts, a nacked one too
+        delivery = await queue.receive(2.0)
+        assert delivery is not None and delivery.delivery_count == count
+        await queue.nack(delivery)
+        assert (await db.get_job(job_id)).status is Status.INIT
+    last = await queue.receive(2.0)
+    assert last is not None and last.delivery_count == 3
+    with caplog.at_level("WARNING"):
+        await queue.nack(last)
+
+    row = await db.get_job(job_id)  # at once, with no further receive
+    assert row.status is Status.FAILED and row.error_type == DEAD_LETTERED
+    assert await rows(db) == [("dead", 3)]
+    assert f"queue_message_dead job_id={job_id}" in caplog.text
+    assert await queue.receive(0.2) is None
+
+
+async def dead_while_running(db, queue: SqliteQueue, lease: float) -> str:
+    """A job that is `RUNNING` with a live lease, whose message was nacked on its only delivery."""
+    job_id = await db.create_job("p")
+    await queue.enqueue(JobMessage(job_id=job_id, job_name="p", input={}))
+    delivery = await queue.receive(1.0)
+    assert delivery is not None
+    assert await db.start_job(job_id, worker_id="w1", lease=lease) is True
+    await queue.nack(delivery)
+    assert (await db.get_job(job_id)).status is Status.RUNNING, "its lease is live: it counts as running"
+    assert await rows(db) == [("dead", 1)]
+    return job_id
+
+
+async def test_a_job_whose_lease_is_live_when_the_queue_gives_up_is_failed_after_the_lease(db):
+    job_id = await dead_while_running(db, sqlite_queue(db, max_deliveries=1), lease=0.4)
+    other = sqlite_queue(db, max_deliveries=1)  # the table keeps the time: a restarted queue goes on with it
+    assert await other.receive(0.05) is None
+    assert (await db.get_job(job_id)).status is Status.RUNNING
+    await asyncio.sleep(0.5)
+    assert await other.receive(0.05) is None
+    row = await db.get_job(job_id)
+    assert row.status is Status.FAILED and row.error_type == DEAD_LETTERED
+
+
+async def test_a_job_that_ends_after_the_queue_gave_up_on_its_message_stays_as_it_ended(db):
+    queue = sqlite_queue(db, max_deliveries=1)
+    job_id = await dead_while_running(db, queue, lease=0.2)
+    await db.set_job_status(job_id, Status.SUCCESS)
+    await asyncio.sleep(0.3)
+    assert await queue.receive(0.05) is None
+    assert (await db.get_job(job_id)).status is Status.SUCCESS
+    left = await db.conn.execute_fetchall("SELECT lease_expires_at FROM job_queue")
+    assert [tuple(r) for r in left] == [(None,)], "there is nothing left to try"
+
+
+async def test_a_job_that_could_not_be_failed_is_tried_again_at_the_next_receive(db, monkeypatch, caplog):
+    queue = sqlite_queue(db, max_deliveries=1)
+    job_id = await db.create_job("p")
+    await queue.enqueue(JobMessage(job_id=job_id, job_name="p", input={}))
+    delivery = await queue.receive(1.0)
+    assert delivery is not None
+    fail = db.fail_queued_job
+
+    async def down_once(*args):
+        monkeypatch.setattr(db, "fail_queued_job", fail)
+        raise OSError("the database is away")
+
+    monkeypatch.setattr(db, "fail_queued_job", down_once)
+    await queue.nack(delivery)  # does not raise: the message is dead and the job is still to be ended
+    assert "queue_dead_job_not_failed" in caplog.text
+    assert (await db.get_job(job_id)).status is Status.INIT
+    assert await queue.receive(0.05) is None
+    assert (await db.get_job(job_id)).status is Status.FAILED
 
 
 async def test_the_lease_and_the_limit_are_checked(db):
@@ -221,7 +347,8 @@ async def test_a_nacked_message_keeps_its_place_across_a_reconnect(tmp_path):
             await queue.enqueue(message(n))
         first = await queue.receive(0.5)
         assert first is not None
-        await queue.nack(first, requeue=True)
+        await sqlite_queue(db).nack(first)
+    await asyncio.sleep(0.1)  # the pause
     async with SqliteDatabase(tmp_path / "q.db") as db:
         queue = SqliteQueue(db)
         ids = []
@@ -241,8 +368,6 @@ async def test_the_table_only_accepts_ready_claimed_and_dead(db):
 
 
 async def test_receive_waits_for_a_message_that_arrives_later(db):
-    import asyncio
-
     queue = SqliteQueue(db)
 
     async def later():

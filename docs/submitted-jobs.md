@@ -121,8 +121,8 @@ await worker.stop(grace=30)
 - The result is written to your result store, keyed by the job id, the job hash and the input hash. If it cannot be written, the job fails.
 - While it runs jobs, the worker holds a **lease** on each (`FTW_JOB_LEASE`, 60 seconds) and renews it, and the queue's lease of the message, every third of
   it (`FTW_HEARTBEAT`). A worker that finds a job taken from it stops that job at once and writes nothing more to it. A job must be safe to run twice.
-- On `stop`, the worker takes no new messages, waits up to `grace` seconds, then cancels what is left, puts those messages back on the queue and
-  sets those jobs back to `INIT`, so they run again.
+- On `stop`, the worker takes no new messages, waits up to `grace` seconds, then cancels what is left, `nack`s those messages and
+  sets those jobs back to `INIT`, so they run again after the queue's pause (`SqliteQueue`: `FTW_QUEUE_NACK_DELAY`, 30 seconds).
 
 ### Jobs that are not declared in code
 
@@ -173,8 +173,12 @@ several, share one database (`PostgresDatabase` ships in the package) and use a 
   to run twice**, because what its own code already did (a mail sent, an API called) is not undone.
 - **A job that hangs.** The heartbeat only shows that a worker is alive. Each job has a `timeout` (`@job(timeout=...)`, 600 seconds by default, `None` for no limit):
   when it passes, the job is cancelled and fails with error type `JobTimeout`. It is not retried; you resume it.
-- **How often a message may come back** is your queue's policy. `SqliteQueue` marks a message `dead` after `FTW_QUEUE_MAX_DELIVERIES` (3) deliveries and
-  fails its job (`DeadLettered`). If your own queue dead-letters a message, call `client.fail(job_id)` from its dead-letter handler to end the job.
+- **A message that is given back.** A worker that shuts down, or meets an error it did not expect while it handles a message, `nack`s it: the queue
+  delivers it again after a pause, never at once. `SqliteQueue` waits `FTW_QUEUE_NACK_DELAY` (30 seconds).
+- **How often a message may come back** is your queue's policy. `SqliteQueue` counts every delivery, however the message came back (a shutdown's `nack`
+  included): after `FTW_QUEUE_MAX_DELIVERIES` (3) it marks the message `dead` and fails its job (`DeadLettered`), so a job that three shutdowns interrupt
+  is failed. A job whose lease is still alive then is failed once the lease ends. If your own queue dead-letters a message, call `client.fail(job_id)`
+  from its dead-letter handler to end the job; it returns `False` while the job's lease is alive, so call it again after `FTW_JOB_LEASE`.
 
 `examples/jobs/takeover.py` does it: it kills a worker with SIGKILL in the middle of a job, and another one takes the job over (`make example-takeover`).
 
@@ -194,12 +198,17 @@ delivered again to another receiver, and its `Delivery.delivery_count` is higher
 (`extend` is `ChangeMessageVisibility`, and the delivery count is `ApproximateReceiveCount`); on a Redis stream it is the pending list
 (`XAUTOCLAIM` takes a message over, `extend` is a `XCLAIM` of your own entry to reset its idle time, and the delivery counter is in `XPENDING`).
 How many times a message may be delivered is your broker's policy, with its own dead-letter queue. The kit asks that a message can be delivered at
-least three times. `SqliteQueue(db)` is the one we ship (`FTW_QUEUE_LEASE`, `FTW_QUEUE_MAX_DELIVERIES`): after that many deliveries it marks the message `dead`.
+least three times. `SqliteQueue(db)` is the one we ship (`FTW_QUEUE_LEASE`, `FTW_QUEUE_NACK_DELAY`, `FTW_QUEUE_MAX_DELIVERIES`): after that many
+deliveries it marks the message `dead`.
+
+**`nack`** says that a message was not handled. Your queue delivers it again after a pause, never at once, with a higher `delivery_count`; how long the
+pause is, is set in your queue. `ack` is the only way a receiver removes a message. The kit waits for a `nack`ed message up to the lease it asked your
+factory for (30 seconds), so the queue under test pauses no longer than that. [How providers map](specs/submitted-jobs.md#nack-gives-the-message-back).
 
 A message also carries a `trace_context` (a small mapping of strings, empty unless the client has an observer that gives one) and an `identity` (a JSON mapping, or `None`) and its `identity_kind` (a string, or `None`: [who the job is for](#who-the-job-is-for-the-identity)): carry them
 unchanged, and the kit checks that you do. A queue that drops the identity or its kind fails the kit.
 
-A dead-letter queue is yours to configure on your queue: a message that is `nack`ed without `requeue` is yours to keep or drop.
+A limit and a dead-letter queue are yours to configure on your queue. Have a limit: without one, a message that always fails comes back for ever.
 
 ## What is not here
 

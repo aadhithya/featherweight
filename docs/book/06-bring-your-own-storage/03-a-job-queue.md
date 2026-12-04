@@ -10,13 +10,16 @@ A submitted job travels through a `JobQueue`. The queues are `SqliteQueue` (ours
 stream or a table. The interface is five methods: `enqueue`, `receive`, `ack`, `nack` and `extend`.
 
 The one rule that matters is the **lease**: a received message is yours for a while. If you do not `ack`, `nack` or `extend` it in time, it comes back
-with a higher `delivery_count`. That is how a message from a dead worker is delivered again. Real brokers already have it:
+with a higher `delivery_count`. That is how a message from a dead worker is delivered again. `nack` says that a message was not handled: it comes back
+too, after a pause and never at once. Only `ack` removes a message. How long the pause is, how many deliveries a message gets and where it goes after
+that are your queue's settings; when your queue gives up on a message, `client.fail(job_id)` ends its job. Real brokers already have it:
 
 | | SQS | Redis stream |
 |---|---|---|
 | `enqueue` | `send_message` | `XADD` |
 | `receive` | `receive_message`, with the lease as the visibility timeout | `XREADGROUP` for new messages, `XAUTOCLAIM` for ones idle too long |
 | `ack` | `delete_message` | `XACK` |
+| `nack` | `change_message_visibility`, with a timeout above 0 | nothing: it is claimed again once idle |
 | `extend` | `change_message_visibility` | `XCLAIM` your own entry, which resets its idle time |
 | `delivery_count` | `ApproximateReceiveCount` | the delivery counter of `XPENDING` |
 
@@ -46,14 +49,15 @@ class SqsQueue(JobQueue):
     async def ack(self, delivery: Delivery) -> None:
         raise NotImplementedError  # delete_message(ReceiptHandle=delivery.token)
 
-    async def nack(self, delivery: Delivery, *, requeue: bool) -> None:
-        raise NotImplementedError  # requeue: change_message_visibility(..., 0); otherwise delete_message, or let the redrive policy dead-letter it
+    async def nack(self, delivery: Delivery) -> None:
+        raise NotImplementedError  # change_message_visibility(..., <a pause above 0>); a redrive policy dead-letters what keeps coming back
 
     async def extend(self, delivery: Delivery) -> None:
         raise NotImplementedError  # change_message_visibility(..., self.lease)
 ```
 
-Check yours with the kit. It gives your factory a short lease, to see a message come back:
+Check yours with the kit. It gives your factory a short lease, to see a message come back. For a `nack`ed message it waits up to the lease it asked
+for (30 seconds), so give the queue under test a pause no longer than that:
 
 ```python
 await testing.check_queue(lambda lease: SqsQueue(client, url, lease=int(lease)))

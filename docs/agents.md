@@ -275,6 +275,7 @@ There is no way to switch a timeout off: set a very large one.
 | `FTW_HEARTBEAT` | a third of the job's lease | | How often a worker renews the leases of its jobs and of their messages |
 | `FTW_QUEUE_LEASE` | 60 s | | How long a received message stays invisible to other receivers (`SqliteQueue`) |
 | `FTW_QUEUE_MAX_DELIVERIES` | 3 | | How many times `SqliteQueue` delivers a message before it marks it `dead` |
+| `FTW_QUEUE_NACK_DELAY` | 30 s | | How long before `SqliteQueue` delivers a `nack`ed message again |
 | `FTW_JOBS_LOOKUP_TIMEOUT` | 15 s | | How long `jobs_lookup` may take |
 | `FTW_SKILL_READ_TIMEOUT` | 15 s | | How long a skill's `aread` may take |
 | `FTW_PG_POOL_SIZE` | 5 | `PostgresDatabase(pool_size=)` | Most connections that a `PostgresDatabase` holds: [the connection pool](persistence.md#the-connection-pool-of-postgres) |

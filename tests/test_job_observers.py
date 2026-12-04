@@ -212,7 +212,7 @@ async def test_an_observer_that_raises_changes_nothing_for_a_job_a_worker_or_a_c
     delivery = await queue.receive(0.05)
     assert delivery is not None and delivery.message.job_id == job_id
     assert delivery.message.trace_context == {}  # the failing hook gave nothing
-    await queue.nack(delivery, requeue=True)
+    await queue.nack(delivery)
     await worker_runs(db, MemoryQueue(), runner(db, Breaks()), Shout)
 
 

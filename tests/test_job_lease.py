@@ -245,7 +245,7 @@ async def test_every_conditional_write_is_refused_for_a_worker_that_does_not_own
 
 
 async def test_a_requeued_job_is_started_again_as_the_next_execution(db):
-    queue = MemoryQueue()
+    queue = MemoryQueue(nack_delay=0.05)
     job_id = await submit(db, queue, "again")
     first = worker(db, queue, worker_id="w1")
     async with Started(first):
