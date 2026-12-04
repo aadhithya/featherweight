@@ -189,7 +189,8 @@ These stay the application's, on purpose, and the guides, the book and the recip
 - **An identity is a snapshot taken when the job was submitted.** A queued job can run minutes or hours later: roles may have changed, a user may have left, and a token
   will have expired. For a sensitive action, a tool re-checks with the application by user id, and does not trust a list of roles in the identity.
 - **A tool gets credentials from the identity with its own code,** at each call (a long job outlives a token). The usual ways: a stored refresh token in a vault keyed by
-  the user id, a service credential plus the user id (the service decides), a token exchange or impersonation, or a grant made at submit time and looked up by the job id.
+  the user id, a service credential plus the user id (the service decides), a token exchange or impersonation, or a grant made before the job is submitted: the application saves it under a reference of its own and passes the reference in the identity or the job's input
+  ([not the job id](submitted-jobs.md#job_id-and-resume), which is known only when `submit` returns).
 - **Check who owns a job before `resume_from`.** The identity hash makes a resume reuse only steps of the same identity, and does not decide who may resume a job or read
   its result: that is a check the application makes with its own records of who started which job.
 - **If you pass a `job_id` to `run`, `run_many` or `stream` yourself,** pass the same identity every time: a job is for one identity.

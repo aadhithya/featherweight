@@ -1,6 +1,7 @@
 """JobClient: submit, status, cancel, result, events and wait. The worker is not here: a small consumer plays it. Fake models only."""
 
 import asyncio
+from typing import Any
 
 import pytest
 from fakes import Echo, EchoInput, EchoOutput
@@ -79,10 +80,17 @@ async def test_submit_creates_the_job_and_queues_the_input(db, queue):
     assert [e.type for e in await db.list_job_events(job_id)] == ["queued"]
 
 
-async def test_submit_takes_a_job_id_and_the_resumable_flag(db, queue):
-    job_id = await JobClient(db, queue).submit(Shout, In(text="a"), resumable=True, job_id="chosen")
-    row = await db.get_job(job_id)
-    assert job_id == "chosen" and row is not None and row.resumable is True
+async def test_submit_takes_the_resumable_flag_and_no_job_id(db, queue):
+    client = JobClient(db, queue)
+    submit: Any = client.submit  # untyped: a type checker would refuse `job_id` before the test could
+    with pytest.raises(TypeError, match="unexpected keyword argument 'job_id'"):
+        await submit(Shout, In(text="a"), job_id="chosen")
+    assert await db.get_job("chosen") is None and await queue.receive(0.05) is None
+
+    first = await client.submit(Shout, In(text="a"), resumable=True)
+    second = await client.submit(Shout, In(text="a"), resumable=True)
+    row = await db.get_job(first)
+    assert first != second and row is not None and row.resumable is True
 
 
 async def test_an_input_that_is_not_the_jobs_model_is_refused_and_nothing_is_created(db, queue):
@@ -101,11 +109,13 @@ async def test_a_queue_that_refuses_the_message_fails_the_job_and_raises(db):
             raise ConnectionError("broker down")
 
     with pytest.raises(ConnectionError, match="broker down"):
-        await JobClient(db, Broken()).submit(Shout, In(text="a"), job_id="j")
-    row = await db.get_job("j")
+        await JobClient(db, Broken()).submit(Shout, In(text="a"))
+    async with db.conn.execute("SELECT job_id FROM jobs") as cur:
+        [job_id] = [r["job_id"] for r in await cur.fetchall()]  # `submit` raised, so it returned no id
+    row = await db.get_job(job_id)
     assert row is not None and row.status is Status.FAILED
     assert (row.error_type, row.error_hash) == error_fields(ConnectionError("broker down"))
-    assert [e.type for e in await db.list_job_events("j")] == ["queued", "failed"]
+    assert [e.type for e in await db.list_job_events(job_id)] == ["queued", "failed"]
 
 
 async def test_an_agent_can_be_submitted_as_a_job(db, queue):

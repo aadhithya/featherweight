@@ -17,7 +17,7 @@ data). It changes [jobs](jobs.md) (the job columns, the `CANCELLED` status, the 
 - [Jobs that are not declared in code](#jobs-that-are-not-declared-in-code)
 - [Several workers](#several-workers)
 - [Cancelling](#cancelling)
-- [Triggers](#triggers) (designed, not built)
+- [Triggers](#triggers) (designed; only [`submit` without a `job_id`](#job_id-and-resume) is built)
 - [Job events](#job-events)
 - [Decisions](#decisions)
 - [Later](#later)
@@ -143,7 +143,7 @@ output = await client.result(Summarise, job_id)  # read from YOUR result store
 
 | Method | |
 |---|---|
-| `submit(job, input, *, resumable=False, resume_from=None, job_id=None, identity=None)` | Validates the input against the job's model, creates the job row (name, `job_hash`, `input_hash`, `resumable`, `resumed_from`, and a `queued` event), then puts a `JobMessage` on the queue. If the enqueue fails the job is marked `FAILED` and the error is raised |
+| `submit(job, input, *, resumable=False, resume_from=None, identity=None)` | Returns the job id, which is always generated ([why `run_job` still takes one](#job_id-and-resume)). Validates the input against the job's model, creates the job row (name, `job_hash`, `input_hash`, `resumable`, `resumed_from`, and a `queued` event), then puts a `JobMessage` on the queue. If the enqueue fails the job is marked `FAILED` and the error is raised |
 | `status(job_id)` | The `JobRow` |
 | `cancel(job_id)` | See [cancelling](#cancelling). Returns whether there was anything to cancel |
 | `result(job, job_id)` | The output, read from the user's `ResultStore` under `ResultKey(job_id, job_hash, input_hash)` and parsed into the job's output model, or `None` while there is none. It never reads our tables, which hold no results |
@@ -292,7 +292,8 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 
 ## Triggers
 
-**Designed, not built.** The rest of this page describes what is built; this section describes a new method, `client.trigger`, and what it changes.
+**Designed, and only partly built.** One part is built: `submit` takes no `job_id` ([`job_id` and resume](#job_id-and-resume), #288). The rest of this section, the new method `client.trigger` and what it changes,
+is not built yet. The rest of this page describes what is built.
 
 Something outside featherweight makes a job happen: an email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and
 a call can stop halfway. A **trigger** says what caused a job, so that one cause makes one job, and calling again finishes what is left.
@@ -436,9 +437,9 @@ could not cover a process that dies; it can be added later without breaking an o
 
 ### `job_id` and resume
 
-- **`job_id` is removed from `submit`**, and `trigger` has none: it is always generated. `run_job` keeps it, because it returns only when the job has ended, so a caller that needs the id sooner has to choose it. A breaking change, for the migration guide.
+- **`job_id` is removed from `submit`** (built, #288), and `trigger` has none: it is always generated. `run_job` keeps it, because it returns only when the job has ended, so a caller that needs the id sooner has to choose it. A breaking change, in the [migration guide](../migration.md#after-02).
   Advice that relied on choosing the id changes with it ([tenants](persistence.md#tenants), and a grant looked up by the job id in [identity](identity.md)): the application makes its own reference before it submits, saves what it needs
-  under it, and passes it in the job's input or identity, where a tool reads it. A job id is known only when `submit` returns, and a worker may run the job before that. Those pages change with the code.
+  under it, and passes it in the job's input or identity, where a tool reads it. A job id is known only when `submit` returns, and a worker may run the job before that.
 - A failed job made by `trigger` is resumed as any other: `submit(job, input, resume_from=old_job_id)`. The original must have been submitted with `resumable=True`.
 - The new job does not copy the old trigger; it is reached through `resumed_from`.
 - `client.trigger` also takes `resume_from`: the trigger says what caused the job, `resume_from` which finished steps to reuse. With the trigger of an old job that was queued, that is "already exists".

@@ -68,7 +68,7 @@ or finding out why it behaves as it does.
 | [Observability](observability.md) | Observers, `OTelObserver`, what is on the spans, content, your own spans, evaluation, the convention versions | [Observers and OpenTelemetry](specs/observability.md) |
 | [A production stack](production-stack.md) | What to use where: Postgres, your queue, your result store, the API, workers, traces; the wiring | [Persistence](specs/persistence.md), [submitted jobs](specs/submitted-jobs.md) |
 | [Example pipeline](example-pipeline.md) | `doclearn`: what it does, its agents, how it handles failures, and its limits | |
-| [Migrating from 0.1](migration.md) | What breaks between 0.1 and the next release, what to search for, what to write instead, and the same for a coding agent | [The units of work](specs/units.md) |
+| [Migrating from 0.1](migration.md) | What breaks between 0.1 and 0.2 and after, what to search for, what to write instead, and the same for a coding agent | [The units of work](specs/units.md) |
 | [Development](development.md) | The make commands, the layout of the repository, contributing | |
 
 ## Specs

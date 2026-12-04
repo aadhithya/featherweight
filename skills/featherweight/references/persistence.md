@@ -147,5 +147,12 @@ its dialect to each.
 ## Tenants
 
 There is no tenant column: the run log holds nothing of a client's, so one database can be shared. To attribute runs to a tenant,
-choose the job id (`create_job(name, job_id="acme-...")`) or the name. A result store that must separate tenants can route by
-the job id of its keys, or be one per tenant.
+keep your own record of which job is whose, or say it in the job name. For a job you make with `create_job` or `run_job` you can
+also choose the job id (`create_job(name, job_id="acme-...")`).
+
+`JobClient.submit` takes no id. Make your own reference before you submit, save what you need under it, and pass it in the job's
+input or identity, where a tool reads it. Do not key it by the job id: you know that only when `submit` returns, and a worker may
+run the job before then.
+
+A result store gets only its key. It can route by tenant from the job id only for jobs whose id you chose; otherwise use one store
+for each tenant.
