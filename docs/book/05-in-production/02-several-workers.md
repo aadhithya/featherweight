@@ -90,6 +90,8 @@ succeeded
   message's (`FTW_QUEUE_LEASE`), in the queue. Settings like these are environment variables, and a worker process inherits them. A worker killed with SIGKILL stops renewing them.
 - **A takeover.** When the leases run out, the message comes back to a worker, which sees that the job's lease expired and takes the job over. It is the
   **same job** with `executions` one higher, and a `lost` event in its events.
+- **No acknowledgement while the job runs.** A worker leaves the message of a running job alone. If it comes back before the dead worker's job lease has ended,
+  it comes back once more, and the job is taken over then.
 - **A job must be safe to run twice.** A worker that was only paused, and wakes up after a takeover, is refused its writes and stops the job; but what the job's own
   code already did (a mail sent, an API called) is not undone. A resumable job reuses the steps that finished, as in a resume.
 - **`timeout`.** A job that runs longer than its `timeout` (600 seconds by default) fails with `JobTimeout`. A heartbeat only shows that a worker is alive, so a hung job needs this.
