@@ -7,7 +7,7 @@ input and output models.
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from langchain_core.tools import BaseTool
@@ -83,8 +83,14 @@ def agent_hash(agent: AgentBase) -> str:
 
 def input_hash(agent_input: BaseModel) -> str:
     """SHA-256 of the input (an agent's or a job's) as canonical JSON, so that equal inputs give equal hashes."""
-    text = json.dumps(agent_input.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode()).hexdigest()
+    return json_input_hash(agent_input.model_dump(mode="json"))
+
+
+def json_input_hash(data: Mapping[str, Any]) -> str:
+    """`input_hash` of an input that is JSON already, as a queue message carries it: the keys are sorted, and lists keep their order.
+    It is not parsed into the input model first, which could change it (a set, which travels as a list, could come out in another
+    order)."""
+    return _digest(data)
 
 
 def identity_hash(identity: BaseModel | None) -> str | None:

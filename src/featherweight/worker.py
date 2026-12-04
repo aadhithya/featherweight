@@ -2,7 +2,8 @@
 
 It receives messages from a queue, runs the job each one names, writes the output through the user's result store, and records
 the outcome in the run log. It holds no state of its own beyond the tasks it is running: everything else is the database, the
-queue and the user's store. A failed job is never retried here (the user resumes it). See docs/specs/submitted-jobs.md.
+queue and the user's store. A failed job is never retried here (the user resumes it). A job made for a trigger can have more than
+one message: only one whose input is the job's is run, and any other changes nothing. See docs/specs/submitted-jobs.md.
 """
 
 import asyncio
@@ -14,7 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 from featherweight import config
 from featherweight.db import FINAL, Database, JobLost, JobOwner, JobRow, new_id
-from featherweight.fingerprint import error_fields
+from featherweight.fingerprint import error_fields, json_input_hash
 from featherweight.identity import IdentitySpec
 from featherweight.jobs import JOB_NAME, Job, as_job, execute_job
 from featherweight.models import AgentBase, Status
@@ -61,6 +62,10 @@ class JobWorker:
     to it. How long it waits for a message and how often it asks about cancellations are `FTW_WORKER_RECEIVE_TIMEOUT` and
     `FTW_WORKER_CANCEL_POLL` (docs/specs/configuration.md): the settings that are not `concurrency` have no argument.
     `worker_id` names the worker in `jobs.worker_id` (a new id by default).
+
+    For a job made for a trigger, the worker runs a message only if the hash of its input is the job's `input_hash`: it acknowledges any
+    other and changes nothing. The step that takes or fails the job for a message checks that again and sets `queued_at`
+    (docs/specs/submitted-jobs.md#a-second-message).
 
     `identity_type` is the type of the identity of a run (docs/specs/identity.md): the worker rebuilds the identity of a message with it and
     gives it to the run. A type that does not allow `None` makes a message without an identity fail its job (`InvalidJobIdentity`), and so
@@ -214,6 +219,19 @@ class JobWorker:
             logger.info("worker_skipped job_id=%s status=%s", row.job_id, row.status.value)
             await self.queue.ack(delivery)
             return
+        # A job made for a trigger can have more than one message (a retry sends again): only the one with the job's input is current.
+        # Any other is acknowledged and changes nothing. This comes before anything that can fail the job, and the step that takes or
+        # fails it checks again, with `sent_hash`, and sets `queued_at`. None for every other job: nothing is checked.
+        sent_hash: str | None = None
+        if row.trigger_source is not None:
+            sent_hash = json_input_hash(message.input)  # the input as the message carries it, not parsed
+            if sent_hash != row.input_hash:
+                logger.warning(
+                    "worker_outdated job_id=%s: the input of the message is not the job's: the message is dropped",
+                    row.job_id,
+                )
+                await self.queue.ack(delivery)
+                return
         if (
             row.job_id in self._tasks
         ):  # this worker is running it: the message came back while it does. Its heartbeat keeps the job
@@ -225,13 +243,17 @@ class JobWorker:
         # A message for a job that is RUNNING came back after its lease ended. If the job's lease has not expired, that is a duplicate
         # delivery (or a slow owner): leave the job alone. If it has, its worker was lost: take it over, as a new execution.
         # The database decides, in one step, by its own clock.
-        taken_over = False
+        taken: JobOwner | None = None  # set when this worker took the job over
         if row.status is Status.RUNNING:
-            if not await self.db.take_over_job(row.job_id, self.worker_id, self.lease):
+            if not await self.db.take_over_job(row.job_id, self.worker_id, self.lease, input_hash=sent_hash):
                 logger.info("worker_duplicate job_id=%s: another worker has it", row.job_id)
                 await self.queue.ack(delivery)
                 return
-            taken_over = True
+            current = await self.db.get_job(row.job_id)
+            if current is None:  # deleted under us: nothing to run
+                await self.queue.ack(delivery)
+                return
+            taken = JobOwner(worker_id=self.worker_id, executions=current.executions)
         try:
             identity = self._identity.load(message.identity, message.identity_kind)
         except (
@@ -241,49 +263,54 @@ class JobWorker:
                 f"{'.'.join(str(part) for part in e['loc']) or 'identity'}: {e['type']}"
                 for e in exc.errors(include_input=False, include_url=False)
             )
-            await self._fail(
-                row.job_id,
-                InvalidJobIdentity(f"the identity of the message does not fit the declared type ({fields})"),
-                delivery,
-            )
+            error = InvalidJobIdentity(f"the identity of the message does not fit the declared type ({fields})")
+            await self._fail(row.job_id, error, delivery, sent_hash, taken)
             return
         except ValueError as exc:
-            await self._fail(row.job_id, InvalidJobIdentity(str(exc)), delivery)
+            await self._fail(row.job_id, InvalidJobIdentity(str(exc)), delivery, sent_hash, taken)
             return
         if not JOB_NAME.fullmatch(
             message.job_name
         ):  # not from `submit`: the lookup is application code, and gets no string that is not a name
-            await self._fail(
-                row.job_id,
-                UnknownJob("The name of the job is not a job name: a letter, then letters, digits, '_', '.' and '-'"),
-                delivery,
+            error = UnknownJob(
+                "The name of the job is not a job name: a letter, then letters, digits, '_', '.' and '-'"
             )
+            await self._fail(row.job_id, error, delivery, sent_hash, taken)
             return
         job = self._jobs.get(message.job_name)
         if job is None and self._jobs_lookup is not None:  # a name `jobs` does not have: ask the application
             try:
                 job = await self._lookup(message.job_name, row.job_hash, identity)
             except JobLookupError as exc:
-                await self._fail(row.job_id, exc, delivery)
+                await self._fail(row.job_id, exc, delivery, sent_hash, taken)
                 return
         if job is None:
             note = " (it is not in `jobs`, and `jobs_lookup` found nothing)" if self._jobs_lookup is not None else ""
-            await self._fail(
-                row.job_id, UnknownJob(f"This worker does not run a job called {message.job_name!r}{note}"), delivery
-            )
+            error = UnknownJob(f"This worker does not run a job called {message.job_name!r}{note}")
+            await self._fail(row.job_id, error, delivery, sent_hash, taken)
             return
         try:
             job_input = job.input_model.model_validate(message.input)
         except ValidationError as exc:
-            await self._fail(row.job_id, InvalidJobInput(str(exc)), delivery)
+            await self._fail(row.job_id, InvalidJobInput(str(exc)), delivery, sent_hash, taken)
             return
         # Take the job in one atomic step: it succeeds only if the job is still queued and nobody asked to cancel it. A client
         # that cancels at the same moment loses or wins cleanly, and a job is never both cancelled and run.
-        if not taken_over and not await self.db.start_job(row.job_id, worker_id=self.worker_id, lease=self.lease):
+        if taken is None and not await self.db.start_job(
+            row.job_id, worker_id=self.worker_id, lease=self.lease, input_hash=sent_hash
+        ):
             current = await self.db.get_job(row.job_id)
-            if current is not None and current.status is Status.INIT and current.cancel_requested:
+            if (
+                current is not None
+                and current.status is Status.INIT
+                and current.cancel_requested
+                and sent_hash in (None, current.input_hash)  # an outdated message changes nothing
+            ):
                 await self.db.cancel_queued_job(row.job_id)  # asked to cancel before it started
-            logger.info("worker_skipped job_id=%s: it was cancelled, or is not queued any more", row.job_id)
+            logger.info(
+                "worker_skipped job_id=%s: it was cancelled, is not queued any more, or the message is outdated",
+                row.job_id,
+            )
             await self.queue.ack(delivery)
             return
         started = await self.db.get_job(row.job_id)
@@ -291,7 +318,7 @@ class JobWorker:
             await self.queue.ack(delivery)
             return
         owner = JobOwner(worker_id=self.worker_id, executions=started.executions)
-        if taken_over:
+        if taken is not None:
             logger.warning("worker_takeover job_id=%s execution=%d", row.job_id, owner.executions)
         task = asyncio.create_task(self._run_job(delivery, row, job, job_input, owner, identity))
         self._tasks[row.job_id] = task
@@ -332,9 +359,22 @@ class JobWorker:
         self._requeue.discard(job_id)
         self._wake.set()
 
-    async def _fail(self, job_id: str, exc: BaseException, delivery: Delivery) -> None:
+    async def _fail(
+        self, job_id: str, exc: BaseException, delivery: Delivery, sent_hash: str | None, owner: JobOwner | None
+    ) -> None:
+        """Fail a job that will not run, and acknowledge its message. For a job of a trigger (`sent_hash`) the step is conditional:
+        the message is still the job's, and the job is still `INIT`, or is this worker's after a takeover (`owner`)."""
         error_type, error_hash = error_fields(exc)  # the text goes to the log, not the run log
-        await self.db.set_job_status(job_id, Status.FAILED, error_type=error_type, error_hash=error_hash)
+        if sent_hash is None:
+            await self.db.set_job_status(job_id, Status.FAILED, error_type=error_type, error_hash=error_hash)
+        elif not await self.db.fail_job_from_message(job_id, sent_hash, error_type, error_hash, owner=owner):
+            logger.info(
+                "worker_skipped job_id=%s: not failed (%s): the job changed, ended or is another worker's",
+                job_id,
+                error_type,
+            )
+            await self.queue.ack(delivery)
+            return
         logger.error("job_failed job_id=%s error=%s: %s", job_id, error_type, exc)
         await self.queue.ack(delivery)
 

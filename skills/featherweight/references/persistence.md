@@ -43,7 +43,8 @@ local work: they hold a submitted job's input until a worker acknowledges it, an
 Two tables record everything. `jobs`: id, name, status, whether it is `resumable`, `resumed_from` (the job this one resumes, or
 empty), for a submitted job its `job_hash` and `input_hash`, `cancel_requested`, the error's type and hash, and when it was created,
 started and completed. It also has the columns of [triggers](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#triggers), which are being built: `trigger_source`,
-`trigger_id`, `scheduled_for` and `queued_at`, empty for now unless you call the `Database` yourself, or `client.fail` ends a job. A job whose task is cancelled is `CANCELLED`. `attempts`: one row **per attempt**:
+`trigger_id`, `scheduled_for` and `queued_at`, empty for now unless you call the `Database` yourself, or `client.fail` ends a job
+(a worker sets `queued_at` for the job of a trigger whose message it takes or fails). A job whose task is cancelled is `CANCELLED`. `attempts`: one row **per attempt**:
 
 | Column | |
 |---|---|

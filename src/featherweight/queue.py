@@ -60,6 +60,7 @@ class JobQueue(ABC):
 
     The contract (`featherweight.testing.check_queue` runs it against any queue):
     - delivery is at-least-once;
+    - a message comes back as it was sent: the input exactly (`2.0` not as `2`), because a worker compares its hash;
     - a received message is invisible to other receivers for a **lease**: until it is acknowledged or nacked, or its lease
       ends. If the lease ends first (the receiver died, or stalled), the message becomes available again, and its next
       delivery has a higher `delivery_count`;
