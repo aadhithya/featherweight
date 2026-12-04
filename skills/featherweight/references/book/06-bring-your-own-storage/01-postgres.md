@@ -47,6 +47,8 @@ INIT
 
 - The databases are `SqliteDatabase` (local), `PostgresDatabase` (a deployment) and your own ([a database](04-a-database.md)).
 - The tables go in a schema of their own (`featherweight` by default), made by the same numbered migrations as in sqlite.
+- Each process holds a pool of up to 5 connections (`pool_size=`, or `FTW_PG_POOL_SIZE`), and each call takes one of its own
+  ([the connection pool](../../persistence.md#the-connection-pool-of-postgres)).
 - Two things stay sqlite: `SqliteQueue` and the default result store need the sqlite database. With Postgres, bring a queue ([a job queue](03-a-job-queue.md))
   and pass a result store (`AgentRunner(db, results=...)`: [a result store](02-a-result-store.md)).
 

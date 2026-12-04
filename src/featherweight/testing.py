@@ -677,9 +677,65 @@ async def _check_queued_at(db: Database) -> None:
         assert (row.queued_at is None) is updated
 
 
+async def _together(rule: str, *calls: Awaitable[Any]) -> list[Any]:
+    """Make calls at the same time. A call that raises breaks the rule, and the others are waited for first."""
+    results = await asyncio.gather(*calls, return_exceptions=True)
+    failed = [result for result in results if isinstance(result, BaseException)]
+    if failed:
+        raise AssertionError(f"{rule}: a call raised {type(failed[0]).__name__}: {failed[0]}") from failed[0]
+    return results
+
+
+async def _check_creates_together(db: Database) -> None:
+    """Many jobs created at once: each is written, with its one event."""
+    rule = "calls made together must each work: create_job"
+    ids = await _together(rule, *(db.create_job("together") for _ in range(20)))
+    assert len(set(ids)) == 20, f"{rule}: the ids differ"
+    for job_id in ids:
+        assert await db.get_job(job_id) is not None, f"{rule}: a job that create_job returned must be there"
+        assert [e.type for e in await db.list_job_events(job_id)] == ["queued"], f"{rule}: with its `queued` event"
+
+
+async def _check_steps_together(db: Database) -> None:
+    """Workers start jobs while a client asks for the same ones to be cancelled: steps of two kinds, each of several
+    statements, at once."""
+    rule = "calls made together must each work: start_job and request_job_cancel"
+    ids = [await db.create_job("together") for _ in range(10)]
+    results = await _together(
+        rule, *(db.start_job(job_id) for job_id in ids), *(db.request_job_cancel(job_id) for job_id in ids)
+    )
+    for job_id, started, asked in zip(ids, results[:10], results[10:], strict=True):
+        row = await db.get_job(job_id)
+        assert row is not None and asked is True and row.cancel_requested, f"{rule}: the cancel must be recorded"
+        assert row.status is (Status.RUNNING if started else Status.INIT), f"{rule}: the start must be what it said"
+        events = [e.type for e in await db.list_job_events(job_id)]
+        expected = ["queued", "running", "cancel_requested"] if started else ["queued", "cancel_requested"]
+        assert events == expected, f"{rule}: one event for each step that happened"
+
+
+async def _check_failure_beside_writes(db: Database) -> None:
+    """A call that fails beside two that write: what the two report as written stays."""
+    rule = "a call that fails must not undo or break the calls made with it"
+    for n in range(5):
+        job_id, other = await db.create_job("together"), f"beside-a-failure-{n}"
+        failed, changed, created = await asyncio.gather(
+            db.set_job_status("no-such-job", Status.RUNNING),
+            db.set_job_status(job_id, Status.RUNNING),
+            db.create_job("together", job_id=other),
+            return_exceptions=True,
+        )
+        assert isinstance(failed, LookupError), f"{rule}: the call for no job raises LookupError, got {failed!r}"
+        assert changed is None and created == other, f"{rule}: the others raised {changed!r}, {created!r}"
+        row = await db.get_job(job_id)
+        assert row is not None and row.status is Status.RUNNING, f"{rule}: a status that was set is kept"
+        assert [e.type for e in await db.list_job_events(job_id)] == ["queued", "running"], f"{rule}: with its event"
+        assert await db.get_job(other) is not None, f"{rule}: a job that was created is kept"
+
+
 async def check_database(make_db: Callable[[], Database]) -> None:
     """Run the `Database` contract against an implementation. `make_db` returns a fresh, empty, **unopened** database; the kit
-    opens and closes it. Raises `AssertionError` that says which rule an implementation breaks.
+    opens and closes it. Raises `AssertionError` that says which rule an implementation breaks. Calls can be concurrent, so
+    the kit makes some together.
 
         async def test_my_database():
             await check_database(lambda: MyDatabase(...))
@@ -863,6 +919,12 @@ async def check_database(make_db: Callable[[], Database]) -> None:
         await _check_trigger_jobs(db)
 
         await _check_queued_at(db)
+
+        await _check_creates_together(db)
+
+        await _check_steps_together(db)
+
+        await _check_failure_beside_writes(db)
 
 
 class MemoryQueue(JobQueue):

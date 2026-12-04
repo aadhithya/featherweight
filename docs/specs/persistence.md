@@ -4,7 +4,9 @@ Status: implemented (epic #58 is done: #59 the agent hash, #60 resumable jobs an
 its own issue (listed [at the end](#the-work)). When a part is built, this page says so, and the guide `docs/persistence.md`
 shows how to use it.
 Since then: [upgrading without stopping](#migrations) and the [trigger columns and operations](#the-schema) are built
-([#286](https://github.com/aadhithya/featherweight/issues/286)).
+([#286](https://github.com/aadhithya/featherweight/issues/286)), and so are the [connection pool](#the-connection-pool) of
+`PostgresDatabase` and [calls made at the same time](#the-database) in the kit
+([#296](https://github.com/aadhithya/featherweight/issues/296)).
 
 It changes [jobs](jobs.md) (the database, the schema, the migrations, resumable jobs), [the
 runner](runner.md) (resuming reads through a result store), [agents](agents.md) (what `agent_hash` covers, resuming a job) and
@@ -129,9 +131,10 @@ Another database is an implementation of the class. To make that safe, the [sche
 type, nullability and constraint), the rows and records are models, and a **conformance kit** (`featherweight.testing`) runs the
 contract against any implementation. Our two pass it.
 
-**Calls can be concurrent** (designed, not built): a worker that runs several jobs calls its `Database` at the same time, as it does the queue and the
-result store. `check_database` will always test it, with calls made together, so a `Database` of your own that passes today can start to fail; the release
-notes say so. How an implementation keeps its calls apart is its own business.
+**Calls can be concurrent** (built, [#296](https://github.com/aadhithya/featherweight/issues/296)): a worker that runs several jobs calls its
+`Database` at the same time, as it does the queue and the result store. `check_database` always tests it, with calls made together: many jobs
+created at once; jobs started while they are asked to cancel; and a call that fails beside two that write, which must stay written. So a
+`Database` of your own that passed before can start to fail. How an implementation keeps its calls apart is its own business.
 
 ## Migrations
 
@@ -308,24 +311,28 @@ are kept:
 It runs the same migrations with the `postgres` SQL of each, with **native types** (`timestamptz`, `jsonb`, `boolean`, an identity
 column), because Postgres is the deployment choice. The tables live in their own schema (a lowercase identifier, created when
 it does not exist), so they never collide with an application's tables. The session is UTC and each statement commits (a
-migration runs in one transaction). Today a `PostgresDatabase` has one connection, and calls made at the same time share it: their transactions overlap, and writes that report success can be lost.
+migration runs in one transaction).
 
 ### The connection pool
 
-**Designed, not built.** A `PostgresDatabase` keeps a pool of connections, `psycopg_pool` (3.3.2 or later, which the `postgres` extra brings:
-earlier versions let the check swallow a cancellation), and each call takes a connection of its own.
+Built ([#296](https://github.com/aadhithya/featherweight/issues/296)). A `PostgresDatabase` keeps a pool of connections, `psycopg_pool` (3.3.2 or
+later, which the `postgres` extra brings: earlier versions let the check swallow a cancellation), and each call takes a connection of its own. Before
+this it had one connection that calls made at the same time shared: their transactions overlapped, and writes that reported success could be lost.
 
 - **Size:** at most 5 connections a process, 1 kept when idle. `PostgresDatabase(dsn, schema=..., pool_size=...)`, else `FTW_PG_POOL_SIZE`, else 5
-  (it joins [the settings](configuration.md#the-settings) when built). Before the default is settled, a loaded worker is tested with it.
+  ([the settings](configuration.md#the-settings)). The default was settled with a loaded worker on fake models (2026-12-04): with 50 jobs running at once,
+  and a database a few milliseconds away, a call waited 29 ms for a connection at the median and 74 ms at most, and the heartbeat's was never
+  longer than that, against a lease of 60 s. A larger pool gave more throughput, which a worker bound by its models does not need.
 - **Each connection is checked before use** (`check_connection`), so that one that died (a restart of Postgres, a dropped idle connection) is replaced
   and not handed out. It costs one small query for each use. The library does not check by default; Postgres job queues that use it switch it on.
 - **The rest is the library's own:** a call waits up to 30 seconds for a connection, idle connections above the 1 are closed after 10 minutes, and
   `close()` behaves as the pool's does. A pool that stays full for most of a job's lease can delay a heartbeat, and the job is then taken over.
 - **A network that goes silent** is for the settings of the connection string (keepalives and timeouts), which are the developer's.
-- **A long wait for a connection logs a warning.**
+- **A long wait for a connection logs a warning** (`db_pool_wait`, with the schema, the seconds and the pool size): 1 second or more, also when
+  no connection came. A call holds one for milliseconds, so a second means that the pool is too small or Postgres is slow. It is not a setting.
 - **Every connection of the pool is set up alike** (its own schema, UTC, each statement committing), also one that replaces a dead one.
 - **`connect()`** makes the schema and applies the migrations on a connection of its own, and then opens the pool, so that a wrong connection string raises
-  its own error and the migration lock never stays in the pool.
+  its own error and the migration lock never stays in the pool. It returns once the pool has its one connection.
 - **`db.conn` is removed** (breaking): there is no one connection to give. For queries of its own an application opens its own connection.
 
 A process now uses up to 5 server connections, not 1: count them against the server's limit.
@@ -372,7 +379,6 @@ by tenant from the job id only for jobs whose id you chose; otherwise it is one 
 - **A Postgres result store.** The user writes one.
 - **Results for a run with no job,** a launched agent, a streaming run or a job that is not resumable.
 - **A TTL, size limit or encryption in the store contract:** the implementation's business.
-- **A pool for Postgres:** later.
 - **Jobs across processes** (queue, workers, leases): the jobs epic, which builds on this one.
 
 ## Tests
@@ -392,9 +398,10 @@ No live model call. Fake models, and the dict store.
   results deleted, no store, a non-resumable old job, nothing stored for the cases listed above.
 - **The agent hash:** a change to either schema changes it.
 - **The rest of the suite** moves to the new records and rows.
-
-Not built: `check_database` with calls made together (it fails on one shared connection); on Postgres, what is written is read from a second connection,
-a terminated connection is replaced, a call cancelled once and twice, a full pool, a wrong connection string, and a migration that fails releases its lock.
+- **Calls made together:** `check_database` makes them, and each of those checks fails on one shared connection.
+- **The pool,** on Postgres: what is written is read from a second connection; every connection is set up alike; a terminated connection is replaced;
+  a call cancelled once and twice leaves nothing written and the pool usable; a full pool makes a call wait, warn and in the end fail; the pool never
+  has more than its size; a wrong connection string raises its own error; and a migration that fails releases its lock.
 
 ## The work
 
@@ -407,3 +414,4 @@ a terminated connection is replaced, a call cancelled once and twice, a full poo
 | [#62](https://github.com/aadhithya/featherweight/issues/62) | `PostgresDatabase` |
 | [#63](https://github.com/aadhithya/featherweight/issues/63) | The guide, an example and the skill reference |
 | [#286](https://github.com/aadhithya/featherweight/issues/286) | Older code reads newer rows; the trigger columns and operations (of the epic [#285](https://github.com/aadhithya/featherweight/issues/285)) |
+| [#296](https://github.com/aadhithya/featherweight/issues/296) | The connection pool of `PostgresDatabase`, and calls made at the same time in the kit |

@@ -4,7 +4,7 @@ Everything that breaks between 0.1 and 0.2, and [after 0.2](#after-02): what to 
 
 The rename of the units is [specified](specs/units.md), and a test checks the names of its tables against the code (the Python, SQL, settings, spans and logs, and the steps for coding agents).
 
-- [After 0.2: `submit` takes no `job_id`](#after-02)
+- [After 0.2: `submit` takes no `job_id`, and Postgres has a connection pool](#after-02)
 - [What breaks, in the order you are likely to meet it](#what-breaks)
 - [The run store is gone](#the-run-store-is-gone)
 - [`background_agents` is `background_jobs`](#background_agents-is-background_jobs)
@@ -41,6 +41,29 @@ it, and pass it in the job's input or identity, where a tool reads it ([tenants]
 routed by a chosen job id has to be one per tenant.
 
 Search: `submit(`, and read each call, and the calls that wrap it, for `job_id`. Check: your type checker and your tests pass.
+
+**`PostgresDatabase` has a connection pool, and no `db.conn`.** Each call takes a connection of its own, so there is no one connection to give.
+For queries of your own, open a connection of your own:
+
+```python
+# before
+await db.conn.execute("SELECT count(*) FROM featherweight.jobs")
+
+# after
+async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+    await conn.execute("SELECT count(*) FROM featherweight.jobs")
+```
+
+- **Install the extra again** (`pip install -U 'featherweight[postgres]'`): it now brings `psycopg_pool`. Without it, `connect()` raises a
+  `SetupError` that says so.
+- **A process uses up to 5 server connections, not 1** (`pool_size=` or `FTW_PG_POOL_SIZE`): count them against your server's limit
+  ([the connection pool](persistence.md#the-connection-pool-of-postgres)).
+
+Search: `.conn` on a `PostgresDatabase`. (`SqliteDatabase` still has its own.)
+
+**`check_database` is stricter: it makes calls together.** Calls to a `Database` can be concurrent, so one of your own that passed before can fail
+now, when its calls share a connection or a transaction. Give each call its own, or let one run at a time. Search: `class .*(Database)`. Check:
+run `testing.check_database` against it.
 
 ## What breaks
 

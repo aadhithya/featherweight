@@ -58,6 +58,7 @@ openai = [
 ]
 postgres = [
     "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.3.2",
 ]
 otel = [
     "opentelemetry-api>=1.30",
@@ -78,6 +79,7 @@ dev = [
     "opentelemetry-sdk>=1.30",
     "pre-commit>=4.7.0",
     "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.3.2",
     "pytest",
     "pytest-asyncio",
     "ruff>=0.17.5",
