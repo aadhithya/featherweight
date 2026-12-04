@@ -172,7 +172,7 @@ counted, so a job interrupted by three shutdowns is failed. `check_queue` waits 
   for a job that is `RUNNING`, here or elsewhere, is left alone, not acknowledged: it comes back, and if the job's lease has expired by then, a worker takes the job over.
 - **One way to give up a job that did not finish,** for a shutdown and for an unexpected error alike: put the job back to `INIT`, then `nack`. It runs again after the queue's pause, with no lease to wait for. If the database does not let the job be put back, the message is left alone, and the first rule recovers it.
   This includes an error of the run log (`Database`) while the job runs, which today can mark the job `FAILED`: it is not the job's failure. The runner has
-  to let such an error out, and not return it as a failed run. **Open:** how the job tells an error of the run log from an error of its own code. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
+  to let such an error out, and not return it as a failed run. How the job tells such an error from one of its own code is worked out when it is built. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
 
 **Also** (designed, not built):
 - **Attempts of a lost execution are closed** (agreed in principle). An attempt that was never finished is finished as `CANCELLED` by the worker that gives the job
