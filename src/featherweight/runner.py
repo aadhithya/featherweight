@@ -5,7 +5,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from ag_ui.core import (
@@ -154,6 +154,30 @@ class _Child:
         self.job_id = job_id
         self.agent = agent
         self.task = task
+
+
+async def _all_or_cancel[T](runs: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
+    """`asyncio.gather` that leaves nothing going: when one raises, or this task is cancelled, the others are cancelled and
+    waited for. Each is cancelled once, so that a second cancel of this task does not cut off the writes of their end
+    (docs/specs/runner.md)."""
+    tasks = [asyncio.create_task(run) for run in runs]
+    gathered = asyncio.gather(*tasks)  # for its error: the one of the first task that raised, as it is
+    gathered.add_done_callback(asyncio.Future.exception)  # seen, also when a cancel of this task is raised instead
+    try:
+        await asyncio.wait([gathered])  # unlike awaiting it, this cancels no task when this one is cancelled
+        return gathered.result()
+    except BaseException:
+        for task in tasks:
+            task.cancel()  # which does nothing to one that has finished
+        cancelled: asyncio.CancelledError | None = None
+        while not all(task.done() for task in tasks):
+            try:
+                await asyncio.wait(tasks)
+            except asyncio.CancelledError as exc:
+                cancelled = exc  # raised once they have stopped
+        if cancelled is not None:
+            raise cancelled  # noqa: B904  # the error stays its context, not its cause: this is a cancel, not that error
+        raise
 
 
 class _Slot:
@@ -1227,14 +1251,15 @@ class AgentRunner:
         Results come back in input order. As with `run`, runtime failures are FAILED results, not
         exceptions, so the caller decides what a failure means. There is no limit of its own: the
         runner's concurrency limit bounds how many attempts run at once.
+
+        A run that raises (a run log that fails, an input of the wrong type) ends the call: the runs that have not finished are
+        cancelled, and once they have stopped its error is raised, as it is. Cancelling the caller cancels them too.
         """
         await self._check_call(agent_cls, identity, job_id)  # once, and also for no inputs
         name = agent_cls().name  # ty: ignore[missing-argument]  # a subclass supplies the defaults
         logger.info("fan_out_started agent=%s count=%d job_id=%s", name, len(agent_inputs), job_id)
-        results = list(
-            await asyncio.gather(
-                *(self._run_for(agent_cls, agent_input, job_id, identity) for agent_input in agent_inputs)
-            )
+        results = await _all_or_cancel(
+            [self._run_for(agent_cls, agent_input, job_id, identity) for agent_input in agent_inputs]
         )
         failed = sum(result.status == Status.FAILED for result in results)
         log = logger.warning if failed else logger.info

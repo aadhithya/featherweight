@@ -91,6 +91,18 @@ of deliveries and your dead-letter handling. `client.fail` returns `False` for a
 
 A plain `runner.run` can still leave an attempt `RUNNING` when its run log fails.
 
+**`run_many` cancels its other runs when one raises** ([why](https://github.com/aadhithya/featherweight/blob/main/docs/specs/runner.md#when-a-run-of-run_many-raises)). The error you get is the same
+one, but it comes once the others have stopped, where they went on with nobody waiting for them. No code changes, but check what relied on the
+old behaviour:
+
+- Their work is lost: an attempt in its model or tool calls is `CANCELLED`, and its background children are cancelled. It no longer finishes, and
+  a [resume](https://github.com/aadhithya/featherweight/blob/main/docs/specs/runner.md#resuming) runs it again.
+- This is also so for an error of your code that `run_many` raises, such as an input of the wrong type.
+- A tool that must not stop halfway has to see to that itself: it can be cancelled now. A run that swallows the cancellation is waited for.
+- A second cancel of the task that awaits `run_many` no longer reaches its runs, so it waits until they have written their end.
+
+Search: `run_many(`, and `ctx.run_many(`. A run that only fails is still a `FAILED` result.
+
 **`JobQueue.nack` takes no `requeue`** ([why](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#nack-gives-the-message-back)). It is `nack(delivery)`, and it
 always gives the message back: it is delivered again after a pause. `ack` is the only way a receiver removes a message.
 

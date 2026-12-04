@@ -39,7 +39,7 @@ SERIF = '"Iowan Old Style", "Palatino Linotype", Palatino, Charter, "Book Antiqu
 # suite -> area of the map -> its test files, without `test_` and `.py`. Every test file is in exactly one place.
 SUITES: dict[str, dict[str, str]] = {
     "core": {
-        "Runner and agents": "runner models limits concurrency fingerprint",
+        "Runner and agents": "runner models limits run_many concurrency fingerprint",
         "Settings": "config model_settings provider_limits",
         "Identity": "identity identity_hash identity_queue",
         "Persistence": "db postgres migrations",
