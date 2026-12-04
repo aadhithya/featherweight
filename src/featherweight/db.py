@@ -206,8 +206,9 @@ class Database(ABC):
     """
 
     def _publish(self, event: JobEvent) -> None:
-        """Tell the listeners in this process about an event, once its transaction has committed. An implementation calls it
-        after every event it writes; it needs nothing else for them. (Listeners in other processes read the table.)"""
+        """Say that an event was written, once its transaction has committed, so that the streams of this process read the
+        table at once. An implementation calls it after every event it writes; it needs nothing else for them. (Streams in other
+        processes find it when they next poll.)"""
         from featherweight.events import hub_for
 
         hub_for(self).publish(event)

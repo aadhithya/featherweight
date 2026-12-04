@@ -558,15 +558,15 @@ cannot leave a change without its event, and every change makes exactly one even
 **`client.events(job_id, after=0)`** is an async stream: it replays the stored events after a sequence number, then goes live, and
 ends after a final event. A listener that starts late misses nothing, and one that reconnects resumes from its last `seq`.
 
-**An event written in this process only wakes the reader** (designed, not built), which reads the table at once: every event reaches a stream from the table,
-in `seq` order. Today it is handed to the streams directly, so it can overtake an event of another process that has not been read, which the stream then
-drops (the table keeps it).
+**An event written in this process only wakes the reader**, which reads the table at once: every event reaches a stream from the table,
+in `seq` order. It is not handed to the streams directly, because it could then overtake an event of another process that had not been read, which
+the stream would drop.
 `wait` reads the status and, if the job is not final, consumes the stream, so there is no gap between checking and listening.
 
-**How it is delivered.** In the same process the database wakes the listeners when the transaction commits: instantly, with no
-polling. Across processes the events table must be read, so **one reader task per process** polls it with a growing delay (one
-query for every open stream) and fans out to them: a hundred open connections cost one query. The polling is inside the library,
-in one place.
+**How it is delivered.** **One reader task for each `Database` object** reads the events table, with one query for every open stream, and fans out
+to them: a hundred open connections cost one query. In the same process the database wakes it when the transaction commits, so it reads at once,
+without waiting out its delay. Two reads are at least 10 ms apart, so a burst of commits is taken together and does not cost a read each. For events
+of other processes it polls, with a growing delay. A read that fails is tried again after the delay, or at the next wake. The polling is inside the library, in one place.
 
 **SSE is the only streaming protocol.** `sse.encode(events)` turns the stream into server-sent events and `sse.HEADERS`
 has the headers:

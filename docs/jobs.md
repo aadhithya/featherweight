@@ -79,9 +79,9 @@ row = await wait_for_job(
 )  # the same stream, until the job is final (a convenience for scripts and tests)
 ```
 
-In the process that wrote an event, the listener hears it at commit, with no polling. From another process, the table is read by
-**one reader task per `Database` object**, with a short, growing delay, for every open stream together: a hundred open streams
-cost one query, not a hundred. Polling is in that one place.
+Every event is read from the table, in `seq` order, by **one reader task per `Database` object**, for every open stream together:
+a hundred open streams cost one query, not a hundred. An event written in this process wakes the reader at commit, so it is read
+at once. One written by another process is found by polling, with a short, growing delay. Polling is in that one place.
 
 **SSE** is the one way events are streamed to a client. `sse.encode` turns the stream into server-sent events
 (`id` is the `seq`, so `Last-Event-ID` resumes; a comment goes out every 15 seconds to keep the connection open) and
