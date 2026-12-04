@@ -142,6 +142,31 @@ def sqlite_queue(db, lease, max_deliveries=3):
         return SqliteQueue(db)
 
 
+# a queue of each kind, with the lease and (for sqlite) the delivery limit that a test asks for
+QUEUES = pytest.mark.parametrize(
+    "make_queue",
+    [lambda db, lease, limit=3: MemoryQueue(lease=lease), lambda db, lease, limit=3: sqlite_queue(db, lease, limit)],
+    ids=["memory", "sqlite"],
+)
+
+
+def settled(queue) -> list[tuple[str, int]]:
+    """Records every `ack` and `nack` of the queue, with the delivery count of the message."""
+    calls: list[tuple[str, int]] = []
+    ack, nack = queue.ack, queue.nack
+
+    async def acked(delivery):
+        calls.append(("ack", delivery.delivery_count))
+        await ack(delivery)
+
+    async def nacked(delivery, *, requeue):
+        calls.append(("nack", delivery.delivery_count))
+        await nack(delivery, requeue=requeue)
+
+    queue.ack, queue.nack = acked, nacked
+    return calls
+
+
 @pytest.mark.parametrize("make_queue", [lambda db: MemoryQueue(lease=0.3), lambda db: sqlite_queue(db, 0.3)])
 async def test_a_job_whose_worker_stalled_is_taken_over_by_another_as_its_second_execution(db, make_queue):
     queue = make_queue(db)
@@ -209,21 +234,33 @@ async def test_a_takeover_of_a_job_that_is_not_resumable_runs_every_step_again(d
     assert all(r.reused_from_attempt_id is None for r in await db.list_attempts(job_id=job_id))
 
 
-async def test_a_message_that_comes_back_to_the_worker_that_runs_the_job_is_a_duplicate(db):
-    queue = MemoryQueue(lease=0.2)
+@QUEUES
+async def test_a_message_that_comes_back_to_the_worker_that_runs_the_job_is_left_alone(db, make_queue):
+    queue = make_queue(db, 0.2, limit=100)
+    calls = settled(queue)
     job_id = await submit(db, queue)
     async with Started(worker(db, queue, model(), worker_id="w1", lease=0.2, heartbeat=3600, concurrency=2)):
         await asyncio.wait_for(Steps.reached.wait(), timeout=5)
-        await asyncio.sleep(0.6)  # the message comes back to w1, which has a free slot, and the lease is long over
+        await asyncio.sleep(0.5)  # the message comes back to w1, which has a free slot, and the lease is long over
         row = await db.get_job(job_id)
         assert row.worker_id == "w1" and row.executions == 1, "a worker does not take over the job that it runs"
+        assert calls == [], "the job is running: its message is neither acknowledged nor nacked"
         Steps.hold.set()
         await until(lambda: final(db, job_id))
+        # the job is over: the message comes back once more (the first delivery is stale), and is acknowledged
+        await until(lambda: _later_ack(calls))
+        assert await queue.receive(0.5) is None
     assert [e.type for e in await db.list_job_events(job_id)] == ["queued", "running", "succeeded"]
 
 
-async def test_a_duplicate_delivery_of_a_job_that_is_alive_is_skipped(db):
-    queue = MemoryQueue()
+async def _later_ack(calls):
+    return any(call == "ack" and count > 1 for call, count in calls)
+
+
+@QUEUES
+async def test_a_duplicate_delivery_of_a_job_that_is_alive_is_left_alone(db, make_queue):
+    queue = make_queue(db, 30)
+    calls = settled(queue)
     fake = model()
     job_id = await submit(db, queue)
     async with Started(worker(db, queue, fake, worker_id="w1", lease=30)):
@@ -236,10 +273,84 @@ async def test_a_duplicate_delivery_of_a_job_that_is_alive_is_skipped(db):
             row = await db.get_job(job_id)
             assert row.worker_id == "w1" and row.executions == 1 and row.status is Status.RUNNING
             assert [e.type for e in await db.list_job_events(job_id)] == ["queued", "running"]
-        assert await queue.receive(0.05) is None, "the duplicate was acknowledged"
+            assert await queue.receive(0.05) is None, "w2 has the duplicate, until its lease ends"
+        assert calls == [], "the job is running: the duplicate is neither acknowledged nor nacked"
         Steps.hold.set()
         await until(lambda: final(db, job_id))
     assert [e.type for e in await db.list_job_events(job_id)] == ["queued", "running", "succeeded"]
+
+
+@QUEUES
+async def test_a_message_that_comes_back_before_the_job_lease_ends_takes_the_job_over_later(
+    db, make_queue, monkeypatch
+):
+    """The queue's lease starts at `receive` and the job's at `start_job`: with time between them, the message of a dead
+    worker comes back a moment before the job's lease ends."""
+    queue = make_queue(db, 1.0)
+    calls = settled(queue)
+    start_job, take_over_job = db.start_job, db.take_over_job
+    takeovers: list[bool] = []
+
+    async def slow_start(job_id, **kwargs):
+        await asyncio.sleep(0.5)
+        return await start_job(job_id, **kwargs)
+
+    async def seen(*args, **kwargs):
+        takeovers.append(await take_over_job(*args, **kwargs))
+        return takeovers[-1]
+
+    monkeypatch.setattr(db, "start_job", slow_start)
+    monkeypatch.setattr(db, "take_over_job", seen)
+    job_id = await submit(db, queue)
+    async with Started(worker(db, queue, model(), worker_id="w1", lease=1.0, heartbeat=3600, concurrency=1)):
+        await asyncio.wait_for(Steps.reached.wait(), timeout=5)  # w1 stalls: it never heartbeats
+        async with Started(worker(db, queue, model(), worker_id="w2", lease=30)):
+            await until(lambda: final(db, job_id))
+            row = await db.get_job(job_id)
+            assert row.worker_id == "w2" and row.executions == 2
+            assert takeovers == [False, True], "the message came back too early once, and again"
+            assert calls == [("ack", 3)], "only the delivery that finished the job was acknowledged"
+            Steps.hold.set()
+
+
+@QUEUES
+async def test_a_message_whose_start_lost_to_another_worker_is_left_alone(db, make_queue, monkeypatch):
+    queue = make_queue(db, 0.3)
+    calls = settled(queue)
+    start_job = db.start_job
+    Steps.hold.set()  # nothing stalls
+
+    async def another_wins(job_id, **kwargs):
+        monkeypatch.setattr(db, "start_job", start_job)
+        assert await start_job(job_id, worker_id="other", lease=0.1) is True  # and that worker dies at once
+        return await start_job(job_id, **kwargs)
+
+    monkeypatch.setattr(db, "start_job", another_wins)
+    job_id = await submit(db, queue)
+    async with Started(worker(db, queue, model(), worker_id="w1", lease=30)):
+        await until(lambda: final(db, job_id))
+    assert calls == [("ack", 2)], "the first delivery was left, and came back to take the job over"
+    row = await db.get_job(job_id)
+    assert row.worker_id == "w1" and row.executions == 2
+
+
+@QUEUES
+async def test_a_message_whose_start_failed_while_the_job_is_still_queued_is_left_alone(db, make_queue, monkeypatch):
+    """The other worker that took the job has already put it back (a shutdown): the job still has to run."""
+    queue = make_queue(db, 0.3)
+    calls = settled(queue)
+    start_job = db.start_job
+    Steps.hold.set()
+
+    async def lost_once(job_id, **kwargs):
+        monkeypatch.setattr(db, "start_job", start_job)
+        return False
+
+    monkeypatch.setattr(db, "start_job", lost_once)
+    job_id = await submit(db, queue)
+    async with Started(worker(db, queue, model(), worker_id="w1", lease=30)):
+        await until(lambda: final(db, job_id))
+    assert calls == [("ack", 2)]
 
 
 # ending a job that will not run

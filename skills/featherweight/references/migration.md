@@ -44,6 +44,10 @@ routed by a chosen job id has to be one per tenant.
 
 Search: `submit(`, and read each call, and the calls that wrap it, for `job_id`. Check: your type checker and your tests pass.
 
+**A worker no longer acknowledges the message of a job that is running.** It acknowledged one as a duplicate, and a dead worker's job could stay `RUNNING`.
+No code changes. With a queue of your own, such a message now comes back after its lease until the job has ended, and each time is a delivery: check your limit
+of deliveries and your dead-letter handling. `client.fail` returns `False` for a job whose lease is still alive ([several workers](submitted-jobs.md#several-workers)).
+
 ## What breaks
 
 | # | Change | You are affected if you... |

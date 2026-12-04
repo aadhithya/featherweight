@@ -167,9 +167,12 @@ waits for the idle time before it runs again.
 reads `FTW_QUEUE_NACK_DELAY` (it joins [the settings](configuration.md#the-settings) when built), and `MemoryQueue(nack_delay=)` is an argument, as its lease is. `SqliteQueue`'s limit stays 3, with every delivery
 counted, so a job interrupted by three shutdowns is failed. `check_queue` waits for a `nack`ed message up to the lease it asked `make_queue` for, so a queue under test pauses no longer than that.
 
-**The worker's two rules** (designed, not built):
+**The worker's two rules** (the first is built, [#295](https://github.com/aadhithya/featherweight/issues/295); the second is designed, not built):
 - **`ack` only when the job is over,** or the message has nothing left to do (its job is final or unknown, or it is [outdated](#a-second-message)). A message
-  for a job that is `RUNNING`, here or elsewhere, is left alone, not acknowledged: it comes back, and if the job's lease has expired by then, a worker takes the job over.
+  for a job that is `RUNNING`, here or elsewhere, is left alone, not acknowledged: it comes back, and if the job's lease has expired by then, a worker takes the job over. The same goes for a message that lost a step to another worker (the start, the
+  takeover, or the failing of a job that cannot run): the worker reads the job again, and acknowledges only if it has ended, is unknown, or the message is outdated.
+  **Why:** the queue's lease starts at `receive` and the job's when the worker takes the job, so a dead worker's message can come back a moment before the job's lease
+  ends. Acknowledged then, nothing would take the job over, and it would stay `RUNNING`. Each time it comes back is a delivery, which a queue with a limit counts.
 - **One way to give up a job that did not finish,** for a shutdown and for an unexpected error alike: put the job back to `INIT`, then `nack`. It runs again after the queue's pause, with no lease to wait for. If the database does not let the job be put back, the message is left alone, and the first rule recovers it.
   This includes an error of the run log (`Database`) while the job runs, which today can mark the job `FAILED`: it is not the job's failure. The runner has
   to let such an error out, and not return it as a failed run. How the job tells such an error from one of its own code is worked out when it is built. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
@@ -311,9 +314,9 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 - **Takeover** (built, [#106](https://github.com/aadhithya/featherweight/issues/106)). A message comes back after its lease ended and reaches a worker. If the job is `RUNNING` and its lease has expired, the
   worker takes it over with one compare-and-set (`Database.take_over_job`): the job goes back to `INIT` (a `lost` event), and at once
   to `RUNNING` with the new owner and `executions` higher by one (a `running` event), in one transaction. If the lease has not
-  expired (a duplicate delivery of a job that is alive), the worker acknowledges the message and leaves the job alone; so it does for a
+  expired (a duplicate delivery of a job that is alive, or a dead worker's message that came back early), the worker leaves the job and the message alone; so it does for a
   message for a job that **this worker** is running (its heartbeat can still renew a lease that merely expired, because renewing needs only the
-  ownership). A job whose message never comes back is not found: the queue's redelivery is the only trigger, and there is no sweeper. **To change:** neither message is acknowledged ([the worker's two rules](#nack-gives-the-message-back)).
+  ownership). Neither message is acknowledged (built, #295: [the worker's two rules](#nack-gives-the-message-back)). A job whose message never comes back is not found: the queue's redelivery is the only trigger, and there is no sweeper.
 - **Executions.** `jobs.executions` counts how many times a worker started the job: 1 for the first, and one more each time it is started again (built,
   #105: a job that a shutdown put back in the queue is started again as execution 2; a takeover, #106, does the same). (It is not `attempt`, which is the
   retry of one agent call.) Each run records the execution that made it (`attempts.job_execution`, built, #106), and the job's span
@@ -462,7 +465,7 @@ do not cover a job that a worker fails without starting it.
 
 **Two calls at the same moment** can both find `queued_at` empty. Both queue the job and both return the same `job_id`, and neither raises "already exists". This is accepted: preventing it would need a lock on the job, with a lease of
 its own for a caller that dies. Queuing an existing job is one compare-and-set (`queued_at` empty, status `INIT`). The job still runs once: starting it is a single atomic step, and a worker acknowledges and drops a
-message for a job that has ended; one for a job that another worker has is dropped today, and will be left alone ([the worker's two rules](#nack-gives-the-message-back)). (A takeover of a dead worker's job runs it again, as it does today.)
+message for a job that has ended; one for a job that another worker has is left alone ([the worker's two rules](#nack-gives-the-message-back)). (A takeover of a dead worker's job runs it again, as it does today.)
 
 ### A second message
 
@@ -635,8 +638,9 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 
 - **The job class:** the contract, the hash, an agent as a job, a streaming agent refused, `@job`.
 - **`nack`** (not built): a `nack`ed message comes back with a higher count; `SqliteQueue` marks it `dead` and fails its job on the last allowed delivery;
-  a worker whose database fails once while it starts a job does not lose the job, before and after the job is taken; the message of a job that is `RUNNING`
-  is not acknowledged; an error of the database during a run puts the job back, and does not fail it; a worker whose queue raises on `receive`, `ack` or `nack` goes on; a takeover and `client.fail` leave no attempt `RUNNING`; a taken-over job whose cancel was requested is not run.
+  a worker whose database fails once while it starts a job does not lose the job, before and after the job is taken; an error of the database during a run puts the job back, and does not fail it; a worker whose queue raises on `receive`, `ack` or `nack` goes on; a takeover and `client.fail` leave no attempt `RUNNING`; a taken-over job whose cancel was requested is not run.
+- **A message of a job that is running** (built, #295): on `MemoryQueue` and `SqliteQueue`, it is not acknowledged, whether this worker or another runs the job, also when the
+  start was lost to another worker; one that comes back before the dead worker's job lease ends comes back again, and the job is taken over and finishes.
 - **The queue:** `check_queue` against `SqliteQueue` and `MemoryQueue`, two receivers on one queue; the input hash of a received message is that of what was sent, and
   the kit fails a queue that changes the input in a way `==` does not see.
 - **A message of a trigger job** ([a second message](#a-second-message)): two messages for one job, with equal and with different inputs, one after the other and at the same
@@ -647,7 +651,7 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
   format and `Last-Event-ID`; the `Database` conformance kit on sqlite and Postgres.
 - **Several workers:** `check_queue` with a short lease (built, #104: a message comes back with a higher count, `extend` keeps it, an acknowledged one
   does not, a stale delivery changes nothing); `SqliteQueue` with `FTW_QUEUE_MAX_DELIVERIES` (dead, and its job `FAILED`); two workers, one killed mid-job: the other takes the job over,
-  `executions` is 2 and the events read queued, running, lost, running, succeeded; a duplicate delivery of a live job is skipped; a stalled
+  `executions` is 2 and the events read queued, running, lost, running, succeeded; a duplicate delivery of a live job is left alone; a stalled
   worker that wakes up loses its job quietly and writes nothing; the heartbeat keeps a long job alive; a takeover of a resumable job reuses its finished steps (and one that is not resumable reruns them), and
   never its own execution's; `client.fail` on an `INIT` job, and on a final one; the timeout fails a hung job (in the worker and in `run_job`).
 - **`jobs_lookup`:** it is not called for a name `jobs` has; a name `jobs` lacks is looked up, and the class it returns runs (an agent class too);
