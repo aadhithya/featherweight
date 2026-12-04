@@ -18,6 +18,7 @@ data). It changes [jobs](jobs.md) (the job columns, the `CANCELLED` status, the 
 - [Several workers](#several-workers)
 - [Cancelling](#cancelling)
 - [Triggers](#triggers) (built; the guide and the migration guide for them are [#289](https://github.com/aadhithya/featherweight/issues/289))
+- [Stuck jobs](#stuck-jobs) (designed, not built)
 - [Job events](#job-events)
 - [Decisions](#decisions)
 - [Later](#later)
@@ -232,6 +233,7 @@ output = await client.result(Summarise, job_id)  # read from YOUR result store
 |---|---|
 | `submit(job, input, *, resumable=False, resume_from=None, identity=None)` | Returns the job id, which is always generated ([why `run_job` still takes one](#job_id-and-resume)). Validates the input against the job's model, creates the job row (name, `job_hash`, `input_hash`, `resumable`, `resumed_from`, and a `queued` event), then puts a `JobMessage` on the queue, and sets `queued_at`. If the enqueue fails the job is marked `FAILED` and the error is raised |
 | `trigger(job, input, *, trigger, identity=None, resumable=False, resume_from=None)` | At most one job for a [trigger](#triggers): creates it and queues it, or finishes what an earlier call left. Returns the job id, or raises `JobAlreadyExists` |
+| `list_stuck(*, older_than, limit=100)`, `fail_stuck(jobs)` | Find the [stuck jobs](#stuck-jobs), and fail the ones you pick (designed, not built) |
 | `status(job_id)` | The `JobRow` |
 | `cancel(job_id)` | See [cancelling](#cancelling). Returns whether there was anything to cancel |
 | `result(job, job_id)` | The output, read from the user's `ResultStore` under `ResultKey(job_id, job_hash, input_hash)` and parsed into the job's output model, or `None` while there is none. It never reads our tables, which hold no results |
@@ -341,7 +343,7 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   to `RUNNING` with the new owner and `executions` higher by one (a `running` event), in one transaction. The worker then closes the attempts that were left, and does not run a job whose cancel was requested ([the worker's two rules](#nack-gives-the-message-back), #298). If the lease has not
   expired (a duplicate delivery of a job that is alive, or a dead worker's message that came back early), the worker leaves the job and the message alone; so it does for a
   message for a job that **this worker** is running (its heartbeat can still renew a lease that merely expired, because renewing needs only the
-  ownership). Neither message is acknowledged (built, #295: [the worker's two rules](#nack-gives-the-message-back)). A job whose message never comes back is not found: the queue's redelivery is the only trigger, and there is no sweeper.
+  ownership). Neither message is acknowledged (built, #295: [the worker's two rules](#nack-gives-the-message-back)). A job whose message never comes back is not found by a worker: the queue's redelivery is the only trigger. Finding it is [stuck jobs](#stuck-jobs) (designed).
 - **Executions.** `jobs.executions` counts how many times a worker started the job: 1 for the first, and one more each time it is started again (built,
   #105: a job that a shutdown put back in the queue is started again as execution 2; a takeover, #106, does the same). (It is not `attempt`, which is the
   retry of one agent call.) Each run records the execution that made it (`attempts.job_execution`, built, #106), and the job's span
@@ -470,7 +472,7 @@ The application retries a `trigger` that did not return. The job row has a new `
 | `queued_at` set, any status | raises "already exists" |
 
 - **A failed send does not change the job:** it stays `INIT` with `queued_at` empty, and the caller gets the error. So a process that died and a queue that refused the message look the same, and the second
-  row covers both. Marking it `FAILED` could overwrite a job that another call had queued, and would make a final job run later. The cost: a refused job that nobody retries stays `INIT` (a sweeper would find it).
+  row covers both. Marking it `FAILED` could overwrite a job that another call had queued, and would make a final job run later. The cost: a refused job that nobody retries stays `INIT` ([stuck jobs](#stuck-jobs), designed, finds it).
 - It takes the **latest input, identity and job definition**, and updates `input_hash`, `job_version` and `job_hash`. The job never ran, so nothing depends on the old ones. Duplicates are not checked by identity.
 - **The latest `resumable` and `resume_from` count too:** the row (`resumable`, `resumed_from`) is updated, with the same checks as when a job is created (the job resumed from exists and was resumable).
 - The "already exists" error is **`JobAlreadyExists`**, a featherweight exception, the same for every database, and **it carries the existing `job_id`**.
@@ -571,8 +573,96 @@ guide say so. Later additive changes to the database need no stop: [upgrading](p
 
 ### Left for later
 
-- A **sweeper** that finds jobs that were never queued. It cannot send them (we keep no input).
+- Finding jobs that were never queued is designed: [stuck jobs](#stuck-jobs). It cannot send them (we keep no input).
 - A **scheduler**: whether we ship one, an interface for one, or both; missed and overlapping runs; time zone rules.
+
+## Stuck jobs
+
+Designed on 2026-12-04, not built. A job can be left unfinished with nothing that will finish it: its worker died and its message never came back, or it was
+never put on a queue. featherweight **finds** such jobs and **fails** the ones you pick. It is for **submitted jobs**: a job that runs in your own process (`run_job`, a background job that runs here)
+needs no client, and one that is left `RUNNING` is not looked for. It does this when you call it: there is no loop of ours, and a
+scheduled job of yours can call it.
+
+```python
+stuck = await client.list_stuck(older_than=timedelta(minutes=10))
+for job in stuck:
+    if job.can_trigger_again:
+        ...  # your code: fetch the input again, and call trigger with job.trigger
+failed = await client.fail_stuck([job for job in stuck if not job.can_trigger_again])  # the ids that were failed
+```
+
+**Why only find and fail.** We keep no input, so nothing of ours can send a job again. Which jobs to give up, and how old is too old, depend on what the job is for:
+a report that was due at 9 may be worthless at 12, and an email is worth reading late.
+
+### What is stuck
+
+| `reason` (`StuckReason`) | The job | Older than the limit, counted from |
+|---|---|---|
+| `WORKER_LOST` | `RUNNING`, with a lease that has expired | when the lease ended |
+| `NOT_CONFIRMED_QUEUED` | `INIT`, no `queued_at`, never started (`executions` is 0) | when the job was created |
+
+- **`older_than` is required,** and must be more than zero. There is no default. **Why:** only age tells a job that is being sent right now from one that never was.
+- **A job waiting on the queue is not stuck,** however long it waits. **Not taken:** a limit on the waiting time, or one worked out from the average wait. A backlog
+  makes healthy jobs wait far longer than usual, and a long wait does not say that the message is lost.
+- **A job that has started was queued,** so one that was put back to `INIT` is never `NOT_CONFIRMED_QUEUED`.
+
+### `list_stuck`
+
+`list_stuck(*, older_than, limit=100)` returns at most `limit` jobs, the oldest first. Each is a `StuckJob` (a frozen Pydantic model):
+
+| Field | |
+|---|---|
+| `job_id`, `name` | The job |
+| `reason` | Why it is listed |
+| `trigger` | Its `Trigger`, or `None` for a job without one |
+| `can_trigger_again` | Made by `trigger` and `NOT_CONFIRMED_QUEUED`: calling `trigger` again [queues this job](#calling-it-again) |
+| `can_resume` | `WORKER_LOST` and `resumable`: once failed, `submit(..., resume_from=job_id)` reuses its finished steps |
+| `stuck_before` | The time that the job's age was measured against; `fail_stuck` measures against it again |
+
+- **The flags are as of the listing.** They do not expire at a time: another call, a queue or a worker can change the job at any moment. **Not taken:** a "valid
+  until", which nothing could promise.
+- **They say nothing about the input.** `trigger` and `submit` need it from you, and a resume also needs the kept results in your result store.
+- A job that is listed and left alone is listed again, so more than `limit` such jobs hide newer ones.
+
+### `fail_stuck`
+
+`fail_stuck(jobs)` takes `StuckJob`s, as `list_stuck` returned them, and returns the ids of the jobs that it failed. For each it checks, **in the same step that
+writes `FAILED`**, that the job is still stuck for that reason as of `stuck_before`. One that is not (it was queued, taken over, put back, finished, or does not
+exist) is left alone, and its id is not returned. No error is raised for it.
+
+A job that is failed gets a `failed` event, error type `Stuck`, and `queued_at` if it is empty (so that `trigger` raises `JobAlreadyExists`, as for any failed
+job). Its unfinished attempts are `CANCELLED`, as by `client.fail`. A message of it that arrives later is acknowledged and not run, and a worker that was only
+stalled has its writes refused.
+
+- **Why it takes the listed jobs and not ids and a limit.** The limit is given once, and a job cannot be failed by this method unless it is stuck.
+- **It is not a lock against you.** A `StuckJob` built by hand is not refused for that, and `client.fail` can already end any job that is not running. The check is there
+  for what you cannot see: the job changing between the list and the fail.
+- **Failing a trigger job ends its trigger.** `trigger` raises `JobAlreadyExists` for it from then on. To keep it, do not pass it: call `trigger` again.
+
+### What the database does
+
+Two new `Database` methods, so a database of your own must add them ([persistence](persistence.md#the-database)):
+
+- `list_stuck_jobs(older_than, limit)`: the jobs of [the table above](#what-is-stuck), each with its reason and the time it was measured against. Where the database has a
+  clock, it decides, as for a lease.
+- `fail_stuck_job(job_id, reason, stuck_before, error_type, error_hash)`: the check and the `failed` write in one atomic step; says whether it did.
+
+**Why not `fail_queued_job`.** It ends any `INIT` job, queued or not. A job that was queued after the listing, or taken over and put back, would be failed while it is
+fine.
+
+`testing.check_database` covers both, a takeover at the same time as a fail among its cases.
+
+### Known limits
+
+- **`NOT_CONFIRMED_QUEUED` does not mean that no message exists.** If `submit` sends and then cannot write `queued_at`, or a job was queued by 0.2, which wrote none,
+  a job that is waiting on the queue is listed, and failing it drops its message.
+- **A job that was created in your database and never submitted or started** (`db.create_job`, or a process that died before `run_job` started it) is listed too: nothing
+  sets it apart.
+- **A send that is slower than your limit** counts as stuck. Choose a limit well above the time that a send can take.
+- **Do not call `trigger` for a job while you fail it.** The fail can win while the message is on its way, and the message is then dropped.
+- **A queued job whose message was lost is not found.** End it with `client.fail` if you know of it.
+
+The guide says what the spec says first: this is for jobs on a queue, with a client and workers, and not for jobs that run in your own process. The guide, a recipe and the skill come with the build. A book chapter comes with the scheduler, covering triggers, schedules and stuck jobs together.
 
 ## Job events
 
@@ -663,7 +753,7 @@ stream, no stream of all jobs.
 
 - **A durable queue we ship** beyond sqlite, and a pub/sub channel.
 - **Automatic retry of a failed job.**
-- **A sweeper** for a job whose message never comes back.
+- **A sweeper that runs by itself,** and finding a queued job whose message was lost ([stuck jobs](#stuck-jobs) are found and failed when you ask).
 - **A worker that finds jobs by itself.** `jobs_lookup` is the platform's code, and the worker scans nothing.
 - **A worker registry, scheduling, priorities, autoscaling,** and a broker of our own.
 - **Fencing the user's stores and the effects of their code:** only our own writes are checked.
@@ -690,6 +780,9 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 - **A message of a trigger job** ([a second message](#a-second-message)): two messages for one job, with equal and with different inputs, one after the other and at the same
   time, and one run; an outdated message changes nothing, whatever would have failed the job, and also when the job's input changes between the check and the step; a start,
   a takeover and each failure set `queued_at`; a job without a trigger is not checked.
+- **Stuck jobs** (not built): each reason, and its age on both sides of the limit; a waiting job, a job in your process and one put back to `INIT` are not listed; the flags; `limit` and the order;
+  `fail_stuck` after the job was queued, taken over, put back or finished (left alone); a takeover at the same time as a fail, on sqlite and Postgres; the event, the error type, the attempts, and `trigger`
+  afterwards.
 - **Events:** every status change makes exactly one event, whoever makes it; a late listener replays; the same-process wake-up; a
   writer and a reader on one file in two processes; one reader serving many streams; the stream ends at a final event; the SSE
   format and `Last-Event-ID`; the `Database` conformance kit on sqlite and Postgres.
