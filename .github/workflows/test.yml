@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # on a pull request HEAD is the merge commit, and its first parent is the base
       - uses: astral-sh/setup-uv@v5
       - name: Install
         run: uv sync --frozen
@@ -37,17 +39,26 @@ jobs:
       # All the tests with the coverage gate, on a pull request only (TESTING.md). They are in this job because `main`
       # requires the `test` check, so a pull request cannot be merged until they pass. They use fake models and get no keys:
       # `make coverage` blanks them, and this workflow passes no secret.
+      # Documentation only, or anything else? A change of documentation only runs the tests that read it (TESTING.md). The job
+      # itself always runs, because `main` requires its check.
+      - name: What changed
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: git diff --name-only --no-renames HEAD^1 HEAD | python3 scripts/ci_scope.py | tee -a "$GITHUB_OUTPUT"
       - name: Build the test image
         if: github.event_name == 'pull_request'
         run: make build
+      - name: Tests that read the documentation
+        if: github.event_name == 'pull_request' && steps.scope.outputs.tests == 'docs'
+        run: make test-docs
       - name: Package builds, installs and imports
         if: github.event_name == 'pull_request'
         run: make package-check
       - name: Tests and coverage
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.scope.outputs.tests != 'docs'
         run: make coverage
       - name: Badges and test map are up to date
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.scope.outputs.tests != 'docs'
         run: |
           if [ -n "$(git status --porcelain docs/assets)" ]; then
             git status --short docs/assets

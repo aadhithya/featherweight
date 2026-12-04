@@ -113,7 +113,7 @@ def test_the_tests_and_the_coverage_run_with_every_key_blanked():
     run_tests = [line for line in commands if re.search(r"pytest|coverage run|\$\(TEST_RUN\)", line)]
     [real] = [line for line in run_tests if "-m e2e" in line]
     blanked_runs = [line for line in run_tests if line != real]
-    assert len(blanked_runs) == 3  # `test`, the suites and `coverage`
+    assert len(blanked_runs) == 4  # `test`, the docs tests, the suites and `coverage`
     assert all("$(NO_KEYS)" in line or "$(TEST_RUN)" in line for line in blanked_runs)
     assert re.search(r"^TEST_RUN = .*\$\(NO_KEYS\)", makefile, re.M)
 
@@ -122,7 +122,8 @@ def test_a_pull_request_runs_the_gate_in_the_check_that_main_requires():
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "test.yml").read_text())
     steps = workflow["jobs"]["test"]["steps"]  # the job's name is the required check
     by_run = {step.get("run", "").strip(): step for step in steps}
-    assert by_run["make coverage"]["if"] == "github.event_name == 'pull_request'"
+    # every pull request that changes more than documentation (tests/test_ci_scope.py has the other half)
+    assert by_run["make coverage"]["if"] == "github.event_name == 'pull_request' && steps.scope.outputs.tests != 'docs'"
     assert any("git status --porcelain docs/assets" in run and "exit 1" in run for run in by_run)  # stale files fail
     triggers = workflow[True]  # YAML reads the key `on` as the boolean
     # no path filter: a change to a page of the docs runs them too
