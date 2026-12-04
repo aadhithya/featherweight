@@ -302,6 +302,7 @@ A message also carries a `trace_context` (a small mapping of strings, empty unle
 unchanged, and the kit checks that you do. A queue that drops the identity or its kind fails the kit.
 
 A limit and a dead-letter queue are yours to configure on your queue. Have a limit: without one, a message that always fails comes back for ever.
+What your dead-letter handler does: [dead letters of your own queue](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/dead-letters-of-your-own-queue.md).
 
 ## What is not here
 
