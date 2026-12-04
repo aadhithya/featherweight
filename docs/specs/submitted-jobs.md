@@ -96,14 +96,18 @@ class Delivery(BaseModel):              # frozen
 class JobQueue(ABC):
     async def enqueue(self, message: JobMessage) -> None
     async def receive(self, timeout: float) -> Delivery | None
-    async def ack(self, delivery: Delivery) -> None
-    async def nack(self, delivery: Delivery, *, requeue: bool) -> None
-    async def extend(self, delivery: Delivery) -> None   # renew the lease of a received message
+    async def ack(self, delivery: Delivery) -> None      # done: remove the message
+    async def nack(self, delivery: Delivery) -> None     # not done: deliver it again, later
+    async def extend(self, delivery: Delivery) -> None   # still working: renew the lease of a received message
 ```
+
+**Designed, not built: `nack` without a flag** ([why](#nack-gives-the-message-back)). The code still has `nack(delivery, *, requeue: bool)`,
+where `requeue=False` drops the message, and `SqliteQueue` does not yet apply its limit or a delay to a `nack`ed message. The guides describe the code.
 
 **The contract:** delivery is at-least-once. A message comes back as it was sent, and its input exactly (`check_queue` compares its hash:
 [a second message](#a-second-message)). A received message is invisible to other receivers until it is acknowledged or
-nacked. `nack(requeue=True)` makes it available again; `nack(requeue=False)` drops it, and a broker may dead-letter it. Messages
+nacked. **A message that is not acknowledged comes back, until the queue gives up on it.** `nack` says that it was not handled: the queue
+delivers it again after a pause, never at once, and how long is set in the queue. `ack` is the only way a receiver removes a message. Messages
 come out in the order they went in where the implementation can. `receive` returns `None` after the timeout. Calls can be
 concurrent. **A lease** (built: [#104](https://github.com/aadhithya/featherweight/issues/104)): a received message is invisible to other receivers for a limited
 time, and not for ever. If it is neither acknowledged, nacked nor `extend`ed before the lease ends, it becomes available again,
@@ -113,7 +117,7 @@ over one is thin. How many redeliveries are allowed is the queue's business. `fe
 
 **What we ship:**
 - **`SqliteQueue(db)`**: a `job_queue` table in the run log's sqlite file, for local development, and our only product
-  implementation. A message is claimed atomically, `ack` deletes the row, `nack` requeues or deletes it. With the lease (`FTW_QUEUE_LEASE`, 60 seconds, and `FTW_QUEUE_MAX_DELIVERIES`, 3: [configuration](configuration.md)): `SqliteQueue(db)`; a message whose lease ends is delivered again (`ready` or `claimed` with an expired lease, in the order it went in), and one that was delivered `FTW_QUEUE_MAX_DELIVERIES` times and whose lease ends again is marked `dead`, kept in the table for inspection, and logged (`queue_message_dead`). Failing its job (`DeadLettered`) is part of [#106](https://github.com/aadhithya/featherweight/issues/106), which is not built yet. A delivery's token names its claim (`<seq>:<delivery count>`), so that a stale `ack`, `nack` or `extend` cannot touch a message that was delivered again. A `nack(requeue=True)` is a deliberate return, and does not count against `max_deliveries`. The payload is in the table
+  implementation. A message is claimed atomically, `ack` deletes the row, `nack` gives it back, to be delivered again after a delay. With the lease (`FTW_QUEUE_LEASE`, 60 seconds, and `FTW_QUEUE_MAX_DELIVERIES`, 3: [configuration](configuration.md)): `SqliteQueue(db)`; a message whose lease ends is delivered again (`ready` or `claimed` with an expired lease, in the order it went in), and one that was delivered `FTW_QUEUE_MAX_DELIVERIES` times and whose lease ends again is marked `dead`, kept in the table for inspection, and logged (`queue_message_dead`). Its job is then failed (`DeadLettered`, [#106](https://github.com/aadhithya/featherweight/issues/106)). A delivery's token names its claim (`<seq>:<delivery count>`), so that a stale `ack`, `nack` or `extend` cannot touch a message that was delivered again. **Every delivery counts** against `max_deliveries`, however the message came back (a `nack`, a shutdown's included, or a lease that ended): a `nack` of the last allowed delivery marks it `dead` too. The payload is in the table
   until it is acknowledged, on the same terms as the sqlite result store: sqlite is for local development.
 - **`MemoryQueue(lease=60)`**, in `featherweight.testing`, for tests: the same lease semantics (pass a very short lease in a test), and no limit on redeliveries.
 
@@ -127,6 +131,61 @@ that gives one, and it travels in the message only: it is stored in no table. Ev
 The **identity** ([identity](identity.md)) is how a tool on a worker knows who the run is for. It is the identity as JSON and its kind (the name of its class), and it too travels in the message only. Every queue
 carries both, and `check_queue` checks that a queue returns them unchanged, so a queue that drops a field fails the kit. `SqliteQueue` keeps them in its `job_queue` table until
 the message is acknowledged, on the same terms as the input. The queue is trusted: how to secure it (and a queue that signs its messages) is the deployment's, see [identity](identity.md#across-the-queue).
+
+### `nack` gives the message back
+
+**Why there is no flag.** The one place that dropped a message was the worker's handling of an error it did not expect, such as a database
+that failed once. The message was gone, nothing ran the job again, and its row said queued or running for ever. SQS and Pub/Sub have no
+way to say "drop this": a message that is not acknowledged is delivered again. A message that can never work (an unknown job, an input that does not
+validate) does not need one: the worker fails the job and acknowledges it ([the worker](#the-worker)).
+
+**The pause.** A message that came back at once, while a database is down, would use up its deliveries in seconds.
+
+**What stays with the provider:** how long until the message comes back, how many times it is delivered, and where it goes after that.
+They are the provider's settings, and not part of the interface. A queue should have a limit, or a message that always fails comes back
+for ever. When it gives up, `client.fail(job_id)` ends the job ([several workers](#several-workers)).
+
+**A queue can give up before the job's lease ends** (a short pause and a low limit, with a job whose worker could not put it back). `client.fail` then returns
+`False`, because the job still counts as running: call it again after the lease (`FTW_JOB_LEASE`), or give the queue enough tries to last longer than the lease.
+`SqliteQueue` does the same for the jobs it gives up on.
+
+**How it maps** (from the providers' documentation: featherweight ships none of these, and none was tested):
+
+| Provider | `ack` | `nack` | `extend` | Giving up |
+|---|---|---|---|---|
+| SQS | delete | a visibility timeout above 0 | a longer visibility timeout | a dead-letter queue |
+| Pub/Sub | acknowledge | nack, with a backoff retry policy on the subscription | a longer ack deadline | a dead-letter topic (without one it does not count deliveries) |
+| RabbitMQ | ack | `basic.reject` with requeue (since 4.3 a `basic.nack` requeue is not counted); the queue class arranges the pause | nothing to call | the delivery limit of a quorum queue |
+| Redis Streams | `XACK` | nothing: it is claimed again once idle | claim it again, to reset the idle time | none built in: the queue class does it |
+
+On RabbitMQ a job longer than the consumer timeout (30 minutes by default) needs it raised. On Redis Streams a job returned by a shutdown
+waits for the idle time before it runs again.
+
+**Breaking** for a user's own queue and for `check_queue`.
+
+**Our queues.** `SqliteQueue` and `MemoryQueue` both pause 30 seconds by default before they deliver a `nack`ed message again: `SqliteQueue`
+reads `FTW_QUEUE_NACK_DELAY` (it joins [the settings](configuration.md#the-settings) when built), and `MemoryQueue(nack_delay=)` is an argument, as its lease is. `SqliteQueue`'s limit stays 3, with every delivery
+counted, so a job interrupted by three shutdowns is failed. `check_queue` waits for a `nack`ed message up to the lease it asked `make_queue` for, so a queue under test pauses no longer than that.
+
+**The worker's two rules** (designed, not built):
+- **`ack` only when the job is over,** or the message has nothing left to do (its job is final or unknown, or it is [outdated](#a-second-message)). A message
+  for a job that is `RUNNING`, here or elsewhere, is left alone, not acknowledged: it comes back, and if the job's lease has expired by then, a worker takes the job over.
+- **One way to give up a job that did not finish,** for a shutdown and for an unexpected error alike: put the job back to `INIT`, then `nack`. It runs again after the queue's pause, with no lease to wait for. If the database does not let the job be put back, the message is left alone, and the first rule recovers it.
+  This includes an error of the run log (`Database`) while the job runs, which today can mark the job `FAILED`: it is not the job's failure. The runner has
+  to let such an error out, and not return it as a failed run. How the job tells such an error from one of its own code is worked out when it is built. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
+
+**Also** (designed, not built):
+- **Attempts of a lost execution are closed** (agreed in principle). An attempt that was never finished is finished as `CANCELLED` by the worker that gives the job
+  back after an error, by the worker that takes the job over, and by whatever fails the job when the queue gave up (`client.fail`, or `SqliteQueue` itself), with the operations `Database` already has (`list_attempts`, `finish_attempt`): nothing new is asked of a
+  `Database`. If that fails, it is logged and the job goes on. There is no sweeper. Today only a runner that is still alive closes them.
+- **A takeover honours a cancel request.** After it takes a job over, and before it runs it, the worker reads `cancel_requested`: if it is set, the job is
+  marked `CANCELLED`, not run, and its message is acknowledged. Today the job runs, and only the cancel poll can stop it.
+- **A job's task is cancelled once.** The cancel poll does not cancel a task again while it writes its end: a second cancel would cut off the write and its
+  retries, and leave the job or an attempt `RUNNING`. Today the poll cancels it every second until the job is final.
+- **A known limit:** a shutdown that lands in the instant between taking a job and starting its task does not give the job back. Its message is not
+  acknowledged, so it returns, and the job is taken over once its lease ends.
+- **A failing queue does not stop the worker.** If `receive` raises, it logs the error, waits (`FTW_WORKER_RECEIVE_TIMEOUT`) and asks again; if `ack` or `nack`
+  raises, it logs and goes on, and the message comes back by the queue's lease. A fault that does not go away (the queue is set up wrongly, say) is the developer's to fix: the logs show it.
 
 ## The client
 
@@ -178,8 +237,11 @@ database, the queue and the user's store. `jobs` are the jobs declared in code; 
 4. **Failure:** mark the job `FAILED` with the error's type and hash, and acknowledge. **A failed job is never retried by the
    worker**: the user resumes it. The failure is a recorded outcome, not a delivery failure, so there is nothing to dead-letter.
 
+**An error the worker did not expect** while it handles a message (the database fails, say) is not an outcome of the job: the worker
+puts the job back to `INIT` and `nack`s the message, as for a shutdown ([the worker's two rules](#nack-gives-the-message-back), designed and not built).
+
 **Shutdown.** `await worker.stop(grace)` takes no new messages, waits the grace period for running jobs, then cancels the rest and
-`nack`s their messages with `requeue=True`: those jobs return to `INIT` (a `queued` event), the interrupted attempts are `CANCELLED`,
+`nack`s their messages: those jobs return to `INIT` (a `queued` event), the interrupted attempts are `CANCELLED`,
 and a worker (this one, later, or another) runs them again, as a takeover does ([several workers](#several-workers)): the steps that finished
 before the interruption are reused if the job is `resumable`.
 
@@ -251,7 +313,7 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   to `RUNNING` with the new owner and `executions` higher by one (a `running` event), in one transaction. If the lease has not
   expired (a duplicate delivery of a job that is alive), the worker acknowledges the message and leaves the job alone; so it does for a
   message for a job that **this worker** is running (its heartbeat can still renew a lease that merely expired, because renewing needs only the
-  ownership). A job whose message never comes back is not found: the queue's redelivery is the only trigger, and there is no sweeper.
+  ownership). A job whose message never comes back is not found: the queue's redelivery is the only trigger, and there is no sweeper. **To change:** neither message is acknowledged ([the worker's two rules](#nack-gives-the-message-back)).
 - **Executions.** `jobs.executions` counts how many times a worker started the job: 1 for the first, and one more each time it is started again (built,
   #105: a job that a shutdown put back in the queue is started again as execution 2; a takeover, #106, does the same). (It is not `attempt`, which is the
   retry of one agent call.) Each run records the execution that made it (`attempts.job_execution`, built, #106), and the job's span
@@ -400,7 +462,7 @@ do not cover a job that a worker fails without starting it.
 
 **Two calls at the same moment** can both find `queued_at` empty. Both queue the job and both return the same `job_id`, and neither raises "already exists". This is accepted: preventing it would need a lock on the job, with a lease of
 its own for a caller that dies. Queuing an existing job is one compare-and-set (`queued_at` empty, status `INIT`). The job still runs once: starting it is a single atomic step, and a worker acknowledges and drops a
-message for a job that another worker has or that has ended. (A takeover of a dead worker's job runs it again, as it does today.)
+message for a job that has ended; one for a job that another worker has is dropped today, and will be left alone ([the worker's two rules](#nack-gives-the-message-back)). (A takeover of a dead worker's job runs it again, as it does today.)
 
 ### A second message
 
@@ -495,6 +557,10 @@ cannot leave a change without its event, and every change makes exactly one even
 
 **`client.events(job_id, after=0)`** is an async stream: it replays the stored events after a sequence number, then goes live, and
 ends after a final event. A listener that starts late misses nothing, and one that reconnects resumes from its last `seq`.
+
+**An event written in this process only wakes the reader** (designed, not built), which reads the table at once: every event reaches a stream from the table,
+in `seq` order. Today it is handed to the streams directly, so it can overtake an event of another process that has not been read, which the stream then
+drops (the table keeps it).
 `wait` reads the status and, if the job is not final, consumes the stream, so there is no gap between checking and listening.
 
 **How it is delivered.** In the same process the database wakes the listeners when the transaction commits: instantly, with no
@@ -518,6 +584,7 @@ stream, no stream of all jobs.
 
 ## Decisions
 
+- **Reliability before speed:** a job must run, and a short delay does not matter. The same holds for a triggered or a scheduled job: it runs about when it is due, not at that exact moment (a 9:00 job may run at 9:03).
 - **Everything is passed, nothing is kept:** inputs in the message, results in the user's store, and the metadata in ours.
 - **A job is a declared class,** registered with the worker by name, with a decorator as sugar. An agent can be a job.
 - **`jobs_lookup` is a fallback, not a registry:** `jobs` is tried first, and the lookup is called only for a name `jobs` does not have. The worker
@@ -525,6 +592,9 @@ stream, no stream of all jobs.
   code, because where definitions live is its decision, as with the result store and the queue.
 - **`JobQueue` is an abstract class** with sqlite as our only product implementation and a conformance kit; the user brings Redis,
   SQS or anything else.
+- **`nack` has no flag** ([why](#nack-gives-the-message-back)): a message that is not acknowledged comes back, and when, how often and what then are the queue's.
+- **A worker keeps running when its queue fails:** it logs and retries, as for a failed heartbeat.
+- **A message is acknowledged only when there is nothing left to do,** and a job that did not finish is given up one way, whatever stopped it.
 - **Client and worker are independent:** the queue and the database are their only connection.
 - **A failed job is not retried by the worker;** the user resumes it. A failed job is an outcome, not a delivery failure.
 - **A lost job result fails the job;** a lost step result only reruns the step.
@@ -564,6 +634,9 @@ stream, no stream of all jobs.
 No live model call. Fake models, `MemoryQueue`, the dict result store.
 
 - **The job class:** the contract, the hash, an agent as a job, a streaming agent refused, `@job`.
+- **`nack`** (not built): a `nack`ed message comes back with a higher count; `SqliteQueue` marks it `dead` and fails its job on the last allowed delivery;
+  a worker whose database fails once while it starts a job does not lose the job, before and after the job is taken; the message of a job that is `RUNNING`
+  is not acknowledged; an error of the database during a run puts the job back, and does not fail it; a worker whose queue raises on `receive`, `ack` or `nack` goes on; a takeover and `client.fail` leave no attempt `RUNNING`; a taken-over job whose cancel was requested is not run.
 - **The queue:** `check_queue` against `SqliteQueue` and `MemoryQueue`, two receivers on one queue; the input hash of a received message is that of what was sent, and
   the kit fails a queue that changes the input in a way `==` does not see.
 - **A message of a trigger job** ([a second message](#a-second-message)): two messages for one job, with equal and with different inputs, one after the other and at the same
