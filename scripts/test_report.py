@@ -54,7 +54,7 @@ SUITES: dict[str, dict[str, str]] = {
     },
     "jobs": {
         "Jobs and results": "jobs job_class job_decorator job_timeout job_observers results resume",
-        "Workers and queues": "worker takeover queue job_lease jobs_lookup",
+        "Workers and queues": "worker takeover queue job_lease jobs_lookup trigger_worker",
         "Client and events": "client events",
         "Background jobs": "background_jobs background_events background_results",
     },

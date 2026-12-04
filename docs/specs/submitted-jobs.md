@@ -17,7 +17,7 @@ data). It changes [jobs](jobs.md) (the job columns, the `CANCELLED` status, the 
 - [Jobs that are not declared in code](#jobs-that-are-not-declared-in-code)
 - [Several workers](#several-workers)
 - [Cancelling](#cancelling)
-- [Triggers](#triggers) (designed; the database part and [`submit` without a `job_id`](#job_id-and-resume) are built)
+- [Triggers](#triggers) (designed; the database part, the worker and [`submit` without a `job_id`](#job_id-and-resume) are built)
 - [Job events](#job-events)
 - [Decisions](#decisions)
 - [Later](#later)
@@ -101,7 +101,8 @@ class JobQueue(ABC):
     async def extend(self, delivery: Delivery) -> None   # renew the lease of a received message
 ```
 
-**The contract:** delivery is at-least-once. A received message is invisible to other receivers until it is acknowledged or
+**The contract:** delivery is at-least-once. A message comes back as it was sent, and its input exactly (`check_queue` compares its hash:
+[a second message](#a-second-message)). A received message is invisible to other receivers until it is acknowledged or
 nacked. `nack(requeue=True)` makes it available again; `nack(requeue=False)` drops it, and a broker may dead-letter it. Messages
 come out in the order they went in where the implementation can. `receive` returns `None` after the timeout. Calls can be
 concurrent. **A lease** (built: [#104](https://github.com/aadhithya/featherweight/issues/104)): a received message is invisible to other receivers for a limited
@@ -164,7 +165,8 @@ database, the queue and the user's store. `jobs` are the jobs declared in code; 
 
 `await worker.run()` loops:
 
-1. **Receive** a message. If the job is already `CANCELLED`, acknowledge and skip it. If the job name is unknown (not in `jobs`, and
+1. **Receive** a message. If the job is already `CANCELLED`, acknowledge and skip it. For a job made for a [trigger](#triggers), a message whose input is not the job's is acknowledged
+   and changes nothing ([a second message](#a-second-message)). If the job name is unknown (not in `jobs`, and
    `jobs_lookup`, if there is one, found nothing), or the input does not validate, or the identity does not (it is missing and the worker's `identity_type` does not allow `None`, or it does not fit the type, or its kind is not one the type has, or there is no kind: `InvalidJobIdentity`), mark the job
    `FAILED` (`error_type`, `error_hash`) and acknowledge. A job that fails for this is not run, and is not retried.
 2. **Start:** take the job (`start_job`: `RUNNING`, `started_at`, a `running` event) and run it as an asyncio task, up to `concurrency` at a time. What the
@@ -292,8 +294,9 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 
 ## Triggers
 
-**Designed, and only partly built.** Built: the database part ([#286](https://github.com/aadhithya/featherweight/issues/286), of the epic [#285](https://github.com/aadhithya/featherweight/issues/285): the columns, the unique index and the operations of
-[what changes](#what-changes)), and `submit` taking no `job_id` ([`job_id` and resume](#job_id-and-resume), #288). Not built: `client.trigger`, `Trigger`, `JobAlreadyExists`, the worker's hash check and `submit` setting `queued_at`.
+**Designed, and only partly built.** Built, of the epic [#285](https://github.com/aadhithya/featherweight/issues/285): the database part ([#286](https://github.com/aadhithya/featherweight/issues/286): the columns, the unique index and the operations of
+[what changes](#what-changes)); the worker's side ([#287](https://github.com/aadhithya/featherweight/issues/287): the hash check of [a second message](#a-second-message), `queued_at` on a message that arrived, and the check of the input in
+`check_queue`); and `submit` taking no `job_id` ([`job_id` and resume](#job_id-and-resume), #288). Not built: `client.trigger`, `Trigger`, `JobAlreadyExists` and `submit` setting `queued_at`.
 The rest of this page describes what is built; this section describes a new method, `client.trigger`, and what it changes.
 
 Something outside featherweight makes a job happen: an email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and
@@ -561,7 +564,11 @@ stream, no stream of all jobs.
 No live model call. Fake models, `MemoryQueue`, the dict result store.
 
 - **The job class:** the contract, the hash, an agent as a job, a streaming agent refused, `@job`.
-- **The queue:** `check_queue` against `SqliteQueue` and `MemoryQueue`, two receivers on one queue.
+- **The queue:** `check_queue` against `SqliteQueue` and `MemoryQueue`, two receivers on one queue; the input hash of a received message is that of what was sent, and
+  the kit fails a queue that changes the input in a way `==` does not see.
+- **A message of a trigger job** ([a second message](#a-second-message)): two messages for one job, with equal and with different inputs, one after the other and at the same
+  time, and one run; an outdated message changes nothing, whatever would have failed the job, and also when the job's input changes between the check and the step; a start,
+  a takeover and each failure set `queued_at`; a job without a trigger is not checked.
 - **Events:** every status change makes exactly one event, whoever makes it; a late listener replays; the same-process wake-up; a
   writer and a reader on one file in two processes; one reader serving many streams; the stream ends at a final event; the SSE
   format and `Last-Event-ID`; the `Database` conformance kit on sqlite and Postgres.

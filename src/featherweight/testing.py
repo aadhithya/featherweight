@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 from featherweight.db import AttemptFinish, AttemptRecord, Database, JobLost, JobOwner
+from featherweight.fingerprint import json_input_hash
 from featherweight.models import Status
 from featherweight.observers import (
     AttemptEnd,
@@ -952,6 +953,24 @@ async def check_queue(make_queue: Callable[[float], JobQueue | Awaitable[JobQueu
     )
     await queue.ack(got)
     assert await queue.receive(0.05) is None, "an acked message must be gone"
+
+    # `==` takes 2 for 2.0, and a worker compares the hash of the input (docs/specs/submitted-jobs.md#a-second-message)
+    exact: dict[str, Any] = {
+        "floats": [2.0, -2.0, 0.1, 1e16],
+        "integers": [2, 0, 2**53 + 1, -(2**63), 2**64 + 1],
+        "flags": [True, False, None, 1, 0],
+        "nested": {"b": {"a": [{"z": 2.0, "a": []}, [[3.0], {}]]}},
+        "list": [3, 1, 2, 1],
+        "text": ["héllo 中文 𝄞", "e\u0301", "\u00e9", '"\\\n\t', ""],
+        "clé ü": "2.0",
+    }
+    await queue.enqueue(JobMessage(job_id="job-h", job_name="shout", input=exact))
+    got = await queue.receive(1.0)
+    assert got is not None and json_input_hash(got.message.input) == json_input_hash(exact), (
+        "the input hash of a received message must be the hash of what was sent: the input must come back exactly "
+        "(2.0 not as 2, large integers in full, lists in their order, text unchanged)"
+    )
+    await queue.ack(got)
 
     carrier = {"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", "tracestate": "ftw=é"}
     await queue.enqueue(JobMessage(job_id="job-t", job_name="shout", input={"n": 1}, trace_context=carrier))

@@ -1,5 +1,7 @@
 """The job queue: the contract against both queues, and what is particular to sqlite. No model is called."""
 
+import unicodedata
+
 import pytest
 from fakes import settings
 from pydantic import ValidationError
@@ -43,6 +45,54 @@ async def test_the_contract_catches_a_queue_that_breaks_it():
 
     with pytest.raises(AssertionError, match="invisible to other receivers"):
         await check_queue(Greedy)
+
+
+def _changed(value, change):
+    """`value` with `change` made to every part of it."""
+    if isinstance(value, dict):
+        return {key: _changed(item, change) for key, item in value.items()}
+    if isinstance(value, list):
+        return change([_changed(item, change) for item in value])
+    return change(value)
+
+
+def _like_javascript(value):  # a whole number is a whole number: `2.0` comes back as `2`, which `==` takes for it
+    return int(value) if isinstance(value, float) and value.is_integer() and abs(value) < 100 else value
+
+
+def _as_doubles(value):  # an integer too large for a double loses digits
+    return float(value) if type(value) is int and abs(value) > 2**53 else value
+
+
+def _as_a_set(value):  # a list comes back without its order
+    return sorted(value, key=repr) if isinstance(value, list) else value
+
+
+def _normalised(value):  # unicode text is rewritten
+    return unicodedata.normalize("NFC", value) if isinstance(value, str) else value
+
+
+@pytest.mark.parametrize("change", [_like_javascript, _as_doubles, _as_a_set, _normalised])
+async def test_the_contract_catches_a_queue_that_changes_the_input_in_a_way_that_changes_its_hash(change):
+    class Rewrites(MemoryQueue):
+        async def enqueue(self, message):
+            # the first checks of the kit use their own inputs, which `==` guards
+            if message.job_id == "job-h":
+                message = message.model_copy(update={"input": _changed(message.input, change)})
+            await super().enqueue(message)
+
+    with pytest.raises(AssertionError, match="input hash"):
+        await check_queue(Rewrites)
+
+
+async def test_a_queue_that_carries_the_message_as_pydantic_json_passes():
+    """As the sketch of the book does (`message.model_dump_json()`)."""
+
+    class AsText(MemoryQueue):
+        async def enqueue(self, message):
+            await super().enqueue(JobMessage.model_validate_json(message.model_dump_json()))
+
+    await check_queue(AsText)
 
 
 def test_a_queue_that_misses_a_method_cannot_be_built():
