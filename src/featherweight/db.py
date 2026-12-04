@@ -6,10 +6,12 @@ abstract class; `SqliteDatabase` (local development) and `PostgresDatabase` (dep
 come out as Pydantic models, so the same constraints hold whatever the database is.
 """
 
+import logging
 import os
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -17,6 +19,8 @@ from typing import Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from featherweight.models import Status
+
+logger = logging.getLogger(__name__)
 
 HASH = r"^[0-9a-f]{64}$"  # a SHA-256, in hex
 TERMINAL = (Status.SUCCESS, Status.FAILED, Status.CANCELLED)
@@ -133,6 +137,60 @@ class JobOwner(_Model):
 class JobLost(Exception):
     """A write for a job that is not this worker's any more: another worker took it over, or it ended, or it was put back in the
     queue. Nothing was written. The worker that gets it stops the job and writes nothing more to it."""
+
+
+_RUN_LOG_ERROR = "_featherweight_run_log_error"  # the mark on an exception of a call of ours to the run log
+
+
+@contextmanager
+def run_log_call() -> Generator[None]:
+    """Around a call of featherweight's own to the run log: an error that comes out of it is marked, so that a worker can tell it
+    from an error of the job's code (`is_run_log_error`). The exception itself is not changed or wrapped, and nothing is asked of a
+    `Database`. `LookupError`, `ValueError` and `JobLost` are the answers of the `Database` contract, not a failing run log."""
+    try:
+        yield
+    except (LookupError, ValueError, JobLost):
+        raise
+    except Exception as exc:
+        setattr(exc, _RUN_LOG_ERROR, True)
+        raise
+
+
+def is_run_log_error(exc: BaseException) -> bool:
+    """Whether `exc` is an error of a `run_log_call`: itself, one that it was raised `from`, or one in its exception group (a
+    `TaskGroup` of the job raises one)."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if getattr(current, _RUN_LOG_ERROR, False):
+            return True
+        pending.append(current.__cause__)
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+    return False
+
+
+async def cancel_unfinished_attempts(db: "Database", job_id: str, last_execution: int | None = None) -> None:
+    """Finish as `CANCELLED` the attempts of a lost execution of a job: those that were never finished, of `last_execution` and
+    earlier ones (every one, without it). It never raises: what fails is logged, and the caller goes on."""
+    try:
+        attempts = await db.list_attempts(job_id=job_id)
+    except Exception:
+        logger.exception("attempts_not_closed job_id=%s", job_id)
+        return
+    for row in attempts:
+        if row.status in TERMINAL:
+            continue
+        if last_execution is not None and row.job_execution is not None and row.job_execution > last_execution:
+            continue  # of a later execution: another worker's
+        try:
+            await db.finish_attempt(row.attempt_id, AttemptFinish(status=Status.CANCELLED))
+        except Exception:
+            logger.exception("attempt_not_closed job_id=%s attempt_id=%s", job_id, row.attempt_id)
 
 
 EventType = Literal["queued", "running", "succeeded", "failed", "cancelled", "cancel_requested", "lost"]

@@ -12,7 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from featherweight import config
-from featherweight.db import Database, JobEvent, JobRow
+from featherweight.db import Database, JobEvent, JobRow, cancel_unfinished_attempts
 from featherweight.events import job_events, wait_for_job
 from featherweight.fingerprint import error_fields, input_hash, text_hash
 from featherweight.identity import IdentitySpec
@@ -145,8 +145,13 @@ class JobClient:
         """End a job that will never run: its message was dead-lettered by a queue that gave up on it. Call it from your dead-letter
         handler. The job becomes `FAILED` (a `failed` event) with this error type, in one atomic step, **only if it is not running**:
         it is still `INIT`, or `RUNNING` with an expired lease (its worker was lost). Returns `False` for a job that is running, is
-        already final, or does not exist. The user resumes it, as any failed job."""
-        return await self.db.fail_queued_job(job_id, error_type, text_hash(error_type))
+        already final, or does not exist. The user resumes it, as any failed job.
+
+        The attempts that its lost execution never finished are finished as `CANCELLED`."""
+        failed = await self.db.fail_queued_job(job_id, error_type, text_hash(error_type))
+        if failed:
+            await cancel_unfinished_attempts(self.db, job_id)
+        return failed
 
     async def result(self, job: type[Job] | type[AgentBase], job_id: str) -> BaseModel | None:
         """The output of a job that succeeded, read from your result store and parsed into the job's output model; `None` while

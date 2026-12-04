@@ -3,12 +3,15 @@
 It receives messages from a queue, runs the job each one names, writes the output through the user's result store, and records
 the outcome in the run log. It holds no state of its own beyond the tasks it is running: everything else is the database, the
 queue and the user's store. The message of a job that is running, here or elsewhere, is not acknowledged: it comes back, and takes
-the job over if the job's lease has expired by then. A failed job is never retried here (the user resumes it). A job made for a
+the job over if the job's lease has expired by then. A failed job is never retried here (the user resumes it). An error that the worker
+did not expect, one of the run log while a job runs included, is not an outcome of the job: the job goes back to `INIT` and its message
+is nacked. A call of the queue that fails is logged, and the worker goes on. A job made for a
 trigger can have more than one message: only one whose input is the job's is run, and any other changes nothing.
 See docs/specs/submitted-jobs.md.
 """
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
@@ -16,7 +19,15 @@ from typing import Any, Literal
 from pydantic import BaseModel, ValidationError
 
 from featherweight import config
-from featherweight.db import FINAL, Database, JobLost, JobOwner, JobRow, new_id
+from featherweight.db import (
+    FINAL,
+    Database,
+    JobLost,
+    JobOwner,
+    JobRow,
+    cancel_unfinished_attempts,
+    new_id,
+)
 from featherweight.fingerprint import error_fields, json_input_hash
 from featherweight.identity import IdentitySpec
 from featherweight.jobs import JOB_NAME, Job, as_job, execute_job
@@ -126,6 +137,9 @@ class JobWorker:
         self._owners: dict[str, JobOwner] = {}  # who owns each job running here: this worker, and the execution
         self._lost: set[str] = set()  # the jobs that were found taken from this worker
         self._requeue: set[str] = set()  # the jobs that are cancelled by a shutdown, to go back to the queue
+        self._cancelled: set[str] = set()  # the jobs whose task is not to be cancelled (again): it writes its end
+        self._taking = False  # whether the message that is being handled got as far as taking its job
+        self._stop_asked = asyncio.Event()  # cuts the wait after a failed `receive` short
         self._wake = asyncio.Event()  # a job ended, or the worker was asked to stop
         self._stopping = False
         self._grace = 30.0
@@ -159,6 +173,7 @@ class JobWorker:
             raise RuntimeError("This worker is already running")
         self._running, self._stopping = True, False
         self._stopped.clear()
+        self._stop_asked.clear()
         poller = asyncio.create_task(self._poll_cancels())
         heart = asyncio.create_task(self._heartbeat())
         try:
@@ -180,16 +195,21 @@ class JobWorker:
             return
         self._grace = grace
         self._stopping = True
+        self._stop_asked.set()
         self._wake.set()
         await self._stopped.wait()
 
     def cancel(self, job_id: str) -> bool:
         """Cancel a job this worker is running, at once (in this process). False if it is not running here. A client in
-        another process sets `cancel_requested` instead, and the worker finds it within `cancel_poll` seconds."""
+        another process sets `cancel_requested` instead, and the worker finds it within `cancel_poll` seconds.
+
+        A job's task is cancelled once: a second cancel would cut off the writes of its end."""
         task = self._tasks.get(job_id)
         if task is None:
             return False
-        task.cancel()
+        if job_id not in self._cancelled:
+            self._cancelled.add(job_id)
+            task.cancel()
         return True
 
     async def _loop(self) -> None:
@@ -198,28 +218,84 @@ class JobWorker:
             if len(self._tasks) >= self.concurrency:  # full: wait for a job to end
                 await self._wake.wait()
                 continue
-            delivery = await self.queue.receive(self.receive_timeout)
+            try:
+                delivery = await self.queue.receive(self.receive_timeout)
+            except Exception:
+                logger.exception("worker_receive_failed")
+                with contextlib.suppress(TimeoutError):  # wait, then ask again; `stop()` does not wait
+                    await asyncio.wait_for(self._stop_asked.wait(), self.receive_timeout)
+                continue
             if delivery is None:
                 continue
             if self._stopping:  # arrived as it stopped: not ours to run
-                await self.queue.nack(delivery)
+                await self._nack(delivery)
                 break
-            try:
-                await self._start(delivery)
-            except Exception:
-                logger.exception("worker_message_failed job_id=%s", delivery.message.job_id)
-                await self.queue.nack(delivery)  # not handled: it comes back after the queue's pause
+            await self._handle(delivery)
+
+    async def _handle(self, delivery: Delivery) -> None:
+        """`_start`, and what happens after an error that was not expected: the job goes back to `INIT` if this worker took it,
+        and the message is nacked. If the job cannot be put back, the message is left alone."""
+        job_id = delivery.message.job_id
+        self._taking = False
+        try:
+            await self._start(delivery)
+        except Exception:
+            logger.exception("worker_message_failed job_id=%s", job_id)
+            if self._taking:  # the job may be this worker's, whether the step that takes it returned or raised
+                try:
+                    row = await self.db.get_job(job_id)
+                except Exception:
+                    logger.exception("job_not_put_back job_id=%s: the message is left alone", job_id)
+                    return
+                if row is not None and row.status is Status.RUNNING and row.worker_id == self.worker_id:
+                    await self._give_back(
+                        delivery, job_id, JobOwner(worker_id=self.worker_id, executions=row.executions)
+                    )
+                    return
+            await self._nack(delivery)  # not handled: it comes back after the queue's pause
+
+    # a call of the queue that fails does not stop the worker: the message comes back by the queue's lease
+
+    async def _ack(self, delivery: Delivery) -> None:
+        try:
+            await self.queue.ack(delivery)
+        except Exception:
+            logger.exception("worker_ack_failed job_id=%s", delivery.message.job_id)
+
+    async def _nack(self, delivery: Delivery) -> None:
+        try:
+            await self.queue.nack(delivery)
+        except Exception:
+            logger.exception("worker_nack_failed job_id=%s", delivery.message.job_id)
+
+    async def _give_back(self, delivery: Delivery, job_id: str, owner: JobOwner) -> None:
+        """Give up a job that did not finish, the one way (a shutdown and an unexpected error alike): back to `INIT`, close the
+        attempts it left unfinished, then `nack`. Only if this worker owns the job. If it cannot be put back, the message is
+        left alone: it comes back, and the job is taken over once its lease ends."""
+        put_back = True
+        try:
+            await self.db.set_job_status(job_id, Status.INIT, owner=owner)
+        except JobLost:
+            self._log_lost(job_id, owner)
+            return
+        except Exception:
+            logger.exception("job_not_put_back job_id=%s: the message is left alone", job_id)
+            put_back = False  # or the write went through and its answer was lost: this execution is over either way
+        await cancel_unfinished_attempts(self.db, job_id, owner.executions)
+        if put_back:
+            await self._nack(delivery)
+            logger.warning("job_requeued job_id=%s", job_id)
 
     async def _start(self, delivery: Delivery) -> None:
         message = delivery.message
         row = await self.db.get_job(message.job_id)
         if row is None:
             logger.warning("worker_unknown_job_row job_id=%s: the message is dropped", message.job_id)
-            await self.queue.ack(delivery)
+            await self._ack(delivery)
             return
         if row.status in FINAL:  # cancelled while it waited, or a redelivery of a job that ended
             logger.info("worker_skipped job_id=%s status=%s", row.job_id, row.status.value)
-            await self.queue.ack(delivery)
+            await self._ack(delivery)
             return
         # A job made for a trigger can have more than one message (a retry sends again): only the one with the job's input is current.
         # Any other is acknowledged and changes nothing. This comes before anything that can fail the job, and the step that takes or
@@ -232,7 +308,7 @@ class JobWorker:
                     "worker_outdated job_id=%s: the input of the message is not the job's: the message is dropped",
                     row.job_id,
                 )
-                await self.queue.ack(delivery)
+                await self._ack(delivery)
                 return
         # This worker is running it: the message came back while it does. Its heartbeat keeps the job (renewing needs only the
         # ownership). The job is not over, so the message is neither acknowledged nor nacked.
@@ -245,15 +321,27 @@ class JobWorker:
         # its own clock.
         taken: JobOwner | None = None  # set when this worker took the job over
         if row.status is Status.RUNNING:
+            self._taking = True
             if not await self.db.take_over_job(row.job_id, self.worker_id, self.lease, input_hash=sent_hash):
                 logger.info("worker_duplicate job_id=%s: not taken over: another worker has it", row.job_id)
                 await self._ack_if_nothing_left(row.job_id, delivery, sent_hash)
                 return
             current = await self.db.get_job(row.job_id)
             if current is None:  # deleted under us: nothing to run
-                await self.queue.ack(delivery)
+                await self._ack(delivery)
                 return
             taken = JobOwner(worker_id=self.worker_id, executions=current.executions)
+            before = taken.executions - 1  # the attempts of the executions before this one were never finished
+            await cancel_unfinished_attempts(self.db, row.job_id, before)
+            if current.cancel_requested:  # the lost worker never got to it: do not run it
+                try:
+                    await self.db.set_job_status(row.job_id, Status.CANCELLED, owner=taken)
+                except JobLost:
+                    await self._ack_if_nothing_left(row.job_id, delivery, sent_hash)
+                    return
+                logger.warning("job_cancelled job_id=%s: it was asked for before the takeover", row.job_id)
+                await self._ack(delivery)
+                return
         try:
             identity = self._identity.load(message.identity, message.identity_kind)
         except (
@@ -296,6 +384,7 @@ class JobWorker:
             return
         # Take the job in one atomic step: it succeeds only if the job is still queued and nobody asked to cancel it. A client
         # that cancels at the same moment loses or wins cleanly, and a job is never both cancelled and run.
+        self._taking = True
         if taken is None and not await self.db.start_job(
             row.job_id, worker_id=self.worker_id, lease=self.lease, input_hash=sent_hash
         ):
@@ -315,7 +404,7 @@ class JobWorker:
             return
         started = await self.db.get_job(row.job_id)
         if started is None:  # deleted under us: nothing to run
-            await self.queue.ack(delivery)
+            await self._ack(delivery)
             return
         owner = JobOwner(worker_id=self.worker_id, executions=started.executions)
         if taken is not None:
@@ -357,6 +446,7 @@ class JobWorker:
         self._owners.pop(job_id, None)
         self._lost.discard(job_id)
         self._requeue.discard(job_id)
+        self._cancelled.discard(job_id)
         self._wake.set()
 
     async def _fail(
@@ -377,7 +467,7 @@ class JobWorker:
             await self._ack_if_nothing_left(job_id, delivery, sent_hash)
             return
         logger.error("job_failed job_id=%s error=%s: %s", job_id, error_type, exc)
-        await self.queue.ack(delivery)
+        await self._ack(delivery)
 
     async def _ack_if_nothing_left(self, job_id: str, delivery: Delivery, sent_hash: str | None) -> None:
         """After a step on the job that did not go through: acknowledge the message only if its job is over or unknown, or the
@@ -385,7 +475,7 @@ class JobWorker:
         lease."""
         current = await self.db.get_job(job_id)
         if current is None or current.status in FINAL or sent_hash not in (None, current.input_hash):
-            await self.queue.ack(delivery)
+            await self._ack(delivery)
 
     async def _run_job(
         self,
@@ -401,17 +491,16 @@ class JobWorker:
         async def on_cancel() -> None:
             if job_id in self._lost:  # it is not ours any more: write nothing, and the message is not ours to settle
                 return
-            try:
-                if job_id in self._requeue:  # a shutdown: back to the queue, to run again
-                    await self.db.set_job_status(job_id, Status.INIT, owner=owner)
-                    await self.queue.nack(delivery)
-                    logger.warning("job_requeued job_id=%s", job_id)
-                else:  # a client asked, or `cancel()` was called
-                    await self.db.set_job_status(job_id, Status.CANCELLED, owner=owner)
-                    await self.queue.ack(delivery)
-                    logger.warning("job_cancelled job_id=%s", job_id)
+            if job_id in self._requeue:  # a shutdown: back to the queue, to run again
+                await self._give_back(delivery, job_id, owner)
+                return
+            try:  # a client asked, or `cancel()` was called
+                await self.db.set_job_status(job_id, Status.CANCELLED, owner=owner)
             except JobLost:
                 self._log_lost(job_id)
+                return
+            await self._ack(delivery)
+            logger.warning("job_cancelled job_id=%s", job_id)
 
         try:  # the same code as `run_job` runs a job with: the worker only adds the queue
             await execute_job(
@@ -425,18 +514,26 @@ class JobWorker:
                 owner=owner,
                 lost=lambda: job_id in self._lost,
                 identity=identity,
+                let_run_log_errors_out=True,
             )
         except asyncio.CancelledError:
             return  # `on_cancel` has settled the message and the status, or the job was lost
         except JobLost:
             self._log_lost(job_id)
             return  # a write found the job taken: it is not ours, so nothing is written and the message is not acknowledged
-        await self.queue.ack(delivery)
+        except Exception:  # not an outcome of the job: never FAILED for this
+            if job_id in self._lost:
+                return
+            logger.exception("worker_job_error job_id=%s", job_id)
+            self._cancelled.add(job_id)  # its end is being written: nothing cancels it any more
+            await self._give_back(delivery, job_id, owner)
+            return
+        await self._ack(delivery)
 
     # the lease
 
-    def _log_lost(self, job_id: str) -> None:
-        owner = self._owners.get(job_id)
+    def _log_lost(self, job_id: str, owner: JobOwner | None = None) -> None:
+        owner = owner or self._owners.get(job_id)
         logger.warning("job_lost job_id=%s execution=%s", job_id, owner.executions if owner else "?")
 
     def _lose(self, job_id: str) -> None:
@@ -494,7 +591,8 @@ class JobWorker:
         if grace > 0:
             _, pending = await asyncio.wait(pending, timeout=grace)
         for job_id, task in tasks.items():
-            if task in pending:
+            if task in pending and job_id not in self._cancelled:  # one that was cancelled is writing its end
                 self._requeue.add(job_id)
-                task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+                self.cancel(job_id)
+        if pending:
+            await asyncio.wait(pending)  # not `gather`: cancelling this wait must not cancel the tasks again

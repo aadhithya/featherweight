@@ -6,7 +6,7 @@ Everything that breaks between 0.1 and 0.2, and [after 0.2](#after-02): what to 
 
 The rename of the units is [specified](https://github.com/aadhithya/featherweight/blob/main/docs/specs/units.md), and a test checks the names of its tables against the code (the Python, SQL, settings, spans and logs, and the steps for coding agents).
 
-- [After 0.2: `submit` takes no `job_id`, `nack` takes no flag, and Postgres has a connection pool](#after-02)
+- [After 0.2: `submit` takes no `job_id`, `nack` takes no flag, a worker keeps its jobs through errors, and Postgres has a connection pool](#after-02)
 - [What breaks, in the order you are likely to meet it](#what-breaks)
 - [The run store is gone](#the-run-store-is-gone)
 - [`background_agents` is `background_jobs`](#background_agents-is-background_jobs)
@@ -70,6 +70,15 @@ run `testing.check_database` against it.
 **A worker no longer acknowledges the message of a job that is running.** It acknowledged one as a duplicate, and a dead worker's job could stay `RUNNING`.
 No code changes. With a queue of your own, such a message now comes back after its lease until the job has ended, and each time is a delivery: check your limit
 of deliveries and your dead-letter handling. `client.fail` returns `False` for a job whose lease is still alive ([several workers](submitted-jobs.md#several-workers)).
+
+**An error of the run log or the queue no longer fails a job or stops a worker.** No code changes, but check what relied on the old behaviour
+([the worker's two rules](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#nack-gives-the-message-back)):
+
+- A job whose run log (`Database`) fails while it runs was `FAILED`. A worker now puts it back to `INIT` and `nack`s its message, so it **runs again**: a job must be safe to run twice, and a
+  fault that stays uses up your queue's deliveries (then the job is `FAILED` with `DeadLettered`). A `LookupError` or `ValueError` of the `Database` still fails the job.
+- A job's code that catches errors around `ctx.run` now gets a run log error of a launched agent too, where its parent's attempt was failed and retried. The same for a plain `runner.run`: it raises the database's error.
+- `worker.run()` no longer raises when `receive`, `ack` or `nack` fails: it logs and goes on. If a supervisor restarted your worker on that error, alert on the logs `worker_receive_failed`, `worker_ack_failed` and `worker_nack_failed`.
+- A takeover of a job whose cancel was requested does not run it, and the unfinished attempts of a lost execution are now `CANCELLED`, not left `RUNNING`.
 
 **`JobQueue.nack` takes no `requeue`** ([why](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#nack-gives-the-message-back)). It is `nack(delivery)`, and it
 always gives the message back: it is delivered again after a pause. `ack` is the only way a receiver removes a message.

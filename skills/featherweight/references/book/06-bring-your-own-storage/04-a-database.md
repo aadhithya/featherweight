@@ -22,6 +22,8 @@ await testing.check_database(lambda: MyDatabase(dsn))
 ## What to notice
 
 - Both ready-made databases pass this same kit. It is the contract, and the schema is the documentation.
+- Let your driver's errors out as they are. A worker does not fail a job for them: it gives the job back to run again. `LookupError`, `ValueError` and `JobLost` are
+  the answers of the contract, so do not use them for a store that is down ([why](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#nack-gives-the-message-back)).
 - If you only need the results somewhere else, you want [a result store](02-a-result-store.md), not a database.
 
 > **Why** a `Database` is an abstract class with a kit: we cannot know your store, so we say exactly what it must do. See [the database](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#the-database).

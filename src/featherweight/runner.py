@@ -35,7 +35,15 @@ from featherweight.context import (
     IN_BACKGROUND_JOB,
     RunContext,
 )
-from featherweight.db import AttemptFinish, AttemptRecord, AttemptRow, Database, new_id
+from featherweight.db import (
+    AttemptFinish,
+    AttemptRecord,
+    AttemptRow,
+    Database,
+    is_run_log_error,
+    new_id,
+    run_log_call,
+)
 from featherweight.discovery import discovery_tools
 from featherweight.errors import RETRYABLE_4XX, SetupError
 from featherweight.fingerprint import (
@@ -333,6 +341,7 @@ class AgentRunner:
     ) -> AgentResult[Any]:
         """Run an agent. Runtime failures come back as a FAILED result; they are not raised.
 
+        A run log (`Database`) that fails is not a failure of the run: its error is raised, as it is.
         Programming errors still raise: an input that is not the agent's `input_model`, a `job_id` that does not exist, an
         `identity` that is missing, of the wrong type, or given when no `identity_type` is declared, and an identity that is not
         the one of the job (`ValueError`: a job is for one identity). A streaming agent is run with `stream()`.
@@ -354,7 +363,11 @@ class AgentRunner:
     async def _check_job_identity(self, job_id: str | None, identity: Any) -> None:
         """A job is for one identity: refuse a run whose identity is not the one the job's earlier runs had (docs/specs/identity.md).
         Not atomic, and not a security boundary: a guard against a mistake. The text names no identity."""
-        if job_id is not None and await self.db.job_has_other_identity(job_id, identity_hash(identity)):
+        if job_id is None:
+            return
+        with run_log_call():
+            other = await self.db.job_has_other_identity(job_id, identity_hash(identity))
+        if other:
             raise ValueError(
                 f"a job is for one identity: job {job_id} already has a run for another one. Use another job for this identity "
                 "(a resume is a new job)"
@@ -451,27 +464,28 @@ class AgentRunner:
                     await registry.add_mcp(server, lease)
             except Exception as exc:
                 setup_error = exc
-            await self.db.create_attempt(
-                AttemptRecord(
-                    attempt_id=run.attempt_id,
-                    run_id=run.run_id,
-                    attempt=1,
-                    job_id=job_id,
-                    job_execution=_job_execution(job_id),
-                    agent_name=agent.name,
-                    agent_version=agent.version,
-                    agent_hash=agent_hash(agent),
-                    system_prompt_hash=text_hash(system_prompt),
-                    tools_hash=tools_hash(registry.tools, self._runner_tool_names(agent, can_launch)),
-                    provider=agent.model.provider,
-                    model_name=agent.model.model,
-                    reasoning=agent.model.label(),
-                    settings=agent.model.model_dump(mode="json"),
-                    input_hash=input_hash(chat_input),  # the words stay with the application
-                    identity_hash=identity_hash(CURRENT_IDENTITY.get()),
-                    thread_id=chat_input.thread_id,
+            with run_log_call():
+                await self.db.create_attempt(
+                    AttemptRecord(
+                        attempt_id=run.attempt_id,
+                        run_id=run.run_id,
+                        attempt=1,
+                        job_id=job_id,
+                        job_execution=_job_execution(job_id),
+                        agent_name=agent.name,
+                        agent_version=agent.version,
+                        agent_hash=agent_hash(agent),
+                        system_prompt_hash=text_hash(system_prompt),
+                        tools_hash=tools_hash(registry.tools, self._runner_tool_names(agent, can_launch)),
+                        provider=agent.model.provider,
+                        model_name=agent.model.model,
+                        reasoning=agent.model.label(),
+                        settings=agent.model.model_dump(mode="json"),
+                        input_hash=input_hash(chat_input),  # the words stay with the application
+                        identity_hash=identity_hash(CURRENT_IDENTITY.get()),
+                        thread_id=chat_input.thread_id,
+                    )
                 )
-            )
             self._streams[run.run_id] = run
             self._emitters[run.attempt_id] = emit  # `start_background` announces its children on this stream
             if self._observers:
@@ -552,7 +566,8 @@ class AgentRunner:
         slot = _Slot(self._slots)
         try:
             await slot.acquire()  # the row stays INIT while it waits
-            await self.db.start_attempt(run.attempt_id)
+            with run_log_call():
+                await self.db.start_attempt(run.attempt_id)
             run.status = Status.RUNNING
             if setup_error is not None:
                 raise setup_error
@@ -607,18 +622,19 @@ class AgentRunner:
                 finished = RunFinishedCancelledOutcome() if outcome == "cancelled" else RunFinishedSuccessOutcome()
                 emit(RunFinishedEvent(thread_id=thread_id, run_id=run.run_id, outcome=finished, usage=[usage]))
         error_type, error_digest = error_fields(failure) if failure is not None else (None, None)
-        await self.db.finish_attempt(
-            run.attempt_id,
-            AttemptFinish(
-                status=status,
-                output_hash=turn.output_digest.hexdigest() if outcome == "success" else None,
-                error_type=error_type,
-                error_hash=error_digest,
-                input_tokens=mapper.input_tokens,
-                output_tokens=mapper.output_tokens,
-                latency_ms=(time.perf_counter() - started) * 1000,
-            ),
-        )
+        with run_log_call():
+            await self.db.finish_attempt(
+                run.attempt_id,
+                AttemptFinish(
+                    status=status,
+                    output_hash=turn.output_digest.hexdigest() if outcome == "success" else None,
+                    error_type=error_type,
+                    error_hash=error_digest,
+                    input_tokens=mapper.input_tokens,
+                    output_tokens=mapper.output_tokens,
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                ),
+            )
         if scope is not None:
             await scope.leave(
                 AttemptEnd(
@@ -824,28 +840,29 @@ class AgentRunner:
                     await registry.add_mcp(server, lease)
             except Exception as exc:
                 setup_error = exc
-            await self.db.create_attempt(
-                AttemptRecord(
-                    attempt_id=attempt_id,
-                    run_id=run_id,
-                    attempt=attempt,
-                    job_id=job_id,
-                    job_execution=_job_execution(job_id),
-                    parent_attempt_id=parent_attempt_id,
-                    depth=depth,
-                    agent_name=agent.name,
-                    agent_version=agent.version,
-                    agent_hash=declaration_hash,
-                    system_prompt_hash=prompt_hash,
-                    tools_hash=tools_hash(registry.tools, runner_tool_names),
-                    provider=agent.model.provider,
-                    model_name=agent.model.model,
-                    reasoning=agent.model.label(),
-                    settings=agent.model.model_dump(mode="json"),
-                    input_hash=input_hash(agent_input),
-                    identity_hash=identity_hash(CURRENT_IDENTITY.get()),
+            with run_log_call():
+                await self.db.create_attempt(
+                    AttemptRecord(
+                        attempt_id=attempt_id,
+                        run_id=run_id,
+                        attempt=attempt,
+                        job_id=job_id,
+                        job_execution=_job_execution(job_id),
+                        parent_attempt_id=parent_attempt_id,
+                        depth=depth,
+                        agent_name=agent.name,
+                        agent_version=agent.version,
+                        agent_hash=declaration_hash,
+                        system_prompt_hash=prompt_hash,
+                        tools_hash=tools_hash(registry.tools, runner_tool_names),
+                        provider=agent.model.provider,
+                        model_name=agent.model.model,
+                        reasoning=agent.model.label(),
+                        settings=agent.model.model_dump(mode="json"),
+                        input_hash=input_hash(agent_input),
+                        identity_hash=identity_hash(CURRENT_IDENTITY.get()),
+                    )
                 )
-            )
             scope: Entered | None = None  # the observers' scope of this attempt, once it runs
             attempt_end: AttemptEnd | None = None
             # The attempt row stays INIT while it waits for a slot, and is RUNNING only once it holds one.
@@ -862,7 +879,8 @@ class AgentRunner:
                         attempt_id,
                         (time.perf_counter() - wait_started) * 1000,
                     )
-                await self.db.start_attempt(attempt_id)
+                with run_log_call():
+                    await self.db.start_attempt(attempt_id)
                 logger.info(
                     "attempt_started attempt_id=%s run_id=%s attempt=%d/%d tools=%s",
                     attempt_id,
@@ -910,12 +928,13 @@ class AgentRunner:
                     # The task that awaits this run was cancelled (a streaming agent that was stopped, a caller that
                     # gave up): the row says so instead of staying RUNNING, and its background children are cancelled.
                     await self._cancel_children(attempt_id)
-                    await self.db.finish_attempt(
-                        attempt_id,
-                        AttemptFinish(
-                            status=Status.CANCELLED, latency_ms=(time.perf_counter() - attempt_started) * 1000
-                        ),
-                    )
+                    with run_log_call():
+                        await self.db.finish_attempt(
+                            attempt_id,
+                            AttemptFinish(
+                                status=Status.CANCELLED, latency_ms=(time.perf_counter() - attempt_started) * 1000
+                            ),
+                        )
                     attempt_end = AttemptEnd(
                         status=Status.CANCELLED,
                         final=True,
@@ -926,20 +945,25 @@ class AgentRunner:
                     )
                     raise
                 except Exception as exc:
+                    # The run log failed in what the attempt ran (a launched agent, say): not the attempt's failure, so it is let
+                    # out. The attempt stays unfinished here; a worker that gives the job back closes it.
+                    if is_run_log_error(exc):
+                        raise
                     error = _format_error(exc)
                     non_retryable = is_non_retryable(exc)
                     error_type, error_digest = error_fields(
                         exc
                     )  # the text goes to the logs and the result, not the run log
-                    await self.db.finish_attempt(
-                        attempt_id,
-                        AttemptFinish(
-                            status=Status.FAILED,
-                            error_type=error_type,
-                            error_hash=error_digest,
-                            latency_ms=(time.perf_counter() - attempt_started) * 1000,
-                        ),
-                    )
+                    with run_log_call():
+                        await self.db.finish_attempt(
+                            attempt_id,
+                            AttemptFinish(
+                                status=Status.FAILED,
+                                error_type=error_type,
+                                error_hash=error_digest,
+                                latency_ms=(time.perf_counter() - attempt_started) * 1000,
+                            ),
+                        )
                     attempt_end = AttemptEnd(
                         status=Status.FAILED,
                         final=non_retryable or attempt >= self.max_attempts,
@@ -956,17 +980,18 @@ class AgentRunner:
                         error,
                     )
                 else:
-                    await self.db.finish_attempt(
-                        attempt_id,
-                        AttemptFinish(
-                            status=Status.SUCCESS,
-                            output_hash=output_hash(output),
-                            input_tokens=input_tokens,
-                            output_tokens=output_tokens,
-                            latency_ms=(time.perf_counter() - attempt_started) * 1000,
-                            reported_model_name=reported_model,
-                        ),
-                    )
+                    with run_log_call():
+                        await self.db.finish_attempt(
+                            attempt_id,
+                            AttemptFinish(
+                                status=Status.SUCCESS,
+                                output_hash=output_hash(output),
+                                input_tokens=input_tokens,
+                                output_tokens=output_tokens,
+                                latency_ms=(time.perf_counter() - attempt_started) * 1000,
+                                reported_model_name=reported_model,
+                            ),
+                        )
                     attempt_end = AttemptEnd(
                         status=Status.SUCCESS,
                         final=True,
@@ -1046,7 +1071,8 @@ class AgentRunner:
         worker **took over** (`executions` above 1, and resumable) looks in **itself**, at the runs of earlier executions only, so that a
         run never reuses its own execution's rows; its results are already under its own key, so nothing is copied forward. A taken-over
         job that also resumes another looks in itself first."""
-        job = await self.db.get_job(job_id)
+        with run_log_call():
+            job = await self.db.get_job(job_id)
         if job is None:
             return None
         sources: list[tuple[str, int | None]] = []  # (the job to look in, only the runs before this execution)
@@ -1071,9 +1097,10 @@ class AgentRunner:
         old: AttemptRow | None = None
         source_job = ""
         for source_job, before in sources:
-            old = await self.db.find_reusable_attempt(
-                source_job, declaration_hash, this_input_hash, this_identity_hash, before
-            )  # did the step succeed, for the same identity
+            with run_log_call():
+                old = await self.db.find_reusable_attempt(
+                    source_job, declaration_hash, this_input_hash, this_identity_hash, before
+                )  # did the step succeed, for the same identity
             if old is not None:
                 break
         if old is None:
@@ -1100,38 +1127,40 @@ class AgentRunner:
                 _format_error(exc),
             )
             return None
-        attempt_id = await self.db.create_attempt(
-            AttemptRecord(
-                attempt_id=new_id(),
-                run_id=run_id,
-                attempt=1,
-                job_id=job_id,
-                job_execution=_job_execution(job_id),
-                agent_name=agent.name,
-                agent_version=agent.version,
-                agent_hash=declaration_hash,
-                system_prompt_hash=old.system_prompt_hash,
-                tools_hash=old.tools_hash,
-                provider=agent.model.provider,
-                model_name=agent.model.model,
-                reasoning=agent.model.label(),
-                settings=agent.model.model_dump(mode="json"),
-                input_hash=this_input_hash,
-                identity_hash=this_identity_hash,
-                reused_from_attempt_id=old.attempt_id,
+        with run_log_call():
+            attempt_id = await self.db.create_attempt(
+                AttemptRecord(
+                    attempt_id=new_id(),
+                    run_id=run_id,
+                    attempt=1,
+                    job_id=job_id,
+                    job_execution=_job_execution(job_id),
+                    agent_name=agent.name,
+                    agent_version=agent.version,
+                    agent_hash=declaration_hash,
+                    system_prompt_hash=old.system_prompt_hash,
+                    tools_hash=old.tools_hash,
+                    provider=agent.model.provider,
+                    model_name=agent.model.model,
+                    reasoning=agent.model.label(),
+                    settings=agent.model.model_dump(mode="json"),
+                    input_hash=this_input_hash,
+                    identity_hash=this_identity_hash,
+                    reused_from_attempt_id=old.attempt_id,
+                )
             )
-        )
-        await self.db.finish_attempt(
-            attempt_id,
-            AttemptFinish(
-                status=Status.SUCCESS,
-                output_hash=output_hash(output),
-                input_tokens=0,
-                output_tokens=0,
-                latency_ms=0.0,
-                reported_model_name=old.reported_model_name,
-            ),
-        )
+        with run_log_call():
+            await self.db.finish_attempt(
+                attempt_id,
+                AttemptFinish(
+                    status=Status.SUCCESS,
+                    output_hash=output_hash(output),
+                    input_tokens=0,
+                    output_tokens=0,
+                    latency_ms=0.0,
+                    reported_model_name=old.reported_model_name,
+                ),
+            )
         if source_job != job_id:  # a takeover found it under this job's own key already
             await self._keep_result(
                 job_id, declaration_hash, this_input_hash, output
@@ -1173,7 +1202,8 @@ class AgentRunner:
         if self.results is None:
             return
         try:
-            job = await self.db.get_job(job_id)
+            with run_log_call():
+                job = await self.db.get_job(job_id)
             if job is None or not job.resumable:
                 return
             key = ResultKey(job_id=job_id, agent_hash=declaration_hash, input_hash=this_input_hash)
@@ -1493,7 +1523,8 @@ class AgentRunner:
             await asyncio.gather(*tasks, return_exceptions=True)
         for child in children:
             if child.task is not None:  # cancelled before it ran: the job never started, so it is still queued
-                await self.db.cancel_queued_job(child.job_id)
+                with run_log_call():
+                    await self.db.cancel_queued_job(child.job_id)
         if children:
             logger.info("background_cancelled parent_attempt_id=%s children=%d", attempt_id, len(children))
 
