@@ -662,7 +662,7 @@ fine.
 - **Do not call `trigger` for a job while you fail it.** The fail can win while the message is on its way, and the message is then dropped.
 - **A queued job whose message was lost is not found.** End it with `client.fail` if you know of it.
 
-The guide, a recipe and the skill come with the build. A book chapter comes with the scheduler, covering triggers, schedules and stuck jobs together.
+The guide says what the spec says first: this is for jobs on a queue, with a client and workers, and not for jobs that run in your own process. The guide, a recipe and the skill come with the build. A book chapter comes with the scheduler, covering triggers, schedules and stuck jobs together.
 
 ## Job events
 
