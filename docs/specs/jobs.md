@@ -39,12 +39,19 @@ process or on a worker. `run_job(runner, job, input, *, job_id=None, resume_from
 - A job that raises is a **failed outcome**, not an exception. The error is `ExceptionType: message`, up to 2,000 characters. On a worker, an error of the run log is not the job's: the job is given back
   ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)). In `run_job` it fails the job like any error.
 - A cancelled task marks the job `CANCELLED` and re-raises the cancellation.
-- **The write of a final status is retried** (designed, not built): `SUCCESS`, `FAILED` and `CANCELLED`, in your process and on a worker, a few times, a few
-  seconds apart (the numbers are set when it is built; there is no setting). Before each retry the job is read: if the earlier write went through,
-  there is nothing more to do (a second write would find the job not `RUNNING` and report it lost). Only this write is retried: others, such as
-  creating a job, are not safe to repeat. It needs nothing new of a `Database`. (Until then, a worker gives back a job whose final status it could not write.)
-- **If the final status cannot be written** after that (designed, not built), a job in your process (`run_job`, or a background job that runs here) is marked `FAILED`
-  instead, tried once; the error is raised as before. The same holds for any error that leaves such a job unfinished, as a database read before it starts. If that write fails too, it is logged and the row stays `RUNNING`. A job on a worker is not
+- **The write of a final status is retried** (built, [#299](https://github.com/aadhithya/featherweight/issues/299)): `SUCCESS`, `FAILED` and `CANCELLED` of a job that ran, in your
+  process and on a worker. It is tried 4 times, 2 seconds apart (constants, `FINAL_WRITE_TRIES` and `FINAL_WRITE_PAUSE`; there is no setting). Before each new try
+  the job is read: if the earlier write went through, there is nothing more to do (a second write would find the job not `RUNNING` and report it lost). A read that
+  fails uses up the try. `LookupError`, `ValueError` and `JobLost` are answers of the `Database`, and are not tried again. Only this write is retried: others, such as
+  creating a job, are not safe to repeat. Nor are the writes a worker makes for a job that it does not run (one it cannot run, or a takeover of a job whose cancel was
+  requested): their message comes back. It needs nothing new of a `Database`.
+- **A cancellation does not cut off the write of a job's end** (built, #299): in your process, a task that is cancelled during the tries is cancelled once they are
+  over, and if every try failed, the database's error is raised instead. A worker does not cancel a job any more once it is writing its `SUCCESS` or `FAILED`
+  ([cancelling](submitted-jobs.md#cancelling)).
+- **If the final status cannot be written** after that (built, #299), a job in your process (`run_job`, or a background job that runs here) is marked `FAILED`
+  instead, tried once; the error is raised as before. The same holds for any error that leaves such a job unfinished, as a database read before it starts: a job
+  that was never started (`INIT`) is failed too, and one that someone else started is left alone. If that write fails too, it is logged
+  (`job_left_unfinished`) and the row stays `RUNNING` (or `INIT`). A job on a worker is not
   failed for this: it is put back to run again ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)).
 - A job that was cancelled before it could start is not run: the outcome has the status the job has, no result, and an error that says so.
 - `run_job(..., resume_from=old_job_id)` and `db.create_job(name, resume_from=old_job_id)` create a **new** job that
@@ -158,7 +165,7 @@ argument, else `FTW_LOG_LEVEL`, else INFO. Calling it twice adds one handler. Th
 `logging.getLogger(__name__)`; entry points call `setup_logging`.
 
 The events: `db_connected`, `db_migrated`, `job_created`, `job_status`, `job_started`, `job_finished`, `job_failed`,
-`job_cancelled`, `attempt_created`, `attempt_running`, `attempt_finished`, `run_reused`, `run_reuse_rejected`, and the runner's lines ([runner](runner.md#logging)).
+`job_cancelled`, `job_status_not_written`, `job_left_unfinished`, `job_not_failed`, `attempt_created`, `attempt_running`, `attempt_finished`, `run_reused`, `run_reuse_rejected`, and the runner's lines ([runner](runner.md#logging)).
 Failures log at warning or error.
 
 ## Decisions
@@ -187,5 +194,6 @@ Failures log at warning or error.
 (`run_job`, failures, cancellation), [test_resume.py](../../tests/test_resume.py) (resuming a job), [test_log.py](../../tests/test_log.py), and the log rows in
 [test_runner.py](../../tests/test_runner.py) and [test_subagents.py](../../tests/test_subagents.py).
 
-The final status (not built): a write that fails once is retried and recorded; one that went through but raised is not written twice nor reported lost; when
-every try fails, a job in this process is marked `FAILED`, and a worker puts it back.
+The final status ([test_final_status.py](../../tests/test_final_status.py)): a write that fails once is retried and recorded; one that went through but raised is
+not written twice nor reported lost; when every try fails, a job in this process is marked `FAILED`, and a worker puts it back; a read that fails before a job
+starts fails it; a cancel, a shutdown and the heartbeat during the pauses.

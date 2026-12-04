@@ -94,8 +94,9 @@ succeeded
   it comes back once more, and the job is taken over then.
 - **A job must be safe to run twice.** A worker that was only paused, and wakes up after a takeover, is refused its writes and stops the job; but what the job's own
   code already did (a mail sent, an API called) is not undone. A resumable job reuses the steps that finished, as in a resume.
-- **A database or queue that fails for a moment loses no job.** The worker does not fail a job for it: the job goes back to the queue and runs again, so it
-  too must be safe to run twice. An error from your job's own code still fails it.
+- **A database or queue that fails for a moment loses no job.** The worker tries the write of a job's final status a few times; for any other failure, or if
+  those fail too, it does not fail the job: the job goes back to the queue and runs again, so it too must be safe to run twice. An error from your job's own code
+  still fails it.
 - **`timeout`.** A job that runs longer than its `timeout` (600 seconds by default) fails with `JobTimeout`. A heartbeat only shows that a worker is alive, so a hung job needs this.
 - **How often a message may come back** is your queue's policy; `SqliteQueue` marks a message dead after `FTW_QUEUE_MAX_DELIVERIES` (3) deliveries.
 

@@ -266,7 +266,6 @@ async def test_a_job_that_cannot_be_put_back_keeps_its_message_and_is_never_fail
         ("start_attempt", False, None),
         ("finish_attempt", False, None),
         ("owns_job", False, None),
-        ("set_job_status", False, lambda _, status, **__: status is Status.SUCCESS),
     ],
     ids=[
         "identity check",
@@ -275,7 +274,6 @@ async def test_a_job_that_cannot_be_put_back_keeps_its_message_and_is_never_fail
         "start attempt",
         "finish attempt",
         "before the result",
-        "the final status",
     ],
 )
 async def test_a_run_log_error_during_a_run_gives_the_job_back_and_never_fails_it(
@@ -292,10 +290,9 @@ async def test_a_run_log_error_during_a_run_gives_the_job_back_and_never_fails_i
     assert set(attempts[:-1]) <= {Status.SUCCESS, Status.CANCELLED}, "none is left unfinished, and none failed"
 
 
-async def test_a_final_status_that_committed_and_raised_is_left_and_the_message_is_acknowledged_later(
-    db, short_queue, monkeypatch
+async def test_a_final_status_that_committed_and_raised_is_found_written_and_the_message_is_acknowledged(
+    db, queue, monkeypatch, caplog
 ):
-    queue = short_queue
     job_id = await submit(db, queue)
     breaks(monkeypatch, db, "set_job_status", after=True, when=lambda _, status, **__: status is Status.SUCCESS)
     calls = Calls(queue, monkeypatch)
@@ -303,6 +300,7 @@ async def test_a_final_status_that_committed_and_raised_is_left_and_the_message_
         await until(lambda: _is(calls.acked == 1))
     assert calls.nacked == 0 and (await db.get_job(job_id)).status is Status.SUCCESS
     assert await events(db, job_id) == ["queued", "running", "succeeded"]
+    assert "job_lost" not in caplog.text
 
 
 async def _is(value):
@@ -475,7 +473,7 @@ async def test_a_cancel_whose_status_cannot_be_written_gives_the_job_back_and_is
     db, queue, monkeypatch
 ):
     job_id = await submit(db, queue, Held)
-    breaks(monkeypatch, db, "set_job_status", when=lambda _, status, **__: status is Status.CANCELLED)
+    breaks(monkeypatch, db, "set_job_status", times=4, when=lambda _, status, **__: status is Status.CANCELLED)
     async with Running(worker(db, queue)):
         await asyncio.wait_for(Held.reached.wait(), timeout=5)
         assert await db.request_job_cancel(job_id)

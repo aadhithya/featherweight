@@ -5,8 +5,8 @@ the outcome in the run log. It holds no state of its own beyond the tasks it is 
 queue and the user's store. The message of a job that is running, here or elsewhere, is not acknowledged: it comes back, and takes
 the job over if the job's lease has expired by then. A failed job is never retried here (the user resumes it). An error that the worker
 did not expect, one of the run log while a job runs included, is not an outcome of the job: the job goes back to `INIT` and its message
-is nacked. A call of the queue that fails is logged, and the worker goes on. A job made for a
-trigger can have more than one message: only one whose input is the job's is run, and any other changes nothing.
+is nacked. The write of a job's final status is retried before that. A call of the queue that fails is logged, and the worker goes
+on. A job made for a trigger can have more than one message: only one whose input is the job's is run, and any other changes nothing.
 See docs/specs/submitted-jobs.md.
 """
 
@@ -30,7 +30,7 @@ from featherweight.db import (
 )
 from featherweight.fingerprint import error_fields, json_input_hash
 from featherweight.identity import IdentitySpec
-from featherweight.jobs import JOB_NAME, Job, as_job, execute_job
+from featherweight.jobs import JOB_NAME, Job, as_job, execute_job, write_final_status
 from featherweight.models import AgentBase, Status
 from featherweight.queue import Delivery, JobQueue
 from featherweight.results import ResultStore, SqliteResultStore
@@ -203,7 +203,8 @@ class JobWorker:
         """Cancel a job this worker is running, at once (in this process). False if it is not running here. A client in
         another process sets `cancel_requested` instead, and the worker finds it within `cancel_poll` seconds.
 
-        A job's task is cancelled once: a second cancel would cut off the writes of its end."""
+        A job's task is cancelled once: a second cancel would cut off the writes of its end. A job that is writing its final
+        status is not cancelled any more."""
         task = self._tasks.get(job_id)
         if task is None:
             return False
@@ -495,7 +496,7 @@ class JobWorker:
                 await self._give_back(delivery, job_id, owner)
                 return
             try:  # a client asked, or `cancel()` was called
-                await self.db.set_job_status(job_id, Status.CANCELLED, owner=owner)
+                await write_final_status(self.db, job_id, Status.CANCELLED, owner=owner)
             except JobLost:
                 self._log_lost(job_id)
                 return
@@ -515,6 +516,7 @@ class JobWorker:
                 lost=lambda: job_id in self._lost,
                 identity=identity,
                 let_run_log_errors_out=True,
+                ending=lambda: self._cancelled.add(job_id),  # its end is being written: nothing cancels it any more
             )
         except asyncio.CancelledError:
             return  # `on_cancel` has settled the message and the status, or the job was lost
@@ -583,7 +585,8 @@ class JobWorker:
                 logger.exception("worker_cancel_poll_failed")
 
     async def _shutdown(self, grace: float) -> None:
-        """Wait up to `grace` for the running jobs, then cancel what is left and return it to the queue."""
+        """Wait up to `grace` for the running jobs, then cancel what is left and return it to the queue. A job that is writing
+        its end is not cancelled: it is waited for, with the retries of its final status."""
         tasks = dict(self._tasks)
         if not tasks:
             return

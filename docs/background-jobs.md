@@ -111,6 +111,9 @@ The type of a data part depends on the version of the SDK (check how it types `o
 - **A run that is not a chat waits.** When the model would end its run while a child still runs, the run waits for it, adds its result, and the model
   goes on (within `recursion_limit`). Cancelling the run cancels its children.
 - A cancelled or failed child is a result like any other: the parent is told, and the model decides.
+- **A child here that cannot be recorded is not waited for for ever.** If its task ends and its job's record is not final (the database failed), a run that waits
+  is told it `FAILED`, and a chat stream gets `background_finished` with `FAILED` (no `error_type`). The record stays as it is, and `runner.background_message`
+  says what the record says. A child on a worker is waited for by its record.
 - featherweight keeps no pending result for a parent whose turn is over. If your process restarts, what you did not store is lost; a child on a worker
   carries on, and its result is in your store.
 

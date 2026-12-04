@@ -130,6 +130,8 @@ a test, give it fake model settings ([testing your agents](models.md#testing-you
 
 - **A runtime failure is a result, not an exception.** The pipeline decides what it means. Wrong input types and
   unknown job ids are programming errors, and they do raise. So does a run log (`Database`) that fails, with its own error.
+  A limit: a plain `runner.run` that raises for it can leave its attempt `RUNNING` (the write that would end it is the one that failed), and nothing closes it
+  later. [In a job](jobs.md#running-a-job), the job is finished for you.
 - **Retries.** Every failed attempt (an API error, an invalid output, a rejected `check_output`) is retried, up to
   `max_attempts`. A retry **resamples with the same input**: the error is recorded in the log but is not sent back to
   the model. If a retry should know what went wrong, the pipeline does that (the example's Form Filler gets the

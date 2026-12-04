@@ -175,6 +175,7 @@ counted, so a job interrupted by three shutdowns is failed. `check_queue` waits 
   **Why:** the queue's lease starts at `receive` and the job's when the worker takes the job, so a dead worker's message can come back a moment before the job's lease
   ends. Acknowledged then, nothing would take the job over, and it would stay `RUNNING`. Each time it comes back is a delivery, which a queue with a limit counts.
 - **One way to give up a job that did not finish,** for a shutdown and for an unexpected error alike: put the job back to `INIT`, then `nack`. It runs again after the queue's pause, with no lease to wait for. Only the worker that owns the job puts it back. If the database does not let the job be put back, the message is left alone, and the first rule recovers it (the attempts of that execution are still closed, as it is over: the write may have gone through and only its answer been lost).
+  The write of a job's final status is retried first ([jobs](jobs.md#running-a-job-class), #299): the job is given back only if every try fails.
   This includes an error of the run log (`Database`) while the job runs: it is not the job's failure. The runner lets such an error out, and does not return it as a failed run. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
 
 **How a run log error is told from the job's own** ([#298](https://github.com/aadhithya/featherweight/issues/298)). featherweight **marks the exception** that comes out of a call of its own to the `Database`
@@ -186,7 +187,7 @@ Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or 
 - **What the job's code does with it counts.** One that it lets out, or raises another exception `from`, is the run log's. One that it catches is dealt with: what the job returns or raises afterwards is its own.
 - Where the runner already goes on after such an error, it still does: `start_background` tells the model, and a result that could not be kept for a resume is logged.
 - **A known limit:** a streamed run inside a job ends with `RUN_ERROR` and does not raise, so the worker does not see the error.
-- **`run_job`** has no queue to give a job back to: there the job is still `FAILED`.
+- **`run_job`** has no queue to give a job back to: there the job is `FAILED`, also when the error left it unfinished ([jobs](jobs.md#running-a-job-class), #299).
 
 **Also** (built, [#298](https://github.com/aadhithya/featherweight/issues/298)):
 - **Attempts of a lost execution are closed.** An attempt that was never finished is finished as `CANCELLED` by the worker that gives the job
@@ -195,7 +196,9 @@ Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or 
 - **A takeover honours a cancel request.** After it takes a job over, and before it runs it, the worker reads `cancel_requested`: if it is set, the job is
   marked `CANCELLED`, not run, and its message is acknowledged.
 - **A job's task is cancelled once.** Nothing (the cancel poll, `worker.cancel`, a shutdown) cancels a task again while it writes its end: a second cancel would cut off the write, and leave the job or an attempt
-  `RUNNING`. A job whose own code swallows the cancellation is therefore not cancelled again; its `timeout` still applies.
+  `RUNNING`. A job whose own code swallows the cancellation is therefore not cancelled again; its `timeout` still applies. Nor is a job cancelled once it writes
+  its `SUCCESS` or `FAILED` (#299): a cancel that arrives then is too late, and a shutdown waits for the write and its retries, which can be a few seconds past the grace period. Its lease is
+  renewed while it does.
 - **A known limit:** a shutdown that lands in the instant between taking a job and starting its task does not give the job back. Its message is not
   acknowledged, so it returns, and the job is taken over once its lease ends.
 - **A failing queue does not stop the worker.** If `receive` raises, it logs the error, waits (`FTW_WORKER_RECEIVE_TIMEOUT`) and asks again; if `ack` or `nack`

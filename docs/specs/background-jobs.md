@@ -137,10 +137,11 @@ A failed child has `status="FAILED"` and its `error_type`, and a cancelled one `
 - **A run that is not a chat waits.** When the model would end its run while it has live children, the run waits for the next one to finish, adds
   its result as above, and the model goes on, within `recursion_limit`; so a pipeline agent can start several children and collect them.
   Cancelling the run (its task) cancels its live children.
-- **A child that runs here is also waited for by its task** (designed, not built). A run that waits, and the watcher that sends `background_finished`, wait for
-  whichever comes first: the job's record becoming final, or the child's task ending. A task that has ended with a record that is not final (the database
-  failed when the job was finished, say) is a child that failed: the parent is told, and does not wait for ever. Ending the wait never cancels the task. A child
-  on a worker has no task here, and is waited for by its record. Today only the record is watched.
+- **A child that runs here is also waited for by its task** (built, [#299](https://github.com/aadhithya/featherweight/issues/299)). A run that waits, and the watcher that sends
+  `background_finished`, wait for whichever comes first: the job's record becoming final, or the child's task ending. A task that has ended with a record that is not
+  final (the database failed when the job was finished, say) is a child that failed: the parent is told (`status="FAILED"`, and no error type, because none was
+  recorded), it no longer counts as live, and nothing waits for ever. The record is not changed by this, so `runner.background_message` still says what the record
+  says. Ending the wait never cancels the task. A child on a worker has no task here, and is waited for by its record.
 - **Cancelling a child** is `cancel` as for any job: the task is cancelled (here, and its job ends `CANCELLED`), or `cancel_requested` is set (on a worker). A child that
   fails or is cancelled is a result like any other: the parent is told, and it is up to the model.
 - **A parent that outlives its children's process** (a restart) loses the results that were not stored by the application. A child on a worker
@@ -191,7 +192,8 @@ the model call, `AgentRunner(background=)`, `runner.background_message`, cancel 
 
 No live model call. Fake models, `MemoryQueue`, the dict result store.
 
-- **A child here whose record cannot be finished** (not built): the run that waits goes on and is told it failed; a streamed run gets `background_finished`.
+- **A child here whose record cannot be finished:** the run that waits goes on and is told it failed; a streamed run gets `background_finished`; ending the wait
+  does not cancel the child's task ([test_final_status.py](../../tests/test_final_status.py)).
 - **The declaration:** the checks of `background_jobs`, a background job that declares its own refused, an agent in both lists accepted, the prompt (each agent once, in its group) and the tool.
 - **The tool:** every row of the table; a child here and on a worker (`MemoryQueue` and a worker); the same job, row, events and result in both;
   `results=None` refused before the model call; the limit of live children.

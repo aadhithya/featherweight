@@ -49,6 +49,12 @@ def no_real_llm_calls(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_pause_between_final_writes(monkeypatch):
+    """The pauses between two tries of a job's final status (seconds) are not waited for in a test."""
+    monkeypatch.setattr("featherweight.jobs.FINAL_WRITE_PAUSE", 0)
+
+
+@pytest.fixture(autouse=True)
 def e2e_setup(request):
     """The e2e tests log to stdout. Which keys they need is up to the provider (tests/e2e/conftest.py)."""
     if not is_e2e(request.node):
