@@ -221,6 +221,88 @@ async def test_timestamps_come_back_timezone_aware_and_in_order(schema):
         assert row is not None and row.created_at.tzinfo is not None and row.created_at.utcoffset().total_seconds() == 0
 
 
+# triggers, and older code on a newer schema
+
+
+@needs_postgres
+async def test_the_jobs_of_a_schema_from_before_triggers_keep_their_rows_and_have_no_trigger(schema, monkeypatch):
+    monkeypatch.setattr("featherweight.postgres.MIGRATIONS", MIGRATIONS[:6])  # the schema before triggers
+    async with PostgresDatabase(URL, schema=schema) as db:
+        old = [await db.create_job("p"), await db.create_job("p")]
+    monkeypatch.undo()
+    async with PostgresDatabase(URL, schema=schema) as db:
+        for job_id in old:
+            row = await db.get_job(job_id)
+            assert row is not None
+            assert (row.trigger_source, row.trigger_id, row.scheduled_for, row.queued_at) == (None, None, None, None)
+    types = {
+        r["column_name"]: r["data_type"]
+        for r in await query(
+            schema,
+            "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = %s AND table_name = 'jobs'",
+            schema,
+        )
+    }
+    assert types["scheduled_for"] == types["queued_at"] == "timestamp with time zone"
+    assert types["trigger_source"] == types["trigger_id"] == "text"
+
+
+@needs_postgres
+@pytest.mark.parametrize("scheduled", [None, "2026-11-27T07:30:00+00:00"], ids=["no scheduled_for", "scheduled"])
+async def test_postgres_itself_refuses_a_second_job_for_a_trigger(schema, scheduled):
+    import psycopg
+
+    insert = (
+        "INSERT INTO jobs (job_id, name, status, created_at, trigger_source, trigger_id, scheduled_for) "
+        "VALUES (%s, 'p', 'INIT', now(), 'mail', 'm-1', %s)"
+    )
+    async with PostgresDatabase(URL, schema=schema) as db:
+        await db.conn.execute(insert, ("first", scheduled))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            await db.conn.execute(insert, ("second", scheduled))
+
+
+@needs_postgres
+@pytest.mark.parametrize("connections", [1, 6], ids=["one process", "several processes"])
+async def test_calls_that_report_one_trigger_at_once_make_one_job(schema, connections):
+    dbs = [PostgresDatabase(URL, schema=schema) for _ in range(connections)]
+    for db in dbs:
+        await db.connect()
+    try:
+        for trial in range(10):
+            made = await asyncio.gather(
+                *(
+                    dbs[n % connections].create_or_find_job(
+                        "p", trigger_source="mail", trigger_id=str(trial), input_hash=sha("i")
+                    )
+                    for n in range(8)
+                )
+            )
+            assert [created for _, created in made].count(True) == 1
+            assert len({row.job_id for row, _ in made}) == 1
+            assert [e.type for e in await dbs[0].list_job_events(made[0][0].job_id)] == ["queued"]
+    finally:
+        for db in dbs:
+            await db.close()
+
+
+@needs_postgres
+async def test_a_column_that_a_newer_version_adds_does_not_stop_a_connection_that_is_open(schema):
+    import psycopg
+    from test_migrations import read_while_a_newer_version_adds_columns
+
+    async def add_column(table: str) -> None:
+        async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
+            await conn.execute(
+                SQL("ALTER TABLE {}.{} ADD COLUMN added_later text DEFAULT 'new'").format(
+                    Identifier(schema), Identifier(table)
+                )
+            )
+
+    async with PostgresDatabase(URL, schema=schema) as db:
+        await read_while_a_newer_version_adds_columns(db, add_column)
+
+
 # the runner on Postgres
 
 

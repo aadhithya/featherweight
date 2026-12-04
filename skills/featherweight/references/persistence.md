@@ -42,7 +42,8 @@ local work: they hold a submitted job's input until a worker acknowledges it, an
 
 Two tables record everything. `jobs`: id, name, status, whether it is `resumable`, `resumed_from` (the job this one resumes, or
 empty), for a submitted job its `job_hash` and `input_hash`, `cancel_requested`, the error's type and hash, and when it was created,
-started and completed. A job whose task is cancelled is `CANCELLED`. `attempts`: one row **per attempt**:
+started and completed. It also has the columns of [triggers](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#triggers), which are being built: `trigger_source`,
+`trigger_id`, `scheduled_for` and `queued_at`, empty for now unless you call the `Database` yourself, or `client.fail` ends a job. A job whose task is cancelled is `CANCELLED`. `attempts`: one row **per attempt**:
 
 | Column | |
 |---|---|
@@ -125,6 +126,8 @@ for sqlite and for Postgres.
   version. A migration that has been released is never edited, and there are no down-migrations.
 - **Postgres creates its schema.** The first connect runs `CREATE SCHEMA IF NOT EXISTS` for the schema you named (`featherweight` by default),
   so the database user needs permission to create a schema and tables, at least that once.
+- **A running process keeps working** when a newer version adds a column: the rows it reads ignore what they do not know. This starts with this
+  version, so upgrading to it needs one stop of every process that uses the database.
 - **An old database is refused.** One from before migrations existed raises `SetupError` ("delete it and run again"): nothing is carried over.
 - **Processes can connect at the same moment.** On Postgres, creating the schema and applying the migrations happen under an advisory lock on the
   schema, so an API and several workers started together on a fresh database wait for each other: one makes the tables, and the rest find them done.
@@ -140,7 +143,8 @@ await testing.check_database(lambda: MyDatabase(...))  # an unopened database; t
 ```
 
 Records go in as frozen Pydantic models (`AttemptRecord`, `AttemptFinish`), so statuses, hash formats and non-negative numbers are checked
-once, for every database. The schema (every column, its type and constraint) is in the
+once, for every database. The rows that you build (`JobRow`, `AttemptRow`, `JobEvent`) ignore a column that they do not know; on Postgres, name
+the columns that you select rather than `SELECT *`. The schema (every column, its type and constraint) is in the
 [spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#the-schema), and the migrations are in `featherweight/migrations.py`: a new database adds the SQL of
 its dialect to each.
 

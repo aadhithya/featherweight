@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from test_resume import model, run_steps
 from test_streaming import Chat, say
 
-from featherweight.db import AttemptFinish, AttemptRecord, Database
+from featherweight.db import AttemptFinish, AttemptRecord, AttemptRow, Database, JobEvent, JobOwner, JobRow
 from featherweight.errors import SetupError
 from featherweight.migrations import MIGRATIONS, Migration
 from featherweight.models import Status
@@ -104,6 +104,118 @@ async def test_a_database_from_before_migrations_is_refused_and_left_alone(tmp_p
     assert "schema_migrations" not in {r[0] for r in sqlite3.connect(path).execute("SELECT name FROM sqlite_master")}
 
 
+async def test_the_jobs_of_a_database_from_before_triggers_keep_their_rows_and_have_no_trigger(tmp_path, monkeypatch):
+    path = tmp_path / "old.db"
+    monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", MIGRATIONS[:6])  # the schema before triggers
+    async with SqliteDatabase(path) as db:
+        old = [await db.create_job("p"), await db.create_job("p")]
+    monkeypatch.undo()
+    async with SqliteDatabase(path) as db:
+        for job_id in old:
+            row = await db.get_job(job_id)
+            assert row is not None
+            assert (row.trigger_source, row.trigger_id, row.scheduled_for, row.queued_at) == (None, None, None, None)
+        async with db.conn.execute("SELECT name FROM schema_migrations WHERE version = 7") as cur:
+            assert [r[0] for r in await cur.fetchall()] == ["triggers"]
+
+
+@pytest.mark.parametrize("scheduled", [None, "2026-11-27T07:30:00.000000+00:00"], ids=["no scheduled_for", "scheduled"])
+async def test_the_database_itself_refuses_a_second_job_for_a_trigger(tmp_path, scheduled):
+    insert = (
+        "INSERT INTO jobs (job_id, name, status, created_at, trigger_source, trigger_id, scheduled_for) "
+        "VALUES (?, 'p', 'INIT', 'now', 'mail', 'm-1', ?)"
+    )
+    async with SqliteDatabase(tmp_path / "f.db") as db:
+        await db.conn.execute(insert, ("first", scheduled))
+        with pytest.raises(sqlite3.IntegrityError):
+            await db.conn.execute(insert, ("second", scheduled))
+
+
+async def test_connections_that_report_one_trigger_at_once_make_one_job(tmp_path):
+    dbs = [SqliteDatabase(tmp_path / "f.db") for _ in range(8)]  # as processes: each has its own connection
+    for db in dbs:
+        await db.connect()
+    try:
+        for trial in range(10):
+            made = await asyncio.gather(
+                *(
+                    db.create_or_find_job("p", trigger_source="mail", trigger_id=str(trial), input_hash=sha("i"))
+                    for db in dbs
+                )
+            )
+            assert [created for _, created in made].count(True) == 1
+            assert len({row.job_id for row, _ in made}) == 1
+            assert [e.type for e in await dbs[0].list_job_events(made[0][0].job_id)] == ["queued"]
+    finally:
+        for db in dbs:
+            await db.close()
+
+
+# older code reads newer rows
+
+
+async def read_while_a_newer_version_adds_columns(db: Database, add_column) -> None:
+    """What a running process does when a newer version adds a column to a table that it reads. `add_column(table)` does it
+    from another connection."""
+    job = await db.create_job("p", resumable=True)
+    await db.create_attempt(start(job_id=job))
+    await db.finish_attempt("r", AttemptFinish(status=Status.SUCCESS))
+
+    async def trigger():
+        return await db.create_or_find_job("p", trigger_source="mail", trigger_id="m-1", input_hash=sha("i"))
+
+    await trigger()
+
+    async def read():
+        return (
+            await db.get_job(job),
+            await db.list_job_events(job),
+            await db.poll_job_events([job]),
+            await db.get_attempt("r"),
+            await db.list_attempts(),
+            await db.list_attempts(job_id=job),
+            await db.find_reusable_attempt(job, sha("a"), sha("i"), None),
+            await trigger(),
+        )
+
+    # often enough for psycopg to prepare the queries, as it does in a process that has run for a while
+    before = [await read() for _ in range(8)][-1]
+    for table in ("jobs", "job_events", "attempts"):
+        await add_column(table)
+    assert await read() == before
+    other = await db.create_job("p")  # and writing goes on
+    assert await db.start_job(other) is True
+    row = await db.get_job(other)
+    assert row is not None and row.status is Status.RUNNING
+
+
+async def test_a_column_that_a_newer_version_adds_does_not_stop_reading(tmp_path):
+    path = tmp_path / "f.db"
+
+    async def add_column(table: str) -> None:
+        conn = sqlite3.connect(path)
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN added_later TEXT DEFAULT 'new'")
+        conn.commit()
+        conn.close()
+
+    async with SqliteDatabase(path) as db:
+        await read_while_a_newer_version_adds_columns(db, add_column)
+    for table in ("jobs", "job_events", "attempts"):
+        assert "added_later" in columns(path, table)
+
+
+@pytest.mark.parametrize("model", [JobRow, JobEvent, AttemptRow])
+def test_a_model_that_reads_a_row_ignores_a_column_that_it_does_not_know(model):
+    assert model.model_config["extra"] == "ignore" and model.model_config["frozen"]
+
+
+def test_a_model_that_a_caller_writes_stays_strict():
+    with pytest.raises(ValidationError):
+        JobOwner.model_validate({"worker_id": "w", "executions": 1, "added_later": 1})
+    for record in (AttemptRecord, AttemptFinish, JobOwner):
+        assert record.model_config["extra"] == "forbid"
+
+
 # the schema holds no data
 
 
@@ -124,6 +236,7 @@ async def test_the_tables_have_exactly_the_documented_columns_and_none_of_them_i
     assert jobs == {
         "job_id", "name", "status", "resumable", "resumed_from", "parent_attempt_id", "job_version", "job_hash", "input_hash", "cancel_requested",
         "worker_id", "lease_expires_at", "executions", "error_type", "error_hash", "created_at", "started_at", "completed_at",
+        "trigger_source", "trigger_id", "scheduled_for", "queued_at",
     }  # fmt: skip
     for table_columns in (runs, jobs):
         assert not {"input", "output", "tool_names", "error", "messages"} & table_columns

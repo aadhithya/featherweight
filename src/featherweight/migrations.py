@@ -257,6 +257,24 @@ POSTGRES_ATTEMPT_CONSTRAINTS = "\n".join(
     f"ALTER TABLE attempts RENAME CONSTRAINT agent_runs_{name} TO attempts_{name};" for name in _ATTEMPT_CONSTRAINTS
 )
 
+# A job made for a trigger, and when a job was first confirmed to be queued (docs/specs/submitted-jobs.md#triggers). One unique index keeps
+# one job for a job name and a trigger. It reads an empty `scheduled_for` as a fixed value, because a unique index treats each NULL as
+# different; a job without a trigger has NULL in `trigger_source` and `trigger_id`, and so is not held to it.
+SQLITE_TRIGGERS = """
+ALTER TABLE jobs ADD COLUMN trigger_source TEXT;
+ALTER TABLE jobs ADD COLUMN trigger_id TEXT;
+ALTER TABLE jobs ADD COLUMN scheduled_for TEXT;
+ALTER TABLE jobs ADD COLUMN queued_at TEXT;
+CREATE UNIQUE INDEX idx_jobs_trigger ON jobs(name, trigger_source, trigger_id, COALESCE(scheduled_for, ''));
+"""
+POSTGRES_TRIGGERS = """
+ALTER TABLE jobs ADD COLUMN trigger_source text;
+ALTER TABLE jobs ADD COLUMN trigger_id text;
+ALTER TABLE jobs ADD COLUMN scheduled_for timestamptz;
+ALTER TABLE jobs ADD COLUMN queued_at timestamptz;
+CREATE UNIQUE INDEX idx_jobs_trigger ON jobs(name, trigger_source, trigger_id, (COALESCE(scheduled_for, '-infinity'::timestamptz)));
+"""
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="baseline", sql={"sqlite": SQLITE_BASELINE, "postgres": POSTGRES_BASELINE}),
     Migration(
@@ -276,4 +294,5 @@ MIGRATIONS: list[Migration] = [
         name="attempt_constraints",
         sql={"sqlite": POSTGRES_NOTHING, "postgres": POSTGRES_ATTEMPT_CONSTRAINTS},
     ),
+    Migration(version=7, name="triggers", sql={"sqlite": SQLITE_TRIGGERS, "postgres": POSTGRES_TRIGGERS}),
 ]

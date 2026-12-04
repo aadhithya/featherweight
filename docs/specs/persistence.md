@@ -3,6 +3,8 @@
 Status: implemented (epic #58 is done: #59 the agent hash, #60 resumable jobs and the result store, #61 the `Database` abstract class and the metadata-only schema, #62 `PostgresDatabase`, #63 the guide and the example). It is tracked in [epic #58](https://github.com/aadhithya/featherweight/issues/58), and each part has
 its own issue (listed [at the end](#the-work)). When a part is built, this page says so, and the guide `docs/persistence.md`
 shows how to use it.
+Since then: [upgrading without stopping](#migrations) and the [trigger columns and operations](#the-schema) are built
+([#286](https://github.com/aadhithya/featherweight/issues/286)).
 
 It changes [jobs](jobs.md) (the database, the schema, the migrations, resumable jobs), [the
 runner](runner.md) (resuming reads through a result store), [agents](agents.md) (what `agent_hash` covers, resuming a job) and
@@ -88,13 +90,22 @@ not write every abstract method cannot be built.
 |---|---|
 | `connect()`, `close()`, `async with` | Open and close; `connect()` runs the [migrations](#migrations) |
 | `create_job(...)`, `insert_job(...)`, `get_job(job_id)`, `set_job_status(...)` | Create, read and change a job. A change of status writes its [event](submitted-jobs.md#job-events) in the same transaction |
-| `start_job(job_id)`, `cancel_queued_job(job_id)`, `fail_queued_job(job_id, error_type, error_hash)`, `request_job_cancel(job_id)`, `list_cancel_requested(job_ids)` | The compare-and-set steps that take or cancel a job, so that exactly one of a worker and a client wins ([cancelling](submitted-jobs.md#cancelling)) |
+| `start_job(job_id, ..., input_hash=)`, `cancel_queued_job(job_id)`, `fail_queued_job(job_id, error_type, error_hash)`, `request_job_cancel(job_id)`, `list_cancel_requested(job_ids)` | The compare-and-set steps that take or cancel a job, so that exactly one of a worker and a client wins ([cancelling](submitted-jobs.md#cancelling)) |
 | `list_job_events(job_id, after, limit)`, `poll_job_events(job_ids, after)` | The events of one job, or of many in one query |
 | `renew_job_leases(worker_id, jobs, lease)`, `owns_job(job_id, owner)` | A worker's heartbeat (one in-place update for all of its jobs, returning the ones it still owns), and a cheap read of whether it still owns one ([several workers](submitted-jobs.md#several-workers)). `set_job_status(..., owner=)` and the lease renewal are conditional on the owner, in the statement, and raise `JobLost` when it is not |
-| `take_over_job(job_id, worker_id, lease)` | Taking a job whose lease expired: one transaction, a `lost` event and then a `running` event, `executions` + 1, a new lease; False if the lease is live. Where the database has a clock, it decides ([several workers](submitted-jobs.md#several-workers)) |
+| `take_over_job(job_id, worker_id, lease, input_hash=)` | Taking a job whose lease expired: one transaction, a `lost` event and then a `running` event, `executions` + 1, a new lease; False if the lease is live. Where the database has a clock, it decides ([several workers](submitted-jobs.md#several-workers)) |
+| `create_or_find_job(...)` (which calls `insert_or_find_job`) | The one job of a [trigger](submitted-jobs.md#triggers): creates it with its `queued` event, or returns the one that exists, and says which. The unique index decides, so two calls at once make one job |
+| `update_unqueued_job(...)` (which calls `rewrite_unqueued_job`) | Replacing `input_hash`, `job_version`, `job_hash`, `resumable` and `resumed_from`, only while the job is `INIT` with no `queued_at` |
+| `mark_job_queued(job_id, input_hash)` | Setting `queued_at`, only if it is empty and the job's `input_hash` is this one |
+| `fail_job_from_message(job_id, input_hash, error_type, error_hash, owner=)` | A worker failing a job for the message it received: only if the hash matches, and the job is `INIT` (without `owner`) or `RUNNING` with that owner |
 | `create_attempt(AttemptRecord)`, `start_attempt(...)`, `finish_attempt(AttemptFinish)`, `get_attempt(...)`, `list_attempts(...)` | Attempts |
 | `job_has_other_identity(job_id, identity_hash)` | Whether the job has a run whose identity hash differs from this one (`None` differs from any hash, and the reverse): the check that a job is for one identity ([identity](identity.md#declaring-and-passing-it)) |
 | `find_reusable_attempt(job_id, agent_hash, input_hash, identity_hash, before_execution=None)` | The attempt of a job that succeeded, at depth 1 (a step), with this agent, input and identity (`NULL`, no identity, matches only `NULL`): metadata only. With `before_execution`, only attempts of an earlier execution of the job (a takeover looks in its own job) |
+
+**A worker's steps check the message.** With `input_hash=` (the hash of the input of the message that a worker received), `start_job` and
+`take_over_job` happen only if it is the job's, and set `queued_at` if it is empty, in the same statement; `fail_job_from_message` does the same
+for a failure. `fail_queued_job` (what `client.fail` calls) sets `queued_at` too. Why a worker needs them is in
+[a second message](submitted-jobs.md#a-second-message).
 
 **Typed in, typed out.** `create_attempt` and `finish_attempt` take frozen Pydantic records (`AttemptRecord`, `AttemptFinish`), and the methods return
 Pydantic rows (`JobRow`, `AttemptRow`). Statuses, hash formats and non-negative numbers are checked once, in the model, whichever
@@ -124,7 +135,7 @@ contract against any implementation. Our two pass it.
 The schema is made by **hand-rolled, numbered, dialect-aware migrations**: a list of `Migration(version, name, sqlite, postgres)`,
 applied in order by `connect()`, each in a transaction, and recorded in `schema_migrations` (`version`, `name`, `applied_at`). The
 sqlite-only patching of added columns is gone. A later change is a new migration with the SQL of each dialect, and a migration is
-never edited once released. Migration 2, `identity_hash`, adds `attempts.identity_hash` (`NULL` for every run from before it). Migration 3, `queue_identity`, adds `job_queue.identity`; migration 5, `queue_identity_kind`, adds `job_queue.identity_kind`. Migration 6, `attempt_constraints`, renames the Postgres constraints of `attempts` from `agent_runs_...` to `attempts_...` (`ALTER TABLE ... RENAME` does not), and does nothing on sqlite. The migrations are not squashed into one baseline: each says what changed, and when.
+never edited once released. Migration 2, `identity_hash`, adds `attempts.identity_hash` (`NULL` for every run from before it). Migration 3, `queue_identity`, adds `job_queue.identity`; migration 5, `queue_identity_kind`, adds `job_queue.identity_kind`. Migration 6, `attempt_constraints`, renames the Postgres constraints of `attempts` from `agent_runs_...` to `attempts_...` (`ALTER TABLE ... RENAME` does not), and does nothing on sqlite. Migration 7, `triggers`, adds `jobs.trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, and the unique index of a [trigger](submitted-jobs.md#triggers). The migrations are not squashed into one baseline: each says what changed, and when.
 
 **The baseline migration** creates the schema of the first release, and is never edited. It carried nothing over from the database that came before
 migrations existed, which was never released: that one is **not read**. A database that has `attempts` but no `schema_migrations` raises `SetupError`
@@ -137,12 +148,19 @@ the others wait and then find them applied. Different schemas do not block each 
 applied while it waited: its file locking alone is not enough, because each process reads the applied versions first, and with several migrations a late process would run an old one on a schema that another had already
 changed (found with eight processes on one fresh file, five trials: `no such table: agent_runs`). A database that is up to date takes no lock. A connection waits for another's lock up to 30 seconds.
 
-**Upgrading without stopping (designed, not built; it comes with [triggers](submitted-jobs.md#triggers)).** `connect()` of an older version accepts a database with newer migrations, but its row models refuse a column they do not
-know, so a worker still running reads a job, fails, and drops the message. So:
+**Upgrading without stopping** (built, [#286](https://github.com/aadhithya/featherweight/issues/286)). A process that is still running reads a
+database that a newer version has migrated, so a later migration needs no stop:
 
-- **The models that read database rows ignore columns they do not know.**
+- **The models that read database rows ignore columns they do not know** (`JobRow`, `AttemptRow`, `JobEvent`). The models of what a caller writes
+  (`AttemptRecord`, `AttemptFinish`, `JobOwner`) stay strict.
 - **A migration only adds what older code can safely ignore,** such as a nullable column. A rename or a removal is done in stages, over several releases.
+- **On Postgres, a database names the columns that it reads.** `psycopg` prepares a query that it repeats, and Postgres refuses a prepared `SELECT *`
+  once its table has a new column (`cached plan must not change result type`): a running process would fail on every read. A `Database` of a user's own
+  that can prepare statements must do the same.
 - **The release that brings the first of these needs one stop of every process that uses the database:** the versions released before it are strict. Nobody runs featherweight in production yet.
+
+Before this, `connect()` of an older version accepted a database with newer migrations, but its row models refused a column they did not know, so a
+worker still running read a job, failed, and dropped the message.
 
 This is about the database, not behaviour. A feature that needs new workers (as `trigger` does) says in its release notes to upgrade every worker before using it. A release that lets old and new code run side by side from the
 start (first one that only ignores unknown columns, then the feature) was not taken: there is no one it would help today.
@@ -204,6 +222,13 @@ about the same: the change is in what the table holds. **Audited and kept:** `ag
 | `executions` | `integer` not null, default 0, `>= 0` | How many times a worker started the job; 1 for the first, one more each time it is started again |
 | `error_type`, `error_hash` | `text` null | Set for `FAILED` |
 | `created_at`, `started_at`, `completed_at` | `timestamptz` / `text` | `started_at` is cleared when the job goes back to the queue |
+| `trigger_source`, `trigger_id` | `text` null | A job made for a [trigger](submitted-jobs.md#triggers): the application's own words for what caused it, stored as given. `NULL` for any other job |
+| `scheduled_for` | `timestamptz` / `text` null | The time a scheduled run was meant for, in UTC. `NULL` when the trigger is not a scheduled run |
+| `queued_at` | `timestamptz` / `text` null | When the job was first confirmed to be [queued](submitted-jobs.md#calling-it-again). `NULL`: not confirmed |
+
+Unique index: `(name, trigger_source, trigger_id, COALESCE(scheduled_for, <a fixed value>))`, where the fixed value is `''` on sqlite and
+`'-infinity'` on Postgres, so that two triggers without a `scheduled_for` are the same one. A job without a trigger has `NULL` in `trigger_source`
+and `trigger_id`, and the index does not hold it.
 
 **`job_events`**, one row for every change of a job's status, written in the same transaction as the change: `seq` (monotonic, across all
 jobs), `job_id` (foreign key `jobs`), `type` (`queued`, `running`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `lost`), `status` (the status
@@ -333,6 +358,8 @@ No live model call. Fake models, and the dict store.
 
 - **Conformance kits:** the `Database` contract against sqlite and, when a URL is set, Postgres; the `ResultStore` contract against
   the sqlite store and the dict store.
+- **A newer schema:** with a column added to `jobs`, `job_events` and `attempts` while a connection is open, it still reads and writes, on
+  sqlite and Postgres.
 - **Migrations:** applied once, in order, recorded; a second `connect()` does nothing; an old database is refused; several processes
   connecting to a fresh Postgres schema at the same moment all connect, and the migration is applied once.
 - **Metadata only:** after runs of every kind (success, failure, retry, reused, launched, streaming, stopped), no table holds an
@@ -353,3 +380,4 @@ No live model call. Fake models, and the dict store.
 | [#61](https://github.com/aadhithya/featherweight/issues/61) | The `Database` abstract class, typed records and rows, `SqliteDatabase`, migrations, the metadata-only schema |
 | [#62](https://github.com/aadhithya/featherweight/issues/62) | `PostgresDatabase` |
 | [#63](https://github.com/aadhithya/featherweight/issues/63) | The guide, an example and the skill reference |
+| [#286](https://github.com/aadhithya/featherweight/issues/286) | Older code reads newer rows; the trigger columns and operations (of the epic [#285](https://github.com/aadhithya/featherweight/issues/285)) |
