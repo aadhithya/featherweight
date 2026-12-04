@@ -7,7 +7,7 @@ import pytest
 from fakes import settings
 from pydantic import ValidationError
 
-from featherweight.db import Status
+from featherweight.db import JobOwner, Status
 from featherweight.queue import DEAD_LETTERED, Delivery, JobMessage, JobQueue, SqliteQueue
 from featherweight.sqlite import SqliteDatabase
 from featherweight.testing import MemoryQueue, check_queue
@@ -317,6 +317,68 @@ async def test_a_job_that_could_not_be_failed_is_tried_again_at_the_next_receive
     assert (await db.get_job(job_id)).status is Status.INIT
     assert await queue.receive(0.05) is None
     assert (await db.get_job(job_id)).status is Status.FAILED
+
+
+async def duplicate_given_up_on(db, queue: SqliteQueue) -> tuple[str, Delivery]:
+    """A job with two messages: one that runs it, and a duplicate that the queue gave up on while it ran. The job was then put
+    back to `INIT`, and its lease, which the dead row waited for, is over. Returns the job and the delivery that ran it."""
+    job_id = await db.create_job("p")
+    for _ in range(2):
+        await queue.enqueue(JobMessage(job_id=job_id, job_name="p", input={}))
+    running = await queue.receive(1.0)
+    assert running is not None
+    assert await db.start_job(job_id, worker_id="w1", lease=0.2) is True
+    for _ in range(2):  # the duplicate comes back until the queue gives up on it
+        duplicate = await queue.receive(1.0)
+        assert duplicate is not None and duplicate.token != running.token
+        await queue.nack(duplicate)
+    await db.set_job_status(job_id, Status.INIT, owner=JobOwner(worker_id="w1", executions=1))
+    await asyncio.sleep(0.3)
+    return job_id, running
+
+
+async def test_a_job_with_another_message_on_the_queue_is_not_failed_for_a_dead_one(db):
+    queue = sqlite_queue(db, max_deliveries=2, nack_delay=0.01)
+    job_id, running = await duplicate_given_up_on(db, queue)
+    queue.nack_delay = 0.2
+    other = sqlite_queue(db, max_deliveries=2)  # another process on the same table
+
+    claimed = await queue.receive(0.0)  # none: the first message is claimed, and the duplicate is dead
+    assert claimed is None and (await db.get_job(job_id)).status is Status.INIT, "claimed"
+    await queue.nack(running)  # the worker gives the job back
+    assert await other.receive(0.0) is None
+    assert (await db.get_job(job_id)).status is Status.INIT, "paused"
+    again = await other.receive(2.0)  # the message that can still run the job is delivered
+    assert again is not None and again.message.job_id == job_id
+    assert await db.start_job(job_id, worker_id="w2", lease=30) is True
+
+
+@pytest.mark.parametrize("fate", ["acked", "dead", "job over"])
+async def test_a_dead_message_waits_for_the_other_one_and_then_ends_a_job_that_is_not_over(db, fate):
+    queue = sqlite_queue(db, max_deliveries=2, nack_delay=0.01)
+    job_id, running = await duplicate_given_up_on(db, queue)
+    assert await queue.receive(0.05) is None
+    assert (await db.get_job(job_id)).status is Status.INIT
+
+    if fate == "dead":
+        await queue.nack(running)
+        last = await queue.receive(2.0)
+        assert last is not None and last.delivery_count == 2
+        await queue.nack(last)
+    else:
+        if fate == "job over":
+            await db.set_job_status(job_id, Status.SUCCESS)
+        await queue.ack(running)
+    assert await queue.receive(0.05) is None
+
+    row = await db.get_job(job_id)
+    if fate == "job over":
+        assert (row.status, row.error_type) == (Status.SUCCESS, None)
+    else:
+        assert (row.status, row.error_type) == (Status.FAILED, DEAD_LETTERED)
+        assert [e.type for e in await db.list_job_events(job_id)].count("failed") == 1
+    left = await db.conn.execute_fetchall("SELECT lease_expires_at FROM job_queue")
+    assert {tuple(r) for r in left} == {(None,)}, "there is nothing left to try"
 
 
 async def test_the_lease_and_the_limit_are_checked(db):

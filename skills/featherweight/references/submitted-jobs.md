@@ -144,10 +144,9 @@ These need something to go wrong at a bad moment. The [spec](https://github.com/
 
 - **A trigger job can have two messages** (a call that died between the send and `queued_at`, or two calls at the same moment). A worker runs only a message whose input is the job's. It still runs
   once, apart from the cases of [a job that runs again](#submitting-and-following).
-- **A job can be failed as `DeadLettered` while a good message for it is still queued** ([issue #310](https://github.com/aadhithya/featherweight/issues/310), open and undecided). A duplicate message of a
-  running job comes back until the queue gives up on it. If the job is then put back to `INIT`, `SqliteQueue` can fail it before a worker takes the other message, which is then skipped.
-  A queue of your own whose dead-letter handler calls `client.fail` at such a moment does the same.
-- **An old or duplicate message that your queue dead-letters** before any worker received it fails the job, and the newer message is dropped.
+- **If your own queue dead-letters one of two messages of a job,** `client.fail` can mark the job `FAILED` although the other message is still queued, and
+  that one is then skipped. It happens to an old or duplicate message that no worker received, and to a duplicate of a running job that is then put back
+  to `INIT`. `SqliteQueue` does not have this limit: it waits for the other message.
 - **An old identity can win:** if the first message was sent and the retry changed only the identity, either message may run, usually the first. A tool that does something sensitive checks again.
 - **An old message with the same input can fail a retried job,** when it can no longer be run (its identity no longer fits, `jobs_lookup` fails).
 - **A retry during a deployment** that changed the job's definition can fail the job with `JobLookupError`, or run the old class.
@@ -270,8 +269,9 @@ several, share one database (`PostgresDatabase` ships in the package) and use a 
   delivers it again after a pause, never at once. `SqliteQueue` waits `FTW_QUEUE_NACK_DELAY` (30 seconds).
 - **How often a message may come back** is your queue's policy. `SqliteQueue` counts every delivery, however the message came back (a shutdown's `nack`
   included): after `FTW_QUEUE_MAX_DELIVERIES` (3) it marks the message `dead` and fails its job (`DeadLettered`), so a job that three shutdowns interrupt
-  is failed. A job whose lease is still alive then is failed once the lease ends. If your own queue dead-letters a message, call `client.fail(job_id)`
+  is failed. A job whose lease is still alive then is failed once the lease ends, and a job that has another message on the queue is not failed while that one is there. If your own queue dead-letters a message, call `client.fail(job_id)`
   from its dead-letter handler to end the job (it closes the attempts that were left too); it returns `False` while the job's lease is alive, so call it again after `FTW_JOB_LEASE`.
+  It cannot see your queue: do not call it while another message for that job is still queued.
 
 `examples/jobs/takeover.py` does it: it kills a worker with SIGKILL in the middle of a job, and another one takes the job over (`make example-takeover`).
 
