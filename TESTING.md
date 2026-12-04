@@ -19,6 +19,7 @@ How featherweight is tested, and the rules a change follows. This page owns thes
 | `make test-chat` | Streaming, adapters, attachments |
 | `make test-patterns` | Recipes, book, examples, the skill and the docs rules |
 | `make test` | Everything without a real model |
+| `make test-docs` | The tests that read the documentation |
 | `make coverage` | The same with coverage, the gate, the badges and the map |
 | `make package-check` | Builds the package, installs it and imports it |
 | `make e2e` | Real models, on every provider. It costs money, and is run by hand |
@@ -33,7 +34,12 @@ Decided on 2026-11-26.
 - **Measured on one run of all the tests,** grouped by source file ([`scripts/test_report.py`](scripts/test_report.py)). A suite
   run alone would not count what the tests of another suite run.
 - **The patterns have no percentage.** They have no source of their own: what counts is what their tests assert.
-- **It runs on every pull request, and not in the commit hook,** so that commits are quick. In CI it is part of the `test`
+- **A pull request that changes documentation only does not run it** (decided on 2026-12-04): it runs `make test-docs`, the tests that read the
+  documentation, with the lint, types and docs build that every pull request has. Documentation is the markdown of the root, `docs/` and `skills/`, and
+  the images of `docs/assets/`, but not the book's code. Any other change runs everything ([`scripts/ci_scope.py`](scripts/ci_scope.py)). **Why:** the
+  full run takes about eight minutes. Running no test at all was not taken: the code and the rules of the pages are tested, and a broken page would
+  reach `main`.
+- **It runs on every other pull request, and not in the commit hook,** so that commits are quick. In CI it is part of the `test`
   check, which `main` requires, so a pull request cannot be merged until it passes. It runs again for each new push to the
   pull request, and not for a push to `main`. No key is given to it, and the real-model tests are never run there.
   (Decided on 2026-11-26.)
