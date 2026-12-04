@@ -186,8 +186,9 @@ several, share one database (`PostgresDatabase` ships in the package) and use a 
   delivers it again after a pause, never at once. `SqliteQueue` waits `FTW_QUEUE_NACK_DELAY` (30 seconds).
 - **How often a message may come back** is your queue's policy. `SqliteQueue` counts every delivery, however the message came back (a shutdown's `nack`
   included): after `FTW_QUEUE_MAX_DELIVERIES` (3) it marks the message `dead` and fails its job (`DeadLettered`), so a job that three shutdowns interrupt
-  is failed. A job whose lease is still alive then is failed once the lease ends. If your own queue dead-letters a message, call `client.fail(job_id)`
+  is failed. A job whose lease is still alive then is failed once the lease ends, and a job that has another message on the queue is not failed while that one is there. If your own queue dead-letters a message, call `client.fail(job_id)`
   from its dead-letter handler to end the job (it closes the attempts that were left too); it returns `False` while the job's lease is alive, so call it again after `FTW_JOB_LEASE`.
+  It cannot see your queue: do not call it while another message for that job is still queued.
 
 `examples/jobs/takeover.py` does it: it kills a worker with SIGKILL in the middle of a job, and another one takes the job over (`make example-takeover`).
 
