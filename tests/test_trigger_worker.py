@@ -156,7 +156,7 @@ def lookup(then: Callable[[], Awaitable[Any]]):
 @pytest.mark.parametrize("other", ["new", "old"], ids=["equal inputs", "different inputs"])
 @pytest.mark.parametrize("other_first", [False, True], ids=["current first", "other first"])
 async def test_two_messages_for_one_job_make_one_run(db, other, other_first):
-    queue = Counted()
+    queue = Counted(lease=0.2)  # a message left alone while the job runs comes back, and is acknowledged once it ended
     job_id = await triggered(db)
     texts = ["new", other]
     for text in reversed(texts) if other_first else texts:
@@ -186,14 +186,16 @@ async def test_two_equal_messages_at_the_same_time_make_one_run(db):
     HOLD.clear()  # so that the job is still running when the loser asks about it
     workers = [worker(db, queue, jobs=(), jobs_lookup=lookup(find), worker_id=f"w{n}") for n in (1, 2)]
     tasks = [asyncio.create_task(w.run()) for w in workers]
-    await until(lambda: len(queue.acked) == 1)  # the loser's message, while the winner runs
+    await asyncio.wait_for(REACHED.wait(), timeout=5)
+    await asyncio.sleep(0.2)  # the loser has asked to start it too
+    assert queue.acked == [], "the loser's message is of a running job: it is left alone"
     HOLD.set()
-    await until(lambda: len(queue.acked) == 2)
+    await until(lambda: len(queue.acked) == 1)  # the winner's
     for w in workers:
         await w.stop(grace=1)
     await asyncio.gather(*tasks)
 
-    assert RAN == ["new"]
+    assert queue.acked == ["new"] and RAN == ["new"]
     assert await events(db, job_id) == ["queued", "running", "succeeded"]
 
 
@@ -459,8 +461,13 @@ async def test_a_worker_that_lost_the_job_it_took_over_does_not_fail_it(db):
         await asyncio.sleep(0.1)  # w1's lease ends before it is done, and w2 takes the job
         assert await db.take_over_job(job_id, "w2", 30)
 
-    await handle(queue, 1, worker(db, queue, jobs=(), jobs_lookup=lookup(find), worker_id="w1", lease=0.05))
+    first = worker(db, queue, jobs=(), jobs_lookup=lookup(find), worker_id="w1", lease=0.05)
+    task = asyncio.create_task(first.run())
+    await asyncio.sleep(0.3)  # long enough for it to try to fail the job
+    await first.stop(grace=1)
+    await asyncio.wait_for(task, timeout=5)
 
+    assert queue.acked == [], "the job is running elsewhere: its message is left alone"
     row = await row_of(db, job_id)
     assert (row.status, row.worker_id, row.executions) == (Status.RUNNING, "w2", 3)
     assert "failed" not in await events(db, job_id)

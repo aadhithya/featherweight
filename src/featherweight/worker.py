@@ -2,8 +2,10 @@
 
 It receives messages from a queue, runs the job each one names, writes the output through the user's result store, and records
 the outcome in the run log. It holds no state of its own beyond the tasks it is running: everything else is the database, the
-queue and the user's store. A failed job is never retried here (the user resumes it). A job made for a trigger can have more than
-one message: only one whose input is the job's is run, and any other changes nothing. See docs/specs/submitted-jobs.md.
+queue and the user's store. The message of a job that is running, here or elsewhere, is not acknowledged: it comes back, and takes
+the job over if the job's lease has expired by then. A failed job is never retried here (the user resumes it). A job made for a
+trigger can have more than one message: only one whose input is the job's is run, and any other changes nothing.
+See docs/specs/submitted-jobs.md.
 """
 
 import asyncio
@@ -232,22 +234,20 @@ class JobWorker:
                 )
                 await self.queue.ack(delivery)
                 return
-        if (
-            row.job_id in self._tasks
-        ):  # this worker is running it: the message came back while it does. Its heartbeat keeps the job
-            logger.info(
-                "worker_duplicate job_id=%s: this worker is running it", row.job_id
-            )  # (renewing needs only the ownership)
-            await self.queue.ack(delivery)
+        # This worker is running it: the message came back while it does. Its heartbeat keeps the job (renewing needs only the
+        # ownership). The job is not over, so the message is neither acknowledged nor nacked.
+        if row.job_id in self._tasks:
+            logger.info("worker_duplicate job_id=%s: this worker is running it", row.job_id)
             return
         # A message for a job that is RUNNING came back after its lease ended. If the job's lease has not expired, that is a duplicate
-        # delivery (or a slow owner): leave the job alone. If it has, its worker was lost: take it over, as a new execution.
-        # The database decides, in one step, by its own clock.
+        # delivery, a slow owner, or a dead one whose job lease ends a moment later: leave the job and the message alone, so that it
+        # comes back. If it has expired, its worker was lost: take it over, as a new execution. The database decides, in one step, by
+        # its own clock.
         taken: JobOwner | None = None  # set when this worker took the job over
         if row.status is Status.RUNNING:
             if not await self.db.take_over_job(row.job_id, self.worker_id, self.lease, input_hash=sent_hash):
-                logger.info("worker_duplicate job_id=%s: another worker has it", row.job_id)
-                await self.queue.ack(delivery)
+                logger.info("worker_duplicate job_id=%s: not taken over: another worker has it", row.job_id)
+                await self._ack_if_nothing_left(row.job_id, delivery, sent_hash)
                 return
             current = await self.db.get_job(row.job_id)
             if current is None:  # deleted under us: nothing to run
@@ -311,7 +311,7 @@ class JobWorker:
                 "worker_skipped job_id=%s: it was cancelled, is not queued any more, or the message is outdated",
                 row.job_id,
             )
-            await self.queue.ack(delivery)
+            await self._ack_if_nothing_left(row.job_id, delivery, sent_hash)
             return
         started = await self.db.get_job(row.job_id)
         if started is None:  # deleted under us: nothing to run
@@ -363,7 +363,8 @@ class JobWorker:
         self, job_id: str, exc: BaseException, delivery: Delivery, sent_hash: str | None, owner: JobOwner | None
     ) -> None:
         """Fail a job that will not run, and acknowledge its message. For a job of a trigger (`sent_hash`) the step is conditional:
-        the message is still the job's, and the job is still `INIT`, or is this worker's after a takeover (`owner`)."""
+        the message is still the job's, and the job is still `INIT`, or is this worker's after a takeover (`owner`). A step that
+        does not go through acknowledges the message only if it has nothing left to do."""
         error_type, error_hash = error_fields(exc)  # the text goes to the log, not the run log
         if sent_hash is None:
             await self.db.set_job_status(job_id, Status.FAILED, error_type=error_type, error_hash=error_hash)
@@ -373,10 +374,18 @@ class JobWorker:
                 job_id,
                 error_type,
             )
-            await self.queue.ack(delivery)
+            await self._ack_if_nothing_left(job_id, delivery, sent_hash)
             return
         logger.error("job_failed job_id=%s error=%s: %s", job_id, error_type, exc)
         await self.queue.ack(delivery)
+
+    async def _ack_if_nothing_left(self, job_id: str, delivery: Delivery, sent_hash: str | None) -> None:
+        """After a step on the job that did not go through: acknowledge the message only if its job is over or unknown, or the
+        message is outdated. Otherwise leave it alone (a job that is `RUNNING`, or back in `INIT`): it comes back by the queue's
+        lease."""
+        current = await self.db.get_job(job_id)
+        if current is None or current.status in FINAL or sent_hash not in (None, current.input_hash):
+            await self.queue.ack(delivery)
 
     async def _run_job(
         self,

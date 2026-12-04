@@ -164,7 +164,9 @@ several, share one database (`PostgresDatabase` ships in the package) and use a 
 - **A worker that dies.** While a worker runs a job it renews two leases about every 20 seconds (a third of `lease`, 60 seconds by default): the
   job's, in the database, and its message's, in the queue. If the worker dies, the leases run out. The message comes back to another worker,
   which sees that the job's lease expired and **takes it over**: the same job, with `executions` one higher and a `lost` event in its
-  events (queued, running, lost, running, succeeded). A message that arrives while the job's lease is still alive is a duplicate: it is acknowledged and the job is left alone.
+  events (queued, running, lost, running, succeeded). A message that arrives while the job is running and its lease is still alive is left alone, and so is the job: it is not acknowledged, so it comes back
+  after the queue's lease, until the job has ended (then it is acknowledged) or its lease has expired (then the job is taken over). A dead worker's message can
+  come back a moment before the job's lease ends, and the job is then taken over the next time.
 - **What the new worker reuses.** If the job is `resumable`, the steps that finished before the worker died are reused, as in a
   [resume](jobs.md#resuming-a-job); otherwise the job runs again from the start. A resume is you running a job that *ended* again, as a new
   job; a takeover is the system running a job that *did not end* again, as the same job.

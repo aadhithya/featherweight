@@ -65,6 +65,10 @@ Search: `.conn` on a `PostgresDatabase`. (`SqliteDatabase` still has its own.)
 now, when its calls share a connection or a transaction. Give each call its own, or let one run at a time. Search: `class .*(Database)`. Check:
 run `testing.check_database` against it.
 
+**A worker no longer acknowledges the message of a job that is running.** It acknowledged one as a duplicate, and a dead worker's job could stay `RUNNING`.
+No code changes. With a queue of your own, such a message now comes back after its lease until the job has ended, and each time is a delivery: check your limit
+of deliveries and your dead-letter handling. `client.fail` returns `False` for a job whose lease is still alive ([several workers](submitted-jobs.md#several-workers)).
+
 ## What breaks
 
 | # | Change | You are affected if you... |
