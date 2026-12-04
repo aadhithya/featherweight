@@ -1,10 +1,10 @@
 """Following a job: its events, as an async stream, and waiting for it to end.
 
-The database writes an event in the transaction of every status change (see `Database`). Here they are read:
-- **in the process that wrote them**, the database publishes each event at commit, so a listener hears it at once, with no
-  polling;
-- **from another process**, the events table must be read, so each `Database` object has **one reader task** that polls it, with
-  a growing delay, for every open stream together (one query, however many streams), and fans the events out.
+The database writes an event in the transaction of every status change (see `Database`). Each `Database` object has **one reader
+task** that reads them from the table, for every open stream together (one query, however many streams), and fans them out. Every
+event reaches a stream that way, in `seq` order:
+- **written through the same object**, the database publishes it at commit, which only wakes the reader: it reads at once;
+- **written by another process**, it is found when the reader next polls, after a delay that grows while nothing arrives.
 A stream reads the stored events first and listens second, and drops what it has already given, so it misses nothing and gives
 nothing twice. See docs/specs/submitted-jobs.md.
 """
@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 POLL_START = 0.05  # seconds between two reads of the table when something has just arrived...
 POLL_MAX = 1.0  # ...growing to this while nothing does
+READ_GAP = 0.01  # two reads are never closer than this, so a burst of commits in this process does not cost a read each
 
 
 class _Subscription:
@@ -34,12 +35,13 @@ class _Subscription:
 
 
 class EventHub:
-    """The listeners of one `Database` object, and the one reader task that serves the ones in other processes."""
+    """The listeners of one `Database` object, and the one reader task that gives them the events of the table."""
 
     def __init__(self, db: Database):
         self._db = db
         self._subs: dict[str, list[_Subscription]] = {}
         self._reader: asyncio.Task[None] | None = None
+        self._written = asyncio.Event()  # set when this process commits an event of a followed job: read now
         self.polls = 0  # how many times the table has been read: a count for the tests
 
     @property
@@ -50,6 +52,7 @@ class EventHub:
         sub = _Subscription(job_id, after)
         self._subs.setdefault(job_id, []).append(sub)
         if self._reader is None:
+            self._written = asyncio.Event()  # new with each reader: it belongs to the loop
             self._reader = asyncio.create_task(self._read())
         return sub
 
@@ -63,8 +66,15 @@ class EventHub:
             self._reader.cancel()  # the last stream is closed: the reader goes with it
             self._reader = None
 
-    def publish(self, event: JobEvent) -> int:
-        """Give an event to the streams that follow its job and have not had it. Returns how many had it new."""
+    def publish(self, event: JobEvent) -> None:
+        """An event was committed in this process: if its job is followed, wake the reader. The event is not handed to the
+        streams from here, because it could overtake one of another process that has not been read, which would be dropped."""
+        if event.job_id in self._subs:
+            self._written.set()
+
+    def _deliver(self, event: JobEvent) -> int:
+        """Give an event read from the table to the streams that follow its job and have not had it. Returns how many had it
+        new."""
         fresh = 0
         for sub in self._subs.get(event.job_id, []):
             if event.seq > sub.queued:
@@ -77,6 +87,7 @@ class EventHub:
     async def _read(self) -> None:
         delay = POLL_START
         while self._subs:
+            self._written.clear()  # before the read: what is committed while it runs wakes the next one
             after = min(sub.last for subs in self._subs.values() for sub in subs)
             try:
                 events = await self._db.poll_job_events(list(self._subs), after)
@@ -84,9 +95,12 @@ class EventHub:
                 logger.warning("events_poll_failed error_type=%s", type(exc).__name__)
                 events = []
             self.polls += 1
-            fresh = sum(self.publish(event) for event in events)
+            fresh = sum(self._deliver(event) for event in events)
             delay = POLL_START if fresh else min(delay * 2, POLL_MAX)
-            await asyncio.sleep(delay)
+            await asyncio.sleep(READ_GAP)
+            with contextlib.suppress(TimeoutError):  # the rest of the delay, cut short by a commit in this process
+                async with asyncio.timeout(delay - READ_GAP):
+                    await self._written.wait()
 
 
 def hub_for(db: Database) -> EventHub:
