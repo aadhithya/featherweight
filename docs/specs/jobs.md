@@ -43,7 +43,7 @@ process or on a worker. `run_job(runner, job, input, *, job_id=None, resume_from
   there is nothing more to do (a second write would find the job not `RUNNING` and report it lost). Only this write is retried: others, such as
   creating a job, are not safe to repeat. It needs nothing new of a `Database`.
 - **If the final status cannot be written** after that (designed, not built), a job in your process (`run_job`, or a background job that runs here) is marked `FAILED`
-  instead, tried once; the error is raised as before. If that write fails too, it is logged and the row stays `RUNNING`. A job on a worker is not
+  instead, tried once; the error is raised as before. The same holds for any error that leaves such a job unfinished, as a database read before it starts. If that write fails too, it is logged and the row stays `RUNNING`. A job on a worker is not
   failed for this: it is put back to run again ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)).
 - A job that was cancelled before it could start is not run: the outcome has the status the job has, no result, and an error that says so.
 - `run_job(..., resume_from=old_job_id)` and `db.create_job(name, resume_from=old_job_id)` create a **new** job that

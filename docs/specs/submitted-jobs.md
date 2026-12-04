@@ -182,6 +182,8 @@ counted, so a job interrupted by three shutdowns is failed. `check_queue` waits 
   marked `CANCELLED`, not run, and its message is acknowledged. Today the job runs, and only the cancel poll can stop it.
 - **A job's task is cancelled once.** The cancel poll does not cancel a task again while it writes its end: a second cancel would cut off the write and its
   retries, and leave the job or an attempt `RUNNING`. Today the poll cancels it every second until the job is final.
+- **A known limit:** a shutdown that lands in the instant between taking a job and starting its task does not give the job back. Its message is not
+  acknowledged, so it returns, and the job is taken over once its lease ends.
 - **A failing queue does not stop the worker.** If `receive` raises, it logs the error, waits (`FTW_WORKER_RECEIVE_TIMEOUT`) and asks again; if `ack` or `nack`
   raises, it logs and goes on, and the message comes back by the queue's lease. A fault that does not go away (the queue is set up wrongly, say) is the developer's to fix: the logs show it.
 
