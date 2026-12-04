@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import pytest
 from fakes import run_pipeline
 
+from featherweight import events as events_module
 from featherweight import sse
 from featherweight.db import JobEvent
 from featherweight.events import hub_for, job_events, wait_for_job
@@ -157,18 +158,27 @@ async def test_a_listener_that_starts_midway_misses_nothing_and_gets_nothing_twi
     assert seqs == sorted(set(seqs))
 
 
-async def test_a_listener_in_the_same_process_hears_at_commit_with_no_polling(any_db, monkeypatch):
+@pytest.fixture
+def no_timed_polls(monkeypatch):
+    """A reader that, after a read, would not poll again for a minute: only a commit in this process can make it read."""
+    monkeypatch.setattr(events_module, "POLL_START", 60.0)
+    monkeypatch.setattr(events_module, "POLL_MAX", 60.0)
+
+
+async def idle(hub, polls: int = 1) -> None:
+    """Wait until the reader has read `polls` times and is asleep."""
+    async with asyncio.timeout(2):
+        while hub.polls < polls:
+            await asyncio.sleep(0.001)
+
+
+async def test_a_listener_in_the_same_process_hears_at_commit_without_waiting_for_a_poll(any_db, no_timed_polls):
     db = any_db
-
-    async def nothing(*args, **kwargs):
-        return []  # the table is never read: only the publication at commit can reach the stream
-
-    monkeypatch.setattr(type(db), "poll_job_events", nothing)
     job = await db.create_job("p")
     stream = job_events(db, job)
     assert types(await take(stream, 1)) == ["queued"]
     waiting = asyncio.create_task(anext(stream))
-    await asyncio.sleep(0)  # let the stream start to wait
+    await idle(hub_for(db))
     await db.set_job_status(job, Status.RUNNING)
     assert (await asyncio.wait_for(waiting, 0.5)).type == "running"
     await stream.aclose()
@@ -187,6 +197,91 @@ async def test_a_listener_in_another_process_hears_through_the_one_reader(tmp_pa
         await writer.set_job_status(job, Status.SUCCESS)
         assert types(await take(stream, 1)) == ["succeeded"]
         assert hub_for(reader).polls >= 1
+
+
+# every event reaches a stream from the table, in order
+
+
+async def test_a_local_event_does_not_overtake_one_of_another_process_that_was_not_read(tmp_path, no_timed_polls):
+    path = tmp_path / "order.db"
+    async with SqliteDatabase(path) as other, SqliteDatabase(path) as local:
+        job = await local.create_job("p")
+        stream = job_events(local, job)
+        seen = await take(stream, 1)
+        waiting = asyncio.create_task(anext(stream))
+        await idle(hub_for(local))
+        await other.set_job_status(job, Status.RUNNING)  # not read: the reader is asleep
+        await local.set_job_status(job, Status.SUCCESS)  # the final event, written here
+        seen.append(await asyncio.wait_for(waiting, 2))
+        seen += await asyncio.wait_for(_collect(stream), 2)
+        assert types(seen) == ["queued", "running", "succeeded"]
+
+
+async def test_a_read_that_fails_loses_nothing_and_keeps_the_order(tmp_path, monkeypatch):
+    path = tmp_path / "failing.db"
+    async with SqliteDatabase(path) as other, SqliteDatabase(path) as local:
+        job = await local.create_job("p")
+        original = local.poll_job_events
+        broken = False
+        failures = 0
+
+        async def failing(job_ids, after=0):
+            nonlocal failures
+            if broken and not failures:
+                failures += 1
+                raise OSError("the database is away")
+            return await original(job_ids, after)
+
+        monkeypatch.setattr(local, "poll_job_events", failing)
+        monkeypatch.setattr(events_module, "POLL_START", 0.2)
+        stream = job_events(local, job)
+        await take(stream, 1)
+        await idle(hub_for(local))
+        await other.set_job_status(job, Status.RUNNING)
+        broken = True
+        await local.set_job_status(job, Status.SUCCESS)  # the read it asks for fails
+        assert types(await take(stream, 2, timeout=5)) == ["running", "succeeded"]
+        assert failures == 1
+
+
+async def test_an_event_committed_while_the_reader_reads_is_read_next(any_db, monkeypatch, no_timed_polls):
+    db = any_db
+    job = await db.create_job("p")
+    original = db.poll_job_events
+    calls = 0
+
+    async def commit_during_the_first_read(job_ids, after=0):
+        nonlocal calls
+        calls += 1
+        found = await original(job_ids, after)
+        if calls == 1:
+            await db.set_job_status(job, Status.RUNNING)  # too late for what was just found
+        return found
+
+    monkeypatch.setattr(db, "poll_job_events", commit_during_the_first_read)
+    stream = job_events(db, job)
+    assert types(await take(stream, 2)) == ["queued", "running"]
+    assert calls == 2
+    await stream.aclose()
+
+
+async def test_a_burst_of_commits_does_not_cost_a_read_each(any_db, monkeypatch, no_timed_polls):
+    db = any_db
+    jobs = [await db.create_job("p") for _ in range(30)]
+    monkeypatch.setattr(events_module, "READ_GAP", 0.5)  # far longer than the 30 commits take
+    streams = [job_events(db, job) for job in jobs]
+    await asyncio.gather(*(take(stream, 1) for stream in streams))
+    hub = hub_for(db)
+    await idle(hub)
+    waiting = [asyncio.create_task(anext(stream)) for stream in streams]
+    before = hub.polls
+    for job in jobs:
+        await db.set_job_status(job, Status.RUNNING)
+    got = await asyncio.wait_for(asyncio.gather(*waiting), 5)
+    assert {e.job_id for e in got} == set(jobs)
+    assert 1 <= hub.polls - before <= 2
+    for stream in streams:
+        await stream.aclose()
 
 
 async def test_one_reader_serves_many_streams(tmp_path):
