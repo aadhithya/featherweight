@@ -129,6 +129,9 @@ Another database is an implementation of the class. To make that safe, the [sche
 type, nullability and constraint), the rows and records are models, and a **conformance kit** (`featherweight.testing`) runs the
 contract against any implementation. Our two pass it.
 
+**Calls can be concurrent** (designed, not built): a worker that runs several jobs calls its `Database` at the same time, as it does the queue and the
+result store. `check_database` will always test it, with calls made together, so a `Database` of your own that passes today can start to fail; the release
+notes say so. How an implementation keeps its calls apart is its own business.
 
 ## Migrations
 
@@ -305,7 +308,27 @@ are kept:
 It runs the same migrations with the `postgres` SQL of each, with **native types** (`timestamptz`, `jsonb`, `boolean`, an identity
 column), because Postgres is the deployment choice. The tables live in their own schema (a lowercase identifier, created when
 it does not exist), so they never collide with an application's tables. The session is UTC and each statement commits (a
-migration runs in one transaction). One connection per `PostgresDatabase`, like sqlite; a pool is a later step.
+migration runs in one transaction). Today a `PostgresDatabase` has one connection, and calls made at the same time share it: their transactions overlap, and writes that report success can be lost.
+
+### The connection pool
+
+**Designed, not built.** A `PostgresDatabase` keeps a pool of connections, `psycopg_pool` (3.3.2 or later, which the `postgres` extra brings:
+earlier versions let the check swallow a cancellation), and each call takes a connection of its own.
+
+- **Size:** at most 5 connections a process, 1 kept when idle. `PostgresDatabase(dsn, schema=..., pool_size=...)`, else `FTW_PG_POOL_SIZE`, else 5
+  (it joins [the settings](configuration.md#the-settings) when built). Before the default is settled, a loaded worker is tested with it.
+- **Each connection is checked before use** (`check_connection`), so that one that died (a restart of Postgres, a dropped idle connection) is replaced
+  and not handed out. It costs one small query for each use. The library does not check by default; Postgres job queues that use it switch it on.
+- **The rest is the library's own:** a call waits up to 30 seconds for a connection, idle connections above the 1 are closed after 10 minutes, and
+  `close()` behaves as the pool's does. A pool that stays full for most of a job's lease can delay a heartbeat, and the job is then taken over.
+- **A network that goes silent** is for the settings of the connection string (keepalives and timeouts), which are the developer's.
+- **A long wait for a connection logs a warning.**
+- **Every connection of the pool is set up alike** (its own schema, UTC, each statement committing), also one that replaces a dead one.
+- **`connect()`** makes the schema and applies the migrations on a connection of its own, and then opens the pool, so that a wrong connection string raises
+  its own error and the migration lock never stays in the pool.
+- **`db.conn` is removed** (breaking): there is no one connection to give. For queries of its own an application opens its own connection.
+
+A process now uses up to 5 server connections, not 1: count them against the server's limit.
 
 There is **no `results` table and no Postgres result store**: with a `PostgresDatabase` the runner has no default store, so pass
 `results=` (or resume is unavailable).
@@ -369,6 +392,9 @@ No live model call. Fake models, and the dict store.
   results deleted, no store, a non-resumable old job, nothing stored for the cases listed above.
 - **The agent hash:** a change to either schema changes it.
 - **The rest of the suite** moves to the new records and rows.
+
+Not built: `check_database` with calls made together (it fails on one shared connection); on Postgres, what is written is read from a second connection,
+a terminated connection is replaced, a call cancelled once and twice, a full pool, a wrong connection string, and a migration that fails releases its lock.
 
 ## The work
 

@@ -145,6 +145,10 @@ validate) does not need one: the worker fails the job and acknowledges it ([the 
 They are the provider's settings, and not part of the interface. A queue should have a limit, or a message that always fails comes back
 for ever. When it gives up, `client.fail(job_id)` ends the job ([several workers](#several-workers)).
 
+**A queue can give up before the job's lease ends** (a short pause and a low limit, with a job whose worker could not put it back). `client.fail` then returns
+`False`, because the job still counts as running: call it again after the lease (`FTW_JOB_LEASE`), or give the queue enough tries to last longer than the lease.
+`SqliteQueue` does the same for the jobs it gives up on.
+
 **How it maps** (from the providers' documentation: featherweight ships none of these, and none was tested):
 
 | Provider | `ack` | `nack` | `extend` | Giving up |
@@ -168,14 +172,16 @@ counted, so a job interrupted by three shutdowns is failed. `check_queue` waits 
   for a job that is `RUNNING`, here or elsewhere, is left alone, not acknowledged: it comes back, and if the job's lease has expired by then, a worker takes the job over.
 - **One way to give up a job that did not finish,** for a shutdown and for an unexpected error alike: put the job back to `INIT`, then `nack`. It runs again after the queue's pause, with no lease to wait for. If the database does not let the job be put back, the message is left alone, and the first rule recovers it.
   This includes an error of the run log (`Database`) while the job runs, which today can mark the job `FAILED`: it is not the job's failure. The runner has
-  to let such an error out, and not return it as a failed run. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
+  to let such an error out, and not return it as a failed run. **Open:** how the job tells an error of the run log from an error of its own code. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
 
 **Also** (designed, not built):
 - **Attempts of a lost execution are closed** (agreed in principle). An attempt that was never finished is finished as `CANCELLED` by the worker that gives the job
-  back after an error, by the worker that takes the job over, and by `client.fail` when the queue gave up, with the operations `Database` already has (`list_attempts`, `finish_attempt`): nothing new is asked of a
+  back after an error, by the worker that takes the job over, and by whatever fails the job when the queue gave up (`client.fail`, or `SqliteQueue` itself), with the operations `Database` already has (`list_attempts`, `finish_attempt`): nothing new is asked of a
   `Database`. If that fails, it is logged and the job goes on. There is no sweeper. Today only a runner that is still alive closes them.
 - **A takeover honours a cancel request.** After it takes a job over, and before it runs it, the worker reads `cancel_requested`: if it is set, the job is
   marked `CANCELLED`, not run, and its message is acknowledged. Today the job runs, and only the cancel poll can stop it.
+- **A job's task is cancelled once.** The cancel poll does not cancel a task again while it writes its end: a second cancel would cut off the write and its
+  retries, and leave the job or an attempt `RUNNING`. Today the poll cancels it every second until the job is final.
 - **A failing queue does not stop the worker.** If `receive` raises, it logs the error, waits (`FTW_WORKER_RECEIVE_TIMEOUT`) and asks again; if `ack` or `nack`
   raises, it logs and goes on, and the message comes back by the queue's lease. A fault that does not go away (the queue is set up wrongly, say) is the developer's to fix: the logs show it.
 
