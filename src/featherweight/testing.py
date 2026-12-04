@@ -7,7 +7,7 @@ import hashlib
 import inspect
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 from featherweight.db import AttemptFinish, AttemptRecord, Database, JobLost, JobOwner
@@ -446,6 +446,236 @@ async def _check_job_events(db: Database) -> None:
     assert {e.job_id for e in await db.poll_job_events([job], after=second.seq)} == {job}
 
 
+async def _check_trigger_jobs(db: Database) -> None:
+    """One job for one trigger: creating or finding it, also when two calls arrive at once, and replacing what a job that was
+    never queued was created with."""
+    when = datetime(2026, 11, 27, 9, 30, tzinfo=timezone(timedelta(hours=2)))
+
+    async def trigger(name: str = "triggered", source: str = "mail:a", id: str = "m-1", **more: Any):
+        more.setdefault("input_hash", _hash("in"))
+        return await db.create_or_find_job(name, trigger_source=source, trigger_id=id, **more)
+
+    row, created = await trigger(job_version="1", job_hash=_hash("job"))
+    assert created is True and row.status is Status.INIT, "a trigger that has no job makes one, in INIT"
+    assert (row.name, row.trigger_source, row.trigger_id, row.scheduled_for) == ("triggered", "mail:a", "m-1", None)
+    assert (row.input_hash, row.job_version, row.job_hash) == (_hash("in"), "1", _hash("job"))
+    assert row.queued_at is None and row.resumable is False and row.resumed_from is None
+    assert await db.get_job(row.job_id) == row, "create_or_find_job returns the job's row"
+    again, created = await trigger(input_hash=_hash("other"), job_version="2", resumable=True)
+    assert created is False and again == row, "the same trigger finds the job, and changes nothing of it"
+    assert [e.type for e in await db.list_job_events(row.job_id)] == ["queued"], "one job, one `queued` event"
+
+    changes: tuple[dict[str, Any], ...] = (
+        {"name": "another"},
+        {"source": "mail:b"},
+        {"id": "m-2"},
+        {"scheduled_for": when},
+    )
+    for change in changes:
+        other, created = await trigger(**change)
+        assert created is True and other.job_id != row.job_id, f"a trigger that differs is another job: {change}"
+
+    run, created = await trigger(id="run", scheduled_for=when)
+    assert created is True and run.scheduled_for == when, "scheduled_for comes back as the same moment"
+    assert run.scheduled_for is not None and run.scheduled_for.utcoffset() == timedelta(0), "and in UTC"
+    same, created = await trigger(id="run", scheduled_for=when.astimezone(UTC))
+    assert created is False and same.job_id == run.job_id, "the same moment in another time zone is the same run"
+    later, created = await trigger(id="run", scheduled_for=when + timedelta(microseconds=1))
+    assert created is True and later.job_id != run.job_id, "another moment is another run"
+    try:
+        await trigger(id="naive", scheduled_for=datetime(2026, 11, 27, 9, 30))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a scheduled_for without a time zone must raise ValueError")
+
+    plain = await db.get_job(await db.create_job("triggered"))
+    assert plain is not None and (plain.trigger_source, plain.trigger_id, plain.scheduled_for) == (None, None, None)
+    assert plain.queued_at is None, "a new job is not queued yet"
+    assert await db.create_job("triggered") != plain.job_id, "jobs without a trigger are not held to one"
+
+    # two calls at the same moment make one job, with and without a scheduled_for
+    for n, scheduled in enumerate((None, when) * 10):
+        first, second = await asyncio.gather(
+            trigger("race", id=f"r-{n}", scheduled_for=scheduled), trigger("race", id=f"r-{n}", scheduled_for=scheduled)
+        )
+        assert [first[1], second[1]].count(True) == 1, f"exactly one of two calls creates the job ({scheduled=})"
+        assert first[0].job_id == second[0].job_id, f"and both get that job ({scheduled=})"
+        events = await db.list_job_events(first[0].job_id)
+        assert [e.type for e in events] == ["queued"], "with one `queued` event"
+
+    # resuming has the rules of create_job
+    kept = await db.create_job("old", resumable=True)
+    lost = await db.create_job("old")
+    resumed, _ = await trigger(id="resume", resume_from=kept)
+    assert resumed.resumed_from == kept and resumed.resumable is True, "a job that resumes another is resumable"
+    for bad, error in ((lost, ValueError), ("no-such-job", LookupError)):
+        try:
+            await trigger(id="bad-resume", resume_from=bad)
+        except error:
+            pass
+        else:
+            raise AssertionError(f"resuming {bad!r} must raise {error.__name__}")
+    _, created = await trigger(id="bad-resume")
+    assert created is True, "a refused call writes no job"
+
+    # a job that is not queued is replaced
+    job, _ = await trigger(id="update", resumable=True)
+    assert (
+        await db.update_unqueued_job(job.job_id, input_hash=_hash("new"), job_version="2", job_hash=_hash("job 2"))
+        is True
+    ), "a job that is INIT and not queued can be updated"
+    row = await db.get_job(job.job_id)
+    assert row is not None and (row.input_hash, row.job_version, row.job_hash) == (_hash("new"), "2", _hash("job 2"))
+    assert row.resumable is False and row.resumed_from is None, "the latest resumable and resume_from count"
+    assert row.queued_at is None and row.status is Status.INIT
+    assert await db.update_unqueued_job(job.job_id, input_hash=_hash("new"), resume_from=kept) is True
+    row = await db.get_job(job.job_id)
+    assert row is not None and row.resumed_from == kept and row.resumable is True
+    for bad, error in ((lost, ValueError), ("no-such-job", LookupError)):
+        try:
+            await db.update_unqueued_job(job.job_id, input_hash=_hash("x"), resume_from=bad)
+        except error:
+            pass
+        else:
+            raise AssertionError(f"updating to resume {bad!r} must raise {error.__name__}")
+    assert await db.get_job(job.job_id) == row, "a refused update changes nothing"
+    assert [e.type for e in await db.list_job_events(job.job_id)] == ["queued"], "an update writes no event"
+
+    queued, _ = await trigger(id="update-queued")
+    assert await db.mark_job_queued(queued.job_id, _hash("in")) is True
+    running, _ = await trigger(id="update-running")
+    assert await db.start_job(running.job_id) is True
+    cancelled, _ = await trigger(id="update-cancelled")
+    assert await db.cancel_queued_job(cancelled.job_id) is True
+    for what in (queued, running, cancelled):
+        before = await db.get_job(what.job_id)
+        assert await db.update_unqueued_job(what.job_id, input_hash=_hash("late")) is False, (
+            "a job that is queued, or not INIT, is not updated"
+        )
+        assert await db.get_job(what.job_id) == before
+    assert await db.update_unqueued_job("no-such-job", input_hash=_hash("late")) is False
+
+
+async def _check_queued_at(db: Database) -> None:
+    """`queued_at` is set once, and only for the input that the job has: by a caller that sent it, by a worker that received it
+    (in the step that takes or fails the job), and by the failing of a dead-lettered job."""
+    mine, old = _hash("input: current"), _hash("input: old")
+    boom = _hash("boom")
+
+    async def new() -> str:
+        return await db.create_job("queued", input_hash=mine)
+
+    async def state(job_id: str) -> tuple[Status, datetime | None, list[str]]:
+        row = await db.get_job(job_id)
+        assert row is not None
+        return row.status, row.queued_at, [e.type for e in await db.list_job_events(job_id)]
+
+    # a caller that sent the message
+    job = await new()
+    assert await db.mark_job_queued(job, old) is False, "another input does not mark the job queued"
+    assert await state(job) == (Status.INIT, None, ["queued"])
+    assert await db.mark_job_queued(job, mine) is True
+    status, first, events = await state(job)
+    assert status is Status.INIT and events == ["queued"], "marking a job queued changes no status and writes no event"
+    assert first is not None and first.tzinfo is not None, "queued_at is a timezone-aware time"
+    await asyncio.sleep(0.01)
+    assert await db.mark_job_queued(job, mine) is False, "the first confirmation stays"
+    assert await db.start_job(job, input_hash=mine) is True
+    assert (await state(job))[1] == first, "and a worker keeps it too"
+    assert await db.mark_job_queued("no-such-job", mine) is False
+    taken = await new()
+    assert await db.start_job(taken) is True
+    assert (await state(taken))[1] is None, "a start without a message's hash does not set queued_at"
+    assert await db.mark_job_queued(taken, mine) is True, "a job that a worker already has can still be marked"
+
+    # a worker that starts a job for a message
+    job = await new()
+    assert await db.start_job(job, "w1", 30, input_hash=old) is False, "an outdated message does not start the job"
+    assert await state(job) == (Status.INIT, None, ["queued"]), "and changes nothing"
+    row = await db.get_job(job)
+    assert row is not None and row.executions == 0 and row.worker_id is None
+    assert await db.start_job(job, "w1", 30, input_hash=mine) is True
+    status, queued_at, events = await state(job)
+    assert status is Status.RUNNING and queued_at is not None and events == ["queued", "running"]
+    assert await db.start_job(job, "w2", 30, input_hash=mine) is False, "a job is not started twice"
+
+    # a worker that takes a lost job over for a message
+    short = 0.05
+    job = await new()
+    assert await db.start_job(job, "w1", short) is True
+    await asyncio.sleep(short * 3)
+    assert await db.take_over_job(job, "w2", 30, input_hash=old) is False, "an outdated message takes nothing over"
+    assert await state(job) == (Status.RUNNING, None, ["queued", "running"])
+    row = await db.get_job(job)
+    assert row is not None and row.worker_id == "w1" and row.executions == 1
+    assert await db.take_over_job(job, "w2", 30, input_hash=mine) is True
+    status, queued_at, events = await state(job)
+    assert status is Status.RUNNING and queued_at is not None and events == ["queued", "running", "lost", "running"]
+    assert await db.take_over_job(job, "w3", 30, input_hash=mine) is False, "a live lease is not taken over"
+
+    # a worker that fails a job for a message, before it started it
+    job = await new()
+    assert await db.fail_job_from_message(job, old, "Boom", boom) is False, "an outdated message fails nothing"
+    assert await state(job) == (Status.INIT, None, ["queued"])
+    assert await db.fail_job_from_message(job, mine, "Boom", boom) is True
+    status, queued_at, events = await state(job)
+    assert status is Status.FAILED and queued_at is not None and events == ["queued", "failed"]
+    row = await db.get_job(job)
+    assert row is not None and (row.error_type, row.error_hash) == ("Boom", boom) and row.completed_at is not None
+    last = (await db.list_job_events(job))[-1]
+    assert (last.status, last.error_type, last.error_hash) == (Status.FAILED, "Boom", boom)
+    assert await db.fail_job_from_message(job, mine, "Boom", boom) is False, "a final job stays as it is"
+    assert await db.fail_job_from_message("no-such-job", mine, "Boom", boom) is False
+
+    # and after it took it: only the owner
+    job = await new()
+    assert await db.start_job(job, "w1", 30) is True
+    owner = JobOwner(worker_id="w1", executions=1)
+    assert await db.fail_job_from_message(job, mine, "Boom", boom) is False, "a running job needs its owner"
+    for stranger in (JobOwner(worker_id="w2", executions=1), JobOwner(worker_id="w1", executions=2)):
+        assert await db.fail_job_from_message(job, mine, "Boom", boom, owner=stranger) is False
+    assert await db.fail_job_from_message(job, old, "Boom", boom, owner=owner) is False
+    assert await state(job) == (Status.RUNNING, None, ["queued", "running"])
+    assert await db.fail_job_from_message(job, mine, "Boom", boom, owner=owner) is True
+    status, queued_at, _ = await state(job)
+    row = await db.get_job(job)
+    assert status is Status.FAILED and queued_at is not None and row is not None and row.lease_expires_at is None
+    assert await db.fail_job_from_message(await new(), mine, "Boom", boom, owner=owner) is False, (
+        "with an owner, the job must be running"
+    )
+
+    # a job that was never given an input hash matches no message
+    bare = await db.create_job("queued")
+    assert await db.start_job(bare, input_hash=mine) is False
+    assert await db.mark_job_queued(bare, mine) is False
+
+    # a dead-lettered job was queued
+    job = await new()
+    assert await db.fail_queued_job(job, "DeadLettered", _hash("DeadLettered")) is True
+    assert (await state(job))[1] is not None, "fail_queued_job sets queued_at"
+    job = await new()
+    assert await db.mark_job_queued(job, mine) is True
+    first = (await state(job))[1]
+    await asyncio.sleep(0.01)
+    assert await db.fail_queued_job(job, "DeadLettered", _hash("DeadLettered")) is True
+    assert (await state(job))[1] == first, "and keeps the one it had"
+    live = await new()
+    assert await db.start_job(live, "w1", 30) is True
+    assert await db.fail_queued_job(live, "DeadLettered", _hash("DeadLettered")) is False
+    assert (await state(live))[1] is None, "a refused step does not set queued_at"
+
+    # an update and a message with the old input at the same moment: the step checks the hash itself, so one of the two wins
+    for step in ("start", "mark") * 10:
+        job = await db.create_job("queued", input_hash=mine)
+        other = db.start_job(job, input_hash=mine) if step == "start" else db.mark_job_queued(job, mine)
+        updated, done = await asyncio.gather(db.update_unqueued_job(job, input_hash=old), other)
+        assert updated != done, f"an update and `{step}` of the replaced input must not both win, or both lose"
+        row = await db.get_job(job)
+        assert row is not None and row.input_hash == (old if updated else mine)
+        assert (row.queued_at is None) is updated
+
+
 async def check_database(make_db: Callable[[], Database]) -> None:
     """Run the `Database` contract against an implementation. `make_db` returns a fresh, empty, **unopened** database; the kit
     opens and closes it. Raises `AssertionError` that says which rule an implementation breaks.
@@ -628,6 +858,10 @@ async def check_database(make_db: Callable[[], Database]) -> None:
         await _check_job_lease(db)
 
         await _check_takeover(db)
+
+        await _check_trigger_jobs(db)
+
+        await _check_queued_at(db)
 
 
 class MemoryQueue(JobQueue):

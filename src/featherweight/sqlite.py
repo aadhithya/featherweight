@@ -206,6 +206,115 @@ class SqliteDatabase(Database):
         logger.info("job_created job_id=%s name=%s resumed_from=%s resumable=%s", job_id, name, resumed_from, resumable)
         return job_id
 
+    async def insert_or_find_job(
+        self,
+        job_id: str,
+        name: str,
+        trigger_source: str,
+        trigger_id: str,
+        scheduled_for: datetime | None,
+        resumed_from: str | None,
+        resumable: bool,
+        job_version: str | None,
+        job_hash: str | None,
+        input_hash: str,
+    ) -> tuple[JobRow, bool]:
+        scheduled = _stamp(scheduled_for)
+        event = None
+        async with self.transaction():
+            cur = await self.conn.execute(
+                "INSERT INTO jobs (job_id, name, status, resumable, resumed_from, job_version, job_hash, input_hash, "
+                "trigger_source, trigger_id, scheduled_for, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (name, trigger_source, trigger_id, COALESCE(scheduled_for, '')) DO NOTHING",
+                (
+                    job_id,
+                    name,
+                    Status.INIT.value,
+                    int(resumable),
+                    resumed_from,
+                    job_version,
+                    job_hash,
+                    input_hash,
+                    trigger_source,
+                    trigger_id,
+                    scheduled,
+                    now().isoformat(),
+                ),
+            )
+            if cur.rowcount:
+                event = await self._write_event(job_id, "queued", Status.INIT)
+            async with self.conn.execute(
+                "SELECT * FROM jobs WHERE name = ? AND trigger_source = ? AND trigger_id = ? "
+                "AND COALESCE(scheduled_for, '') = COALESCE(?, '')",
+                (name, trigger_source, trigger_id, scheduled),
+            ) as found:
+                row = await found.fetchone()
+        assert row is not None  # it was there, or this call wrote it, and jobs are not deleted
+        job = self._job(row)
+        if event is not None:
+            self._publish(event)
+            logger.info(
+                "job_created job_id=%s name=%s resumed_from=%s resumable=%s", job_id, name, resumed_from, resumable
+            )
+        return job, event is not None
+
+    async def rewrite_unqueued_job(
+        self,
+        job_id: str,
+        input_hash: str,
+        job_version: str | None,
+        job_hash: str | None,
+        resumed_from: str | None,
+        resumable: bool,
+    ) -> bool:
+        async with self.transaction() as conn:
+            cur = await conn.execute(
+                "UPDATE jobs SET input_hash = ?, job_version = ?, job_hash = ?, resumed_from = ?, resumable = ? "
+                "WHERE job_id = ? AND status = ? AND queued_at IS NULL",
+                (input_hash, job_version, job_hash, resumed_from, int(resumable), job_id, Status.INIT.value),
+            )
+            return cur.rowcount == 1
+
+    async def mark_job_queued(self, job_id: str, input_hash: str) -> bool:
+        async with self.transaction() as conn:
+            cur = await conn.execute(
+                "UPDATE jobs SET queued_at = ? WHERE job_id = ? AND queued_at IS NULL AND input_hash = ?",
+                (now().isoformat(), job_id, input_hash),
+            )
+            return cur.rowcount == 1
+
+    async def fail_job_from_message(
+        self,
+        job_id: str,
+        input_hash: str,
+        error_type: str,
+        error_hash: str,
+        *,
+        owner: JobOwner | None = None,
+    ) -> bool:
+        who = " AND worker_id = ? AND executions = ?" if owner is not None else ""
+        moment = now().isoformat()
+        return await self._take(
+            job_id,
+            "UPDATE jobs SET status = ?, completed_at = ?, error_type = ?, error_hash = ?, lease_expires_at = NULL, "
+            f"queued_at = COALESCE(queued_at, ?) WHERE job_id = ? AND input_hash = ? AND status = ?{who}",
+            (
+                Status.FAILED.value,
+                moment,
+                error_type,
+                error_hash,
+                moment,
+                job_id,
+                input_hash,
+                (Status.INIT if owner is None else Status.RUNNING).value,
+                *([owner.worker_id, owner.executions] if owner is not None else []),
+            ),
+            "failed",
+            Status.FAILED,
+            error_type,
+            error_hash,
+        )
+
     async def set_job_status(
         self,
         job_id: str,
@@ -264,33 +373,56 @@ class SqliteDatabase(Database):
         logger.info("job_cancel_requested job_id=%s", job_id)
         return True
 
-    async def start_job(self, job_id: str, worker_id: str | None = None, lease: float | None = None) -> bool:
+    async def start_job(
+        self, job_id: str, worker_id: str | None = None, lease: float | None = None, *, input_hash: str | None = None
+    ) -> bool:
         started = now()
         expires = (started + timedelta(seconds=lease)).isoformat() if lease is not None else None
+        queued, current, queued_params, current_params = self._from_message(input_hash, started)
         return await self._take(
             job_id,
             "UPDATE jobs SET status = ?, started_at = ?, completed_at = NULL, error_type = NULL, error_hash = NULL, "
-            "worker_id = ?, lease_expires_at = ?, executions = executions + 1 "
-            "WHERE job_id = ? AND status = ? AND cancel_requested = 0",
-            (Status.RUNNING.value, started.isoformat(), worker_id, expires, job_id, Status.INIT.value),
+            f"worker_id = ?, lease_expires_at = ?, executions = executions + 1{queued} "
+            f"WHERE job_id = ? AND status = ? AND cancel_requested = 0{current}",
+            (
+                Status.RUNNING.value,
+                started.isoformat(),
+                worker_id,
+                expires,
+                *queued_params,
+                job_id,
+                Status.INIT.value,
+                *current_params,
+            ),
             "running",
             Status.RUNNING,
         )
 
-    async def take_over_job(self, job_id: str, worker_id: str, lease: float) -> bool:
+    @staticmethod
+    def _from_message(input_hash: str | None, moment: datetime) -> tuple[str, str, list[str], list[str]]:
+        """What a step adds for the message that a worker received, with the input hash `input_hash`: to its `SET` and to its
+        `WHERE`, with the parameters of each. Nothing without a hash."""
+        if input_hash is None:
+            return "", "", [], []
+        return ", queued_at = COALESCE(queued_at, ?)", " AND input_hash = ?", [moment.isoformat()], [input_hash]
+
+    async def take_over_job(self, job_id: str, worker_id: str, lease: float, *, input_hash: str | None = None) -> bool:
         moment = now()
+        queued, current, queued_params, current_params = self._from_message(input_hash, moment)
         async with self.transaction():
             cur = await self.conn.execute(
                 "UPDATE jobs SET started_at = ?, completed_at = NULL, error_type = NULL, error_hash = NULL, worker_id = ?, "
-                "lease_expires_at = ?, executions = executions + 1 "
-                "WHERE job_id = ? AND status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ?",
+                f"lease_expires_at = ?, executions = executions + 1{queued} "
+                f"WHERE job_id = ? AND status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ?{current}",
                 (
                     moment.isoformat(),
                     worker_id,
                     (moment + timedelta(seconds=lease)).isoformat(),
+                    *queued_params,
                     job_id,
                     Status.RUNNING.value,
                     moment.isoformat(),
+                    *current_params,
                 ),
             )
             if cur.rowcount == 0:
@@ -305,13 +437,15 @@ class SqliteDatabase(Database):
     async def fail_queued_job(self, job_id: str, error_type: str, error_hash: str) -> bool:
         return await self._take(
             job_id,
-            "UPDATE jobs SET status = ?, completed_at = ?, error_type = ?, error_hash = ?, lease_expires_at = NULL "
+            "UPDATE jobs SET status = ?, completed_at = ?, error_type = ?, error_hash = ?, lease_expires_at = NULL, "
+            "queued_at = COALESCE(queued_at, ?) "
             "WHERE job_id = ? AND (status = ? OR (status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ?))",
             (
                 Status.FAILED.value,
                 now().isoformat(),
                 error_type,
                 error_hash,
+                now().isoformat(),
                 job_id,
                 Status.INIT.value,
                 Status.RUNNING.value,
@@ -422,7 +556,7 @@ class SqliteDatabase(Database):
         data: dict[str, Any] = dict(row)
         data["resumable"] = bool(data["resumable"])
         data["cancel_requested"] = bool(data["cancel_requested"])
-        for column in ("created_at", "started_at", "completed_at", "lease_expires_at"):
+        for column in ("created_at", "started_at", "completed_at", "lease_expires_at", "scheduled_for", "queued_at"):
             data[column] = datetime.fromisoformat(data[column]) if data[column] else None
         return JobRow(**data)
 

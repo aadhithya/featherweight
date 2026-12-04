@@ -10,6 +10,7 @@ import contextlib
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from featherweight.db import (
@@ -35,6 +36,15 @@ logger = logging.getLogger(__name__)
 
 DIALECT = "postgres"
 SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+
+# What is read is named, column by column. psycopg prepares a query that it repeats, and Postgres refuses a prepared `SELECT *` once its
+# table has a new column ("cached plan must not change result type"): a process that was running would fail when a newer one migrates.
+JOB_COLUMNS = ", ".join(JobRow.model_fields)
+EVENT_COLUMNS = ", ".join(JobEvent.model_fields)
+ATTEMPT_COLUMNS = ", ".join(AttemptRow.model_fields)
+
+# `scheduled_for` as the unique index of a trigger reads it: it must be written the same way to be found by that index.
+SCHEDULE_KEY = "COALESCE({}, '-infinity'::timestamptz)"
 
 
 class PostgresDatabase(Database):
@@ -166,6 +176,113 @@ class PostgresDatabase(Database):
         logger.info("job_created job_id=%s name=%s resumed_from=%s resumable=%s", job_id, name, resumed_from, resumable)
         return job_id
 
+    async def insert_or_find_job(
+        self,
+        job_id: str,
+        name: str,
+        trigger_source: str,
+        trigger_id: str,
+        scheduled_for: datetime | None,
+        resumed_from: str | None,
+        resumable: bool,
+        job_version: str | None,
+        job_hash: str | None,
+        input_hash: str,
+    ) -> tuple[JobRow, bool]:
+        at = now()
+        # One statement writes the job and its event, or neither. It needs no transaction block, which two calls at once on this
+        # one connection would nest in each other.
+        cur = await self.conn.execute(
+            "WITH job AS (INSERT INTO jobs (job_id, name, status, resumable, resumed_from, job_version, job_hash, input_hash, "
+            "trigger_source, trigger_id, scheduled_for, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            f"ON CONFLICT (name, trigger_source, trigger_id, ({SCHEDULE_KEY.format('scheduled_for')})) DO NOTHING "
+            "RETURNING job_id) "
+            "INSERT INTO job_events (job_id, type, status, at) SELECT job_id, 'queued', 'INIT', %s FROM job RETURNING seq",
+            (
+                job_id,
+                name,
+                Status.INIT.value,
+                resumable,
+                resumed_from,
+                job_version,
+                job_hash,
+                input_hash,
+                trigger_source,
+                trigger_id,
+                scheduled_for,
+                at,
+                at,
+            ),
+        )
+        written = await cur.fetchone()
+        cur = await self.conn.execute(
+            f"SELECT {JOB_COLUMNS} FROM jobs WHERE name = %s AND trigger_source = %s AND trigger_id = %s "
+            f"AND {SCHEDULE_KEY.format('scheduled_for')} = {SCHEDULE_KEY.format('%s::timestamptz')}",
+            (name, trigger_source, trigger_id, scheduled_for),
+        )
+        job = JobRow(**await cur.fetchone())  # it was there, or this call wrote it, and jobs are not deleted
+        if written is not None:
+            self._publish(JobEvent(seq=written["seq"], job_id=job_id, type="queued", status=Status.INIT, at=at))
+            logger.info(
+                "job_created job_id=%s name=%s resumed_from=%s resumable=%s", job_id, name, resumed_from, resumable
+            )
+        return job, written is not None
+
+    async def rewrite_unqueued_job(
+        self,
+        job_id: str,
+        input_hash: str,
+        job_version: str | None,
+        job_hash: str | None,
+        resumed_from: str | None,
+        resumable: bool,
+    ) -> bool:
+        cur = await self.conn.execute(
+            "UPDATE jobs SET input_hash = %s, job_version = %s, job_hash = %s, resumed_from = %s, resumable = %s "
+            "WHERE job_id = %s AND status = %s AND queued_at IS NULL",
+            (input_hash, job_version, job_hash, resumed_from, resumable, job_id, Status.INIT.value),
+        )
+        return cur.rowcount == 1
+
+    async def mark_job_queued(self, job_id: str, input_hash: str) -> bool:
+        cur = await self.conn.execute(
+            "UPDATE jobs SET queued_at = %s WHERE job_id = %s AND queued_at IS NULL AND input_hash = %s",
+            (now(), job_id, input_hash),
+        )
+        return cur.rowcount == 1
+
+    async def fail_job_from_message(
+        self,
+        job_id: str,
+        input_hash: str,
+        error_type: str,
+        error_hash: str,
+        *,
+        owner: JobOwner | None = None,
+    ) -> bool:
+        who = " AND worker_id = %s AND executions = %s" if owner is not None else ""
+        moment = now()
+        return await self._take(
+            job_id,
+            "UPDATE jobs SET status = %s, completed_at = %s, error_type = %s, error_hash = %s, lease_expires_at = NULL, "
+            f"queued_at = COALESCE(queued_at, %s) WHERE job_id = %s AND input_hash = %s AND status = %s{who}",
+            (
+                Status.FAILED.value,
+                moment,
+                error_type,
+                error_hash,
+                moment,
+                job_id,
+                input_hash,
+                (Status.INIT if owner is None else Status.RUNNING).value,
+                *([owner.worker_id, owner.executions] if owner is not None else []),
+            ),
+            "failed",
+            Status.FAILED,
+            error_type,
+            error_hash,
+        )
+
     async def set_job_status(
         self,
         job_id: str,
@@ -226,34 +343,48 @@ class PostgresDatabase(Database):
         logger.info("job_cancel_requested job_id=%s", job_id)
         return True
 
-    async def start_job(self, job_id: str, worker_id: str | None = None, lease: float | None = None) -> bool:
+    @staticmethod
+    def _from_message(input_hash: str | None) -> tuple[str, str, list[datetime], list[str]]:
+        """What a step adds for the message that a worker received, with the input hash `input_hash`: to its `SET` and to its
+        `WHERE`, with the parameters of each. Nothing without a hash."""
+        if input_hash is None:
+            return "", "", [], []
+        return ", queued_at = COALESCE(queued_at, %s)", " AND input_hash = %s", [now()], [input_hash]
+
+    async def start_job(
+        self, job_id: str, worker_id: str | None = None, lease: float | None = None, *, input_hash: str | None = None
+    ) -> bool:
         # The lease ends by the database's own clock, so that workers on different machines agree on when it does.
         expires = "now() + make_interval(secs => %s)" if lease is not None else "NULL"
+        queued, current, queued_params, current_params = self._from_message(input_hash)
         return await self._take(
             job_id,
             "UPDATE jobs SET status = %s, started_at = %s, completed_at = NULL, error_type = NULL, error_hash = NULL, "
-            f"worker_id = %s, lease_expires_at = {expires}, executions = executions + 1 "
-            "WHERE job_id = %s AND status = %s AND NOT cancel_requested",
+            f"worker_id = %s, lease_expires_at = {expires}, executions = executions + 1{queued} "
+            f"WHERE job_id = %s AND status = %s AND NOT cancel_requested{current}",
             (
                 Status.RUNNING.value,
                 now(),
                 worker_id,
                 *([lease] if lease is not None else []),
+                *queued_params,
                 job_id,
                 Status.INIT.value,
+                *current_params,
             ),
             "running",
             Status.RUNNING,
         )
 
-    async def take_over_job(self, job_id: str, worker_id: str, lease: float) -> bool:
+    async def take_over_job(self, job_id: str, worker_id: str, lease: float, *, input_hash: str | None = None) -> bool:
+        queued, current, queued_params, current_params = self._from_message(input_hash)
         # The expiry is compared with the database's own clock, which also wrote it, so workers on different machines agree.
         async with self.conn.transaction():
             cur = await self.conn.execute(
                 "UPDATE jobs SET started_at = %s, completed_at = NULL, error_type = NULL, error_hash = NULL, worker_id = %s, "
-                "lease_expires_at = now() + make_interval(secs => %s), executions = executions + 1 "
-                "WHERE job_id = %s AND status = %s AND lease_expires_at IS NOT NULL AND lease_expires_at < now()",
-                (now(), worker_id, lease, job_id, Status.RUNNING.value),
+                f"lease_expires_at = now() + make_interval(secs => %s), executions = executions + 1{queued} "
+                f"WHERE job_id = %s AND status = %s AND lease_expires_at IS NOT NULL AND lease_expires_at < now(){current}",
+                (now(), worker_id, lease, *queued_params, job_id, Status.RUNNING.value, *current_params),
             )
             if cur.rowcount == 0:
                 return False
@@ -267,13 +398,15 @@ class PostgresDatabase(Database):
     async def fail_queued_job(self, job_id: str, error_type: str, error_hash: str) -> bool:
         return await self._take(
             job_id,
-            "UPDATE jobs SET status = %s, completed_at = %s, error_type = %s, error_hash = %s, lease_expires_at = NULL "
+            "UPDATE jobs SET status = %s, completed_at = %s, error_type = %s, error_hash = %s, lease_expires_at = NULL, "
+            "queued_at = COALESCE(queued_at, %s) "
             "WHERE job_id = %s AND (status = %s OR (status = %s AND lease_expires_at IS NOT NULL AND lease_expires_at < now()))",
             (
                 Status.FAILED.value,
                 now(),
                 error_type,
                 error_hash,
+                now(),
                 job_id,
                 Status.INIT.value,
                 Status.RUNNING.value,
@@ -345,14 +478,14 @@ class PostgresDatabase(Database):
         return {row["job_id"] for row in await cur.fetchall()}
 
     async def get_job(self, job_id: str) -> JobRow | None:
-        cur = await self.conn.execute("SELECT * FROM jobs WHERE job_id = %s", (job_id,))
+        cur = await self.conn.execute(f"SELECT {JOB_COLUMNS} FROM jobs WHERE job_id = %s", (job_id,))
         row = await cur.fetchone()
         return JobRow(**row) if row else None
 
     # job events
 
     async def list_job_events(self, job_id: str, after: int = 0, limit: int | None = None) -> list[JobEvent]:
-        sql = "SELECT * FROM job_events WHERE job_id = %s AND seq > %s ORDER BY seq"
+        sql = f"SELECT {EVENT_COLUMNS} FROM job_events WHERE job_id = %s AND seq > %s ORDER BY seq"
         params: list[Any] = [job_id, after]
         if limit is not None:
             sql += " LIMIT %s"
@@ -364,7 +497,8 @@ class PostgresDatabase(Database):
         if not job_ids:
             return []
         cur = await self.conn.execute(
-            "SELECT * FROM job_events WHERE job_id = ANY(%s) AND seq > %s ORDER BY seq", (list(job_ids), after)
+            f"SELECT {EVENT_COLUMNS} FROM job_events WHERE job_id = ANY(%s) AND seq > %s ORDER BY seq",
+            (list(job_ids), after),
         )
         return [JobEvent(**row) for row in await cur.fetchall()]
 
@@ -449,7 +583,7 @@ class PostgresDatabase(Database):
         )
 
     async def get_attempt(self, attempt_id: str) -> AttemptRow | None:
-        cur = await self.conn.execute("SELECT * FROM attempts WHERE attempt_id = %s", (attempt_id,))
+        cur = await self.conn.execute(f"SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE attempt_id = %s", (attempt_id,))
         row = await cur.fetchone()
         return AttemptRow(**row) if row else None
 
@@ -470,7 +604,7 @@ class PostgresDatabase(Database):
     ) -> AttemptRow | None:
         bound = " AND job_execution < %s" if before_execution is not None else ""
         cur = await self.conn.execute(
-            f"""SELECT * FROM attempts WHERE job_id = %s AND agent_hash = %s AND input_hash = %s
+            f"""SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE job_id = %s AND agent_hash = %s AND input_hash = %s
                AND identity_hash IS NOT DISTINCT FROM %s AND status = %s AND depth = 1{bound} ORDER BY seq LIMIT 1""",
             (
                 job_id,
@@ -492,7 +626,7 @@ class PostgresDatabase(Database):
         if run_id is not None:
             where.append("run_id = %s")
             params.append(run_id)
-        sql = "SELECT * FROM attempts"
+        sql = f"SELECT {ATTEMPT_COLUMNS} FROM attempts"
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY seq"

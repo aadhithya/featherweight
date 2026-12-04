@@ -17,7 +17,7 @@ data). It changes [jobs](jobs.md) (the job columns, the `CANCELLED` status, the 
 - [Jobs that are not declared in code](#jobs-that-are-not-declared-in-code)
 - [Several workers](#several-workers)
 - [Cancelling](#cancelling)
-- [Triggers](#triggers) (designed; only [`submit` without a `job_id`](#job_id-and-resume) is built)
+- [Triggers](#triggers) (designed; the database part and [`submit` without a `job_id`](#job_id-and-resume) are built)
 - [Job events](#job-events)
 - [Decisions](#decisions)
 - [Later](#later)
@@ -277,7 +277,7 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   queue's business**: a broker has its own policy and dead-letter queue. Ours, `SqliteQueue`, allows 3 by default (`FTW_QUEUE_MAX_DELIVERIES`), then marks
   the message `dead` and fails the job with error type `DeadLettered`. A user's queue that dead-letters a message ends its
   job with **`client.fail(job_id)`** (built, #106), from its dead-letter handler: a compare-and-set that moves a job that is not running to `FAILED`
-  with error type `DeadLettered` (a `failed` event): one that is still `INIT`, or `RUNNING` with an expired lease (its worker was lost). It returns
+  with error type `DeadLettered` (a `failed` event, and `queued_at` set if it was empty): one that is still `INIT`, or `RUNNING` with an expired lease (its worker was lost). It returns
   `False` for a job that runs with a live lease, is final, or does not exist. Until it is called, the job stays as it was. `SqliteQueue` calls it itself.
 
 ## Cancelling
@@ -292,8 +292,9 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 
 ## Triggers
 
-**Designed, and only partly built.** One part is built: `submit` takes no `job_id` ([`job_id` and resume](#job_id-and-resume), #288). The rest of this section, the new method `client.trigger` and what it changes,
-is not built yet. The rest of this page describes what is built.
+**Designed, and only partly built.** Built: the database part ([#286](https://github.com/aadhithya/featherweight/issues/286), of the epic [#285](https://github.com/aadhithya/featherweight/issues/285): the columns, the unique index and the operations of
+[what changes](#what-changes)), and `submit` taking no `job_id` ([`job_id` and resume](#job_id-and-resume), #288). Not built: `client.trigger`, `Trigger`, `JobAlreadyExists`, the worker's hash check and `submit` setting `queued_at`.
+The rest of this page describes what is built; this section describes a new method, `client.trigger`, and what it changes.
 
 Something outside featherweight makes a job happen: an email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and
 a call can stop halfway. A **trigger** says what caused a job, so that one cause makes one job, and calling again finishes what is left.
@@ -448,14 +449,15 @@ could not cover a process that dies; it can be added later without breaking an o
 
 ### What changes
 
-The `jobs` table gets `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, with a migration; [persistence](persistence.md) owns the schema and gets them with the code. The `Database` abstract class and its conformance kit
-change, so a `Database` of a user's own must change too, even one whose application never calls `trigger`: the worker relies on the fourth operation. The migration guide says so. The operations (method names are settled with the code), each covered by the conformance kit:
+The `jobs` table has `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, with a migration; [persistence](persistence.md#the-schema) owns the schema. The `Database` abstract class and its conformance kit
+changed, so a `Database` of a user's own must change too, even one whose application never calls `trigger`: the worker relies on the fourth operation. The migration guide says so. The operations, each covered by the conformance kit
+([their methods](persistence.md#the-database)):
 
-1. **Create or find:** create the job for a trigger, or return the one that exists, safely when two calls arrive at once.
-2. **Update a job that is not queued:** only if it is still `INIT` with `queued_at` empty.
-3. **Set `queued_at`:** only if it is empty and `input_hash` is the hash of what was sent.
-4. **Start, take over or fail a job from a message:** only if the message's input hash is the job's, setting `queued_at` in the same step.
-5. **Fail a dead-lettered job** (`client.fail`): also sets `queued_at`.
+1. **Create or find** (`create_or_find_job`): create the job for a trigger, or return the one that exists, safely when two calls arrive at once.
+2. **Update a job that is not queued** (`update_unqueued_job`): only if it is still `INIT` with `queued_at` empty.
+3. **Set `queued_at`** (`mark_job_queued`): only if it is empty and `input_hash` is the hash of what was sent.
+4. **Start, take over or fail a job from a message** (`start_job` and `take_over_job` with `input_hash=`, and `fail_job_from_message`): only if the message's input hash is the job's, setting `queued_at` in the same step. A failure is only for a job that is still `INIT`, or `RUNNING` and owned by the worker that fails it: never for one that ended or that another worker has.
+5. **Fail a dead-lettered job** (`client.fail`, through `fail_queued_job`): also sets `queued_at`.
 
 **Upgrading:** this release needs one stop of every process that uses the database (clients, workers, and anything that runs agents or `run_job` on it), and every worker must be upgraded before `trigger` is used (an older one neither checks the hash nor sets `queued_at`). The release notes and the migration
 guide say so. Later additive changes to the database need no stop: [upgrading](persistence.md#migrations).

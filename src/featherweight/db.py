@@ -35,7 +35,16 @@ def now() -> datetime:
 
 
 class _Model(BaseModel):
+    """What a caller writes: a field that it does not have is a mistake, and is refused."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class _Row(_Model):
+    """What is read from a database. A column that it does not know is ignored, so that a process that is still running can read
+    rows after a newer version added a column (docs/specs/persistence.md#upgrading-without-stopping)."""
+
+    model_config = ConfigDict(extra="ignore")
 
 
 class AttemptRecord(_Model):
@@ -86,7 +95,7 @@ class AttemptFinish(_Model):
         return self
 
 
-class JobRow(_Model):
+class JobRow(_Row):
     job_id: str
     name: str
     status: Status
@@ -96,6 +105,10 @@ class JobRow(_Model):
     job_version: str | None  # the version of the job class that it runs; None for a job made without one
     job_hash: str | None  # the hash of the job's declaration; None for a job made without a job class
     input_hash: str | None  # a submitted job: the hash of its input
+    trigger_source: str | None  # a job made for a trigger: where it came from; None for any other job
+    trigger_id: str | None  # and which one; None for any other job
+    scheduled_for: datetime | None  # the time a scheduled run was meant for, in UTC; None when it is not one
+    queued_at: datetime | None  # when it was first confirmed to be queued; None: not confirmed
     cancel_requested: bool
     worker_id: str | None  # the worker that runs it (the last one, once it ended); None while it is queued
     lease_expires_at: (
@@ -135,7 +148,7 @@ FINAL_EVENTS: tuple[EventType, ...] = ("succeeded", "failed", "cancelled")
 FINAL = (Status.SUCCESS, Status.FAILED, Status.CANCELLED)
 
 
-class JobEvent(_Model):
+class JobEvent(_Row):
     """A change in the life of a job. Metadata only: no content."""
 
     seq: int  # monotonic across all jobs
@@ -147,7 +160,7 @@ class JobEvent(_Model):
     at: datetime
 
 
-class AttemptRow(_Model):
+class AttemptRow(_Row):
     seq: int
     attempt_id: str
     run_id: str
@@ -231,19 +244,25 @@ class Database(ABC):
         been resumable, or nothing was kept and `ValueError` says so. A job that resumes another is resumable itself, so that
         a third attempt is possible.
         """
-        if resume_from is not None:
-            old = await self.get_job(resume_from)
-            if old is None:
-                raise LookupError(f"No such job to resume: {resume_from}")
-            if not old.resumable:
-                raise ValueError(
-                    f"Job {resume_from} did not keep its results (it was not created with resumable=True), so there is "
-                    "nothing to resume from. To run everything again, run the pipeline without resume_from."
-                )
-            resumable = True
+        resumable = await self._resumable(resume_from, resumable)
         return await self.insert_job(
             job_id or new_id(), name, resume_from, resumable, job_version, job_hash, input_hash, parent_attempt_id
         )
+
+    async def _resumable(self, resume_from: str | None, resumable: bool) -> bool:
+        """The rules of resuming, wherever a job is given `resume_from`: the job must exist and have kept its results, and the one
+        that resumes it is resumable. Returns whether that one keeps its results."""
+        if resume_from is None:
+            return resumable
+        old = await self.get_job(resume_from)
+        if old is None:
+            raise LookupError(f"No such job to resume: {resume_from}")
+        if not old.resumable:
+            raise ValueError(
+                f"Job {resume_from} did not keep its results (it was not created with resumable=True), so there is "
+                "nothing to resume from. To run everything again, run the pipeline without resume_from."
+            )
+        return True
 
     @abstractmethod
     async def insert_job(
@@ -258,6 +277,113 @@ class Database(ABC):
         parent_attempt_id: str | None = None,
     ) -> str:
         """Write a new job in status `INIT`, and return its id. The rules are checked in `create_job`."""
+
+    # jobs made for a trigger (docs/specs/submitted-jobs.md#triggers)
+
+    async def create_or_find_job(
+        self,
+        name: str,
+        *,
+        trigger_source: str,
+        trigger_id: str,
+        input_hash: str,
+        scheduled_for: datetime | None = None,
+        resume_from: str | None = None,
+        resumable: bool = False,
+        job_version: str | None = None,
+        job_hash: str | None = None,
+    ) -> tuple[JobRow, bool]:
+        """Create the job of a trigger, or find the one that it already has: there is one job for a job name, `trigger_source`,
+        `trigger_id` and `scheduled_for`, where no `scheduled_for` is a value too. Returns the job's row, and whether this call
+        created it. A job that is found is not changed.
+
+        `scheduled_for` must have a time zone (`ValueError` otherwise), and is stored in UTC. `resume_from` has the rules of
+        `create_job`, and is checked before anything is looked up."""
+        if scheduled_for is not None:
+            if scheduled_for.utcoffset() is None:
+                raise ValueError("scheduled_for must have a time zone")
+            scheduled_for = scheduled_for.astimezone(UTC)
+        resumable = await self._resumable(resume_from, resumable)
+        return await self.insert_or_find_job(
+            new_id(),
+            name,
+            trigger_source,
+            trigger_id,
+            scheduled_for,
+            resume_from,
+            resumable,
+            job_version,
+            job_hash,
+            input_hash,
+        )
+
+    @abstractmethod
+    async def insert_or_find_job(
+        self,
+        job_id: str,
+        name: str,
+        trigger_source: str,
+        trigger_id: str,
+        scheduled_for: datetime | None,
+        resumed_from: str | None,
+        resumable: bool,
+        job_version: str | None,
+        job_hash: str | None,
+        input_hash: str,
+    ) -> tuple[JobRow, bool]:
+        """Write a new job in status `INIT`, with no `queued_at`, and its `queued` event, in one atomic step, **unless a job with
+        this `name`, `trigger_source`, `trigger_id` and `scheduled_for` exists** (two that have no `scheduled_for` are equal in
+        it). Return that job, new or old, and whether it was written. A unique constraint of the database must decide, so that
+        of two calls at the same moment one writes and the other finds. The rules are checked in `create_or_find_job`."""
+
+    async def update_unqueued_job(
+        self,
+        job_id: str,
+        *,
+        input_hash: str,
+        job_version: str | None = None,
+        job_hash: str | None = None,
+        resume_from: str | None = None,
+        resumable: bool = False,
+    ) -> bool:
+        """Replace what a job was created with, **only if it is still `INIT` and has no `queued_at`**, and say whether it did.
+        `resume_from` has the rules of `create_job`."""
+        resumable = await self._resumable(resume_from, resumable)
+        return await self.rewrite_unqueued_job(job_id, input_hash, job_version, job_hash, resume_from, resumable)
+
+    @abstractmethod
+    async def rewrite_unqueued_job(
+        self,
+        job_id: str,
+        input_hash: str,
+        job_version: str | None,
+        job_hash: str | None,
+        resumed_from: str | None,
+        resumable: bool,
+    ) -> bool:
+        """Set `input_hash`, `job_version`, `job_hash`, `resumed_from` and `resumable` of a job **only if it is `INIT` and has no
+        `queued_at`**, in one atomic step, and say whether it did. No event is written: the status does not change. The rules are
+        checked in `update_unqueued_job`."""
+
+    @abstractmethod
+    async def mark_job_queued(self, job_id: str, input_hash: str) -> bool:
+        """Set `queued_at` to now **only if it is empty and the job's `input_hash` is this one** (the hash of the input that was
+        sent), in one atomic step, whatever the status, and say whether it did. No event is written."""
+
+    @abstractmethod
+    async def fail_job_from_message(
+        self,
+        job_id: str,
+        input_hash: str,
+        error_type: str,
+        error_hash: str,
+        *,
+        owner: JobOwner | None = None,
+    ) -> bool:
+        """A worker's failing of a job for the message that it received: mark it `FAILED` (a `failed` event with the error)
+        **only if the job's `input_hash` is the message's**, in one atomic step that also sets `queued_at` if it is empty, and say
+        whether it did. Without `owner` the job must be `INIT` (it was not started); with `owner`, `RUNNING` with that
+        `worker_id` and `executions` (the worker took it first). Otherwise nothing is written."""
 
     @abstractmethod
     async def set_job_status(
@@ -286,29 +412,37 @@ class Database(ABC):
         one event. The job's worker does the cancelling."""
 
     @abstractmethod
-    async def start_job(self, job_id: str, worker_id: str | None = None, lease: float | None = None) -> bool:
+    async def start_job(
+        self, job_id: str, worker_id: str | None = None, lease: float | None = None, *, input_hash: str | None = None
+    ) -> bool:
         """Mark a queued job `RUNNING` (`started_at`, a `running` event) **only if it is still `INIT` and has no
         `cancel_requested`**, in one atomic step, and say whether it did. It is what a worker calls to take a job: it and
         `cancel_queued_job` cannot both succeed, so a job is never cancelled and run at once.
 
         The same step records the owner: `worker_id`, `executions` one higher, and, if `lease` (seconds) is given, a
         `lease_expires_at` that far ahead (the database's own clock, where it has one). A job without a lease (one that
-        runs in the process that started it) has no lease to lose."""
+        runs in the process that started it) has no lease to lose.
+
+        With `input_hash` (the hash of the input of the message that the worker received), it also requires that the job's
+        `input_hash` is this one, and sets `queued_at` if it is empty, in the same step."""
 
     @abstractmethod
-    async def take_over_job(self, job_id: str, worker_id: str, lease: float) -> bool:
+    async def take_over_job(self, job_id: str, worker_id: str, lease: float, *, input_hash: str | None = None) -> bool:
         """Take a job whose worker was lost: **only if it is `RUNNING` and its lease has expired**, in one atomic step, and say
         whether it did. The step writes a `lost` event (the job went back to `INIT`) and then starts the job for `worker_id`
         (a `running` event, `executions` one higher, a new lease), in one transaction. False means the lease is live (a duplicate
         delivery, or a slow worker that is still the owner), or the job is final, or another worker won. Where the database has
-        a clock, it is the database's that decides when the lease expired."""
+        a clock, it is the database's that decides when the lease expired.
+
+        With `input_hash` (the hash of the input of the message that the worker received), it also requires that the job's
+        `input_hash` is this one, and sets `queued_at` if it is empty, in the same step."""
 
     @abstractmethod
     async def fail_queued_job(self, job_id: str, error_type: str, error_hash: str) -> bool:
         """Mark a job `FAILED` (a `failed` event with the error) **only if it is not running**: it is still `INIT`, or it is
         `RUNNING` with an expired lease (its worker was lost), in one atomic step, and say whether it did. It is for a job whose
         message will never be delivered again (dead-lettered): `JobClient.fail` calls it. False means the job is running, or is
-        final, or does not exist."""
+        final, or does not exist. The same step sets `queued_at` if it is empty: a message that was dead-lettered was queued."""
 
     @abstractmethod
     async def renew_job_leases(self, worker_id: str, jobs: Mapping[str, int], lease: float) -> set[str]:
