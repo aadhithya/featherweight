@@ -579,7 +579,8 @@ guide say so. Later additive changes to the database need no stop: [upgrading](p
 ## Stuck jobs
 
 Designed on 2026-12-04, not built. A job can be left unfinished with nothing that will finish it: its worker died and its message never came back, or it was
-never put on a queue. featherweight **finds** such jobs and **fails** the ones you pick. It does this when you call it: there is no loop of ours, and a
+never put on a queue. featherweight **finds** such jobs and **fails** the ones you pick. It is for **submitted jobs**: a job that runs in your own process (`run_job`, a background job that runs here)
+needs no client, and one that is left `RUNNING` is not looked for. It does this when you call it: there is no loop of ours, and a
 scheduled job of yours can call it.
 
 ```python
@@ -653,11 +654,10 @@ fine.
 
 ### Known limits
 
-- **A job that ran in your own process is not found** once it is `RUNNING` (`run_job`, a background job that runs here): it has no lease, so a dead one cannot be told
-  from a slow one.
 - **`NOT_CONFIRMED_QUEUED` does not mean that no message exists.** If `submit` sends and then cannot write `queued_at`, or a job was queued by 0.2, which wrote none,
   a job that is waiting on the queue is listed, and failing it drops its message.
-- **A job that you created and have not run** (`db.create_job`) is listed too: nothing sets it apart.
+- **A job that was created in your database and never submitted or started** (`db.create_job`, or a process that died before `run_job` started it) is listed too: nothing
+  sets it apart.
 - **A send that is slower than your limit** counts as stuck. Choose a limit well above the time that a send can take.
 - **Do not call `trigger` for a job while you fail it.** The fail can win while the message is on its way, and the message is then dropped.
 - **A queued job whose message was lost is not found.** End it with `client.fail` if you know of it.
