@@ -13,7 +13,7 @@
   </style>
   <rect class="card" x="0.5" y="0.5" width="959" height="445" rx="8"/>
   <text class="head" x="24" y="34">What the tests cover</text>
-  <text class="muted" x="24" y="56">1,780 tests without a real model · 96% of lines and branches covered</text>
+  <text class="muted" x="24" y="56">1,788 tests without a real model · 96% of lines and branches covered</text>
   <line class="rule" x1="24" y1="76" x2="936" y2="76"/>
   <text class="suite" x="24" y="104">Core</text>
   <text class="muted" x="24" y="123">671 tests · 98% covered</text>
@@ -52,13 +52,13 @@
   <text class="count" x="427" y="200">21</text>
   <line class="rule" x1="24" y1="220" x2="936" y2="220"/>
   <text class="suite" x="24" y="248">Jobs</text>
-  <text class="muted" x="24" y="267">425 tests · 95% covered</text>
+  <text class="muted" x="24" y="267">433 tests · 95% covered</text>
   <rect class="chip" x="214" y="234" width="222" height="20" rx="4"/>
   <text class="area" x="223" y="248">Jobs and results</text>
   <text class="count" x="427" y="248">118</text>
   <rect class="chip" x="452" y="234" width="222" height="20" rx="4"/>
   <text class="area" x="461" y="248">Workers and queues</text>
-  <text class="count" x="665" y="248">173</text>
+  <text class="count" x="665" y="248">181</text>
   <rect class="chip" x="690" y="234" width="222" height="20" rx="4"/>
   <text class="area" x="699" y="248">Client and events</text>
   <text class="count" x="903" y="248">84</text>
