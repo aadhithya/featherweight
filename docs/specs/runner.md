@@ -69,7 +69,7 @@ could also overlap with its next execution, and the same work would be paid for 
 - **Each run is cancelled once** ([as a job's task is](submitted-jobs.md#nack-gives-the-message-back)). A cancel of the caller while `run_many` waits for the runs to stop
   does not reach them again, which would cut off the writes of their end. So the wait is as long as those writes take, and a run whose own code swallows the
   cancellation is waited for until it ends.
-- **A cancel of the caller is not lost.** One that arrives while `run_many` waits for the runs to stop after an error is raised once they have stopped, in place of
+- **A cancel of the caller is not lost** (chosen while building: #307 did not cover it). One that arrives while `run_many` waits for the runs to stop after an error is raised once they have stopped, in place of
   that error (which stays in its context). Code that catches errors around `run_many` must not go on when it was cancelled.
 
 Not taken: a `FAILED` result for the run that raised (a failing run log is not the agent's failure); waiting for the runs in progress to finish (they would go on
