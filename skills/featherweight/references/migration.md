@@ -2,10 +2,11 @@
 
 # Migrating from 0.1
 
-Everything that breaks between 0.1 and the next release, what to search for in your project, what to write instead, and how to check. It is for people, and for the coding agents that work on projects that use featherweight: the last section is written for them, and the skill carries the same page.
+Everything that breaks between 0.1 and 0.2, and [after 0.2](#after-02): what to search for in your project, what to write instead, and how to check. It is for people, and for the coding agents that work on projects that use featherweight: the last section is written for them, and the skill carries the same page.
 
 The rename of the units is [specified](https://github.com/aadhithya/featherweight/blob/main/docs/specs/units.md), and a test checks the names of its tables against the code (the Python, SQL, settings, spans and logs, and the steps for coding agents).
 
+- [After 0.2: `submit` takes no `job_id`](#after-02)
 - [What breaks, in the order you are likely to meet it](#what-breaks)
 - [The run store is gone](#the-run-store-is-gone)
 - [`background_agents` is `background_jobs`](#background_agents-is-background_jobs)
@@ -19,6 +20,29 @@ The rename of the units is [specified](https://github.com/aadhithya/featherweigh
 - [Your database upgrades by itself](#your-database-upgrades-by-itself)
 - [What is new, and does not need a change](#what-is-new)
 - [For coding agents](#for-coding-agents)
+
+## After 0.2
+
+This breaks between 0.2 and the next release. Coming from 0.1, do it as well as the rest of this page.
+
+**`JobClient.submit` takes no `job_id`.** The id is always generated, and `submit` returns it. A call that still passes one raises
+`TypeError`. `run_job` and `Database.create_job` still take it.
+
+```python
+# before
+await client.submit(summarise, report, job_id=f"acme-{ticket}")
+
+# after: keep the id that comes back
+job_id = await client.submit(summarise, report)
+```
+
+If something relied on knowing the id beforehand (a tenant prefix, a grant or a record looked up by the job id), do not save it
+after `submit` returns: a worker may run the job before that. Make your own reference before you submit, save what you need under
+it, and pass it in the job's input or identity, where a tool reads it ([tenants](persistence.md#tenants),
+[a tool that gets a token](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/a-tool-that-gets-a-token-for-its-identity.md)). A result store gets only its key, so one that
+routed by a chosen job id has to be one per tenant.
+
+Search: `submit(`, and read each call, and the calls that wrap it, for `job_id`. Check: your type checker and your tests pass.
 
 ## What breaks
 
@@ -380,7 +404,7 @@ You are changing a project that uses featherweight 0.1 to the next release. Work
 5. **Build every agent, and fix what is refused** ([typed output](#typed-output-what-is-now-refused)). No search finds this: write
    or run a test that calls `TheAgent()` for every agent class, and every model it can be given. It calls no model. For each
    agent on Haiku with tools, check that every tool that acts is safe to run twice, and tell the owner which are not.
-6. **Ask the owner** about: a chat that looks up the row of a stream by the `run_id` of its events (`get_attempt(` or `get_run(` with a stream's id, which is now `None`: use the stream's `attempt_id`, or `list_attempts(run_id=...)`), a `Database` or a queue the project implements (change them as the two sections above say, then run the kits), dashboards, alerts and log queries that are not in the repository, and what [the stricter checks](#stricter-checks-identity-job-names-and-skills) and [the attachments table](#attachments-in-a-chat) list: one `job_id` given to runs for several identities, an identity model with an `exclude=True` field and no default, job names built from user input, a skill whose `aread` can return `None`, how to reshape an output model that is refused (it changes the code that reads the output, and results already stored from a dictionary field may be empty), an `except ValueError` around `runner.stream()` (answer `AttachmentLimitError` with a 413), and a client that matches the text of an error message.
+6. **Ask the owner** about: a `submit` that passes a `job_id`, and whatever relied on that id ([after 0.2](#after-02)), a chat that looks up the row of a stream by the `run_id` of its events (`get_attempt(` or `get_run(` with a stream's id, which is now `None`: use the stream's `attempt_id`, or `list_attempts(run_id=...)`), a `Database` or a queue the project implements (change them as the two sections above say, then run the kits), dashboards, alerts and log queries that are not in the repository, and what [the stricter checks](#stricter-checks-identity-job-names-and-skills) and [the attachments table](#attachments-in-a-chat) list: one `job_id` given to runs for several identities, an identity model with an `exclude=True` field and no default, job names built from user input, a skill whose `aread` can return `None`, how to reshape an output model that is refused (it changes the code that reads the output, and results already stored from a dictionary field may be empty), an `except ValueError` around `runner.stream()` (answer `AttachmentLimitError` with a 413), and a client that matches the text of an error message.
 7. **Check.** Run the search from step 1 again: outside this page it must return only what you have read and meant to keep, such as
    `MemoryQueue(lease=)`, a name that already starts with `FTW_`, or a word of the project's own. Run the project's tests. If the project has a database that matters, test the upgrade on a copy. Then run `git diff --stat` and read it: every change should be one of the rows above.
 8. **Do not** rename a variable that happens to be called `run_id` or `attempt_id` in the project's own code, and do not touch the OpenTelemetry span names.

@@ -58,13 +58,12 @@ class JobClient:
         *,
         resumable: bool = False,
         resume_from: str | None = None,
-        job_id: str | None = None,
         parent_attempt_id: str | None = None,
         parent_tool_call_id: str | None = None,
         identity: Any = None,
     ) -> str:
-        """Create the job and put it on the queue; returns its id. `job` is a `Job` class, or a plain (non-streaming) agent
-        class. The input must be an instance of the job's input model (`TypeError` otherwise).
+        """Create the job and put it on the queue; returns its id, which is always generated. `job` is a `Job`
+        class, or a plain (non-streaming) agent class. The input must be an instance of the job's input model (`TypeError` otherwise).
 
         `resume_from` is a failed job to resume: a new job that points to it, whose finished steps are reused when it runs
         (the old job must have been `resumable`, or `ValueError` says nothing was kept). If the queue refuses the message, the
@@ -85,7 +84,6 @@ class JobClient:
             raise TypeError(f"identity must be a Pydantic model, got {type(identity).__name__}")
         job_id = await self.db.create_job(
             declared.name,
-            job_id,
             resume_from=resume_from,
             resumable=resumable,
             job_version=declared.version,

@@ -46,7 +46,7 @@ How `tokens.access_token(user_id, scope)` gets a token is your application's. Th
 - **A stored refresh token,** in a vault keyed by the user id: the user connected their account once, and the provider mints a short-lived access token when asked. The usual way for Google, Microsoft or GitHub.
 - **A service credential plus the user id,** for your own services: the worker authenticates as itself and passes the user id, and the service decides what that user may do.
 - **A token exchange** (RFC 8693) or impersonation, if your identity provider supports it: the worker exchanges the identity for a token of that user.
-- **A grant made when the job was submitted,** looked up by the job id: "this job may do this for this user until 3 pm". The most precise, because the user approved the job.
+- **A grant made before the job is submitted:** "this job may do this for this user until 3 pm". The most precise, because the user approved the job. Save it under a reference that you make, and pass the reference in the identity (or the job's input), where the tool reads it. Not under the job id: `submit` generates it, and a worker may run the job before you have it.
 
 For an MCP server the token must be one **issued for that server**: the MCP authorization rules forbid passing on the token your own API was given.
 

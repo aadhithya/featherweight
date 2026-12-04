@@ -293,8 +293,10 @@ its own and drops it.
 ## Tenants
 
 There is **no tenant column and no tenant label**: the metadata holds nothing of a client's, so one database can be shared. A user
-who needs to attribute runs to a tenant chooses the job id (`create_job(name, job_id="acme-...")`) or the job name. An [identity](identity.md) is carried to the tools and never stored: only its hash is recorded. A result store
-that must route by tenant can do so from the job id of its keys, or be one per tenant.
+who needs to attribute runs to a tenant keeps its own record of which job is whose, or says it in the job name. For a job made with `create_job` or `run_job` it can also choose the job id (`create_job(name, job_id="acme-...")`).
+`JobClient.submit` takes no id ([why](submitted-jobs.md#job_id-and-resume)): the application makes its own reference before it submits, saves what it needs under it, and passes it in the job's input or identity, where a tool reads it.
+A job id is known only when `submit` returns, and a worker may run the job before that. An [identity](identity.md) is carried to the tools and never stored: only its hash is recorded. A result store gets only its key, so it can route
+by tenant from the job id only for jobs whose id you chose; otherwise it is one per tenant.
 
 ## Decisions
 
