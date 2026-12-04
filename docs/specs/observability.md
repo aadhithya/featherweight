@@ -79,7 +79,8 @@ class Observer(ABC):
 - **Inline, and harmless.** Every call is awaited, with a timeout and with its errors logged and ignored ([the runner](runner.md#observers)).
   A slow observer buffers for itself. OpenTelemetry's own exporters already batch in the background, so ours is cheap.
 - **Where they are set.** On the runner (`AgentRunner(db, observers=[...])`: see [the runner](runner.md#observers) for when it calls them), and
-  on the client (`JobClient(db, queue, observers=[...])`, for `submitted` only).
+  on the client (`JobClient(db, queue, observers=[...])`, for `submitted` only: `submit` and [`trigger`](submitted-jobs.md#observers) call it
+  each time they are about to send a message, so an observer may hear one `job_id` more than once).
 
 ## What an observer sees
 

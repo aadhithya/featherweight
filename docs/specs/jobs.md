@@ -158,6 +158,18 @@ parent and `(job_id, agent_hash, input_hash)` (the lookup for reuse) keep the qu
 
 `finish_attempt` accepts only a terminal status (`SUCCESS`, `FAILED` or `CANCELLED`).
 
+**A `FAILED` job is over and did not succeed.** It does not run again: to try again, make a new job, for example by [resuming](#resuming-a-job) it. A job is marked `FAILED` only when nothing can still run it (the
+known exceptions are in submitted jobs: [a send that raises after the queue took the message](submitted-jobs.md#what-the-statuses-mean), and [a second message](submitted-jobs.md#a-second-message)).
+
+**An `INIT` job that a client made** (`submit` or [`trigger`](submitted-jobs.md#triggers)) has `queued_at` too, the time it was first confirmed to be on the queue:
+
+| An `INIT` job | Meaning |
+|---|---|
+| `queued_at` set | waiting for a worker |
+| `queued_at` empty | not confirmed to be queued: still being sent, the send failed, or the process died. Calling `trigger` again [handles all three](submitted-jobs.md#calling-it-again) for the job of a trigger |
+
+A job that never goes on a queue (`run_job`, a background job that runs here) has no `queued_at`.
+
 ## Logging
 
 `setup_logging()` sends `featherweight.*` logs to stdout as plain text (`time level logger key=value ...`). The level is the
