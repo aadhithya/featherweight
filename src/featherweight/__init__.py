@@ -69,6 +69,7 @@ _EXPORTS = {
     "JobOutcome": "jobs",
     "Job": "jobs",
     "JobClient": "client",
+    "Trigger": "client",
     "job": "jobs",
     "JobContext": "jobs",
     "JobTimeout": "jobs",
@@ -88,6 +89,7 @@ _EXPORTS = {
     "SetupError": "errors",
     "BadRequest": "errors",
     "AttachmentLimitError": "errors",
+    "JobAlreadyExists": "errors",
     "setup_logging": "log",
 }
 _SUBMODULES = {
@@ -130,6 +132,7 @@ if TYPE_CHECKING:  # for editors and type checkers: the same names, imported
     from featherweight.adapters import agui as agui
     from featherweight.adapters import vercel as vercel
     from featherweight.client import JobClient as JobClient
+    from featherweight.client import Trigger as Trigger
     from featherweight.context import RunContext as RunContext
     from featherweight.db import AttemptFinish as AttemptFinish
     from featherweight.db import AttemptRecord as AttemptRecord
@@ -142,6 +145,7 @@ if TYPE_CHECKING:  # for editors and type checkers: the same names, imported
     from featherweight.db import default_db_path as default_db_path
     from featherweight.errors import AttachmentLimitError as AttachmentLimitError
     from featherweight.errors import BadRequest as BadRequest
+    from featherweight.errors import JobAlreadyExists as JobAlreadyExists
     from featherweight.errors import SetupError as SetupError
     from featherweight.events import job_events as job_events
     from featherweight.events import wait_for_job as wait_for_job

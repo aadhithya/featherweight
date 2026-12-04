@@ -17,7 +17,7 @@ data). It changes [jobs](jobs.md) (the job columns, the `CANCELLED` status, the 
 - [Jobs that are not declared in code](#jobs-that-are-not-declared-in-code)
 - [Several workers](#several-workers)
 - [Cancelling](#cancelling)
-- [Triggers](#triggers) (designed; the database part, the worker and [`submit` without a `job_id`](#job_id-and-resume) are built)
+- [Triggers](#triggers) (built; the guide and the migration guide for them are [#289](https://github.com/aadhithya/featherweight/issues/289))
 - [Job events](#job-events)
 - [Decisions](#decisions)
 - [Later](#later)
@@ -206,7 +206,7 @@ Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or 
 
 ## The client
 
-`JobClient(db, queue, results, observers=[...], identity_type=None)` submits and follows jobs, from any process. The observers are heard on `submit` only: each can return a
+`JobClient(db, queue, results, observers=[...], identity_type=None)` submits and follows jobs, from any process. The observers are heard when a message is about to be sent (`submit` and [`trigger`](#triggers)) and nowhere else: each can return a
 carrier (the trace context) that travels in the message ([the queue](#the-queue)), and an observer that raises changes nothing.
 
 ```python
@@ -220,7 +220,8 @@ output = await client.result(Summarise, job_id)  # read from YOUR result store
 
 | Method | |
 |---|---|
-| `submit(job, input, *, resumable=False, resume_from=None, identity=None)` | Returns the job id, which is always generated ([why `run_job` still takes one](#job_id-and-resume)). Validates the input against the job's model, creates the job row (name, `job_hash`, `input_hash`, `resumable`, `resumed_from`, and a `queued` event), then puts a `JobMessage` on the queue. If the enqueue fails the job is marked `FAILED` and the error is raised |
+| `submit(job, input, *, resumable=False, resume_from=None, identity=None)` | Returns the job id, which is always generated ([why `run_job` still takes one](#job_id-and-resume)). Validates the input against the job's model, creates the job row (name, `job_hash`, `input_hash`, `resumable`, `resumed_from`, and a `queued` event), then puts a `JobMessage` on the queue, and sets `queued_at`. If the enqueue fails the job is marked `FAILED` and the error is raised |
+| `trigger(job, input, *, trigger, identity=None, resumable=False, resume_from=None)` | At most one job for a [trigger](#triggers): creates it and queues it, or finishes what an earlier call left. Returns the job id, or raises `JobAlreadyExists` |
 | `status(job_id)` | The `JobRow` |
 | `cancel(job_id)` | See [cancelling](#cancelling). Returns whether there was anything to cancel |
 | `result(job, job_id)` | The output, read from the user's `ResultStore` under `ResultKey(job_id, job_hash, input_hash)` and parsed into the job's output model, or `None` while there is none. It never reads our tables, which hold no results |
@@ -374,10 +375,10 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 
 ## Triggers
 
-**Designed, and only partly built.** Built, of the epic [#285](https://github.com/aadhithya/featherweight/issues/285): the database part ([#286](https://github.com/aadhithya/featherweight/issues/286): the columns, the unique index and the operations of
+**Built**, in the epic [#285](https://github.com/aadhithya/featherweight/issues/285): the database part ([#286](https://github.com/aadhithya/featherweight/issues/286): the columns, the unique index and the operations of
 [what changes](#what-changes)); the worker's side ([#287](https://github.com/aadhithya/featherweight/issues/287): the hash check of [a second message](#a-second-message), `queued_at` on a message that arrived, and the check of the input in
-`check_queue`); and `submit` taking no `job_id` ([`job_id` and resume](#job_id-and-resume), #288). Not built: `client.trigger`, `Trigger`, `JobAlreadyExists` and `submit` setting `queued_at`.
-The rest of this page describes what is built; this section describes a new method, `client.trigger`, and what it changes.
+`check_queue`); and the client's side ([#288](https://github.com/aadhithya/featherweight/issues/288): `client.trigger`, `Trigger`, `JobAlreadyExists`, `submit` setting `queued_at` and taking no [`job_id`](#job_id-and-resume)). The guide, the book
+and the migration guide for triggers are [#289](https://github.com/aadhithya/featherweight/issues/289).
 
 Something outside featherweight makes a job happen: an email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and
 a call can stop halfway. A **trigger** says what caused a job, so that one cause makes one job, and calling again finishes what is left.
@@ -400,6 +401,9 @@ job_id = await client.trigger(Summarise, input, identity=user, trigger=Trigger(s
 `trigger(job, input, *, trigger, identity=None, resumable=False, resume_from=None)` is its own method, and not an argument of `submit`: calling it again and failing to send behave differently, and one method with both
 behaviours would be hard to follow. The common steps (validating the input and the identity, hashing, creating the row, building and sending the message, observers) are shared code that both use.
 
+Both names, `Trigger` and `JobAlreadyExists`, are on the package. A `Trigger` refuses a field that it does not have, as the other models that a caller writes do: a misspelled `scheduled_for` would
+otherwise be dropped, and every run of a schedule after the first would be "already exists".
+
 | | `submit` | `trigger` |
 |---|---|---|
 | `trigger=Trigger(...)` | not accepted | required |
@@ -410,16 +414,17 @@ behaviours would be hard to follow. The common steps (validating the input and t
 `submit` otherwise stays as it is: the rules below are for jobs made by `trigger`. One thing is shared: **`submit` sets `queued_at` too**, after a send that worked, so the column means the same for every job. Nothing retries or
 behaves differently by it for a `submit` job.
 
+**If `queued_at` cannot be written** after a send that worked (the database fails at that moment), the two differ, because only one of them can safely be called again. `trigger` raises the database's error: the application calls
+again, as for any call that did not return, and the second message is [handled](#a-second-message). `submit` logs `job_queued_at_not_set` and returns the `job_id`: the message is on the queue, and a caller that saw an error would
+submit again and make a second job. The write is tried once.
+
 ### What the statuses mean
 
-**`FAILED`: the job is over and did not succeed.** It does not run again; to try again, make a new job, for example by resuming it. A job is `FAILED` only if nothing can still run it. So the same cause, a message that could not be sent,
+A job is [`FAILED`](jobs.md#statuses) only if nothing can still run it. So the same cause, a message that could not be sent,
 ends differently: nothing can send a `submit` job again, and a `trigger` job can be sent by calling again.
 
-| A `trigger` job | Meaning |
-|---|---|
-| `INIT`, `queued_at` set | waiting for a worker |
-| `INIT`, `queued_at` empty | not confirmed to be queued: still being sent, the send failed, or the process died. A retry handles all three |
-| `FAILED` | over, as above |
+What `FAILED` means, and what an `INIT` job with and without `queued_at` is, are in [the statuses](jobs.md#statuses). For a `trigger` job that is not confirmed to be queued (still being sent, the send failed, or the process
+died), a retry handles all three.
 
 There is no new status, and the error of a failed send is not recorded: the caller gets it, and it is logged. A process that dies cannot record anything, so a status or an error would not cover that case.
 
@@ -460,6 +465,9 @@ The application retries a `trigger` that did not return. The job row has a new `
 - **The latest `resumable` and `resume_from` count too:** the row (`resumable`, `resumed_from`) is updated, with the same checks as when a job is created (the job resumed from exists and was resumable).
 - The "already exists" error is **`JobAlreadyExists`**, a featherweight exception, the same for every database, and **it carries the existing `job_id`**.
 
+**What is checked before anything is looked up:** the input, the identity, and `resume_from` (the job exists and was resumable). So a call with a `resume_from` that cannot be resumed raises that error, also when the job
+of the trigger is queued.
+
 **The order for a job that exists and is not queued:**
 
 1. Update the row (`input_hash`, `job_version`, `job_hash`, `resumable`, `resumed_from`) only if the job is still `INIT` with `queued_at` empty. If nothing is updated (a worker just received the earlier message, or the job was cancelled), send
@@ -497,6 +505,10 @@ A test must send two messages for one job, with equal and with different inputs,
 received it (it expired while it waited, say), the job is marked `FAILED` although a newer message is on the queue, and that one is then dropped. Calling `trigger` again raises `JobAlreadyExists`; the caller recovers with its `job_id`,
 by resuming the job (if it was resumable) or submitting it again. It takes several things going wrong at once, and it is visible. Passing the message to `client.fail` was not taken: it would change what every deployment's
 dead-letter handling calls.
+
+**So can a second message of a job that is running** (found while building #288; whether to change it is open). A message of a running job is left unacknowledged ([the worker's two rules](#nack-gives-the-message-back)), so a
+duplicate with the same input comes back until the queue gives up on it. If the job is then put back to `INIT` (a shutdown, an unexpected error) and `SqliteQueue` tries to end the job of the dead message before a worker has started it again,
+the job is marked `FAILED` although the other message is on the queue. A queue of your own whose dead-letter handler calls `client.fail` at such a moment does the same.
 
 **An old identity can win: a known limit.** The hash covers the input only. If the first message was sent, the process died before setting `queued_at`, and the identity changed before the retry sent the same input again, both
 messages pass the check and the first to arrive runs, usually with the **old** identity. So "the latest identity wins" holds only when the earlier message was not sent. If that execution dies after recording attempts and the other
@@ -660,6 +672,9 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
   start was lost to another worker; one that comes back before the dead worker's job lease ends comes back again, and the job is taken over and finishes.
 - **The queue:** `check_queue` against `SqliteQueue` and `MemoryQueue`, two receivers on one queue; the input hash of a received message is that of what was sent, and
   the kit fails a queue that changes the input in a way `==` does not see.
+- **`client.trigger`** (built, #288, [test_trigger.py](../../tests/test_trigger.py)): each row of [the retry table](#calling-it-again); what `Trigger` refuses; one job for a trigger, and another for another name, source, id or time; a send that is
+  refused, and a process that dies before and after the send; two calls at once, with equal and with different inputs, on sqlite and Postgres, and one run; a retry with another input, definition, identity and resume options, with the row
+  updated before the send; an older call that does not mark the job queued; a job that cannot resume from itself; observers on every send; `submit` setting `queued_at`.
 - **A message of a trigger job** ([a second message](#a-second-message)): two messages for one job, with equal and with different inputs, one after the other and at the same
   time, and one run; an outdated message changes nothing, whatever would have failed the job, and also when the job's input changes between the check and the step; a start,
   a takeover and each failure set `queued_at`; a job without a trigger is not checked.
