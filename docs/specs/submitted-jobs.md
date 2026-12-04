@@ -17,6 +17,7 @@ data). It changes [jobs](jobs.md) (the job columns, the `CANCELLED` status, the 
 - [Jobs that are not declared in code](#jobs-that-are-not-declared-in-code)
 - [Several workers](#several-workers)
 - [Cancelling](#cancelling)
+- [Triggers](#triggers) (designed, not built)
 - [Job events](#job-events)
 - [Decisions](#decisions)
 - [Later](#later)
@@ -288,6 +289,179 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   **From another process**, one background task of the worker checks, about every second, which of **its own** running jobs have the
   flag, in one query, and cancels them. The job is then `CANCELLED` and its interrupted attempts are `CANCELLED`.
 - **A final job:** `cancel` returns `False` and changes nothing.
+
+## Triggers
+
+**Designed, not built.** The rest of this page describes what is built; this section describes a new method, `client.trigger`, and what it changes.
+
+Something outside featherweight makes a job happen: an email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and
+a call can stop halfway. A **trigger** says what caused a job, so that one cause makes one job, and calling again finishes what is left.
+
+featherweight does not receive events and does not watch a clock: the application, or a scheduler, calls `trigger`. A scheduler of our own is not designed;
+it would call `trigger` in the same way, with the input and the identity that the application gives it for each run.
+
+```python
+class Trigger(BaseModel):  # frozen
+    source: str  # where it came from, as specific as it must be: "gmail:<connection id>"
+    id: str  # which one: any text, usually the id the source already gives
+    scheduled_for: AwareDatetime | None = None  # schedules only: the time the run was meant for
+
+
+job_id = await client.trigger(Summarise, input, identity=user, trigger=Trigger(source=mailbox.id, id=message.id))
+```
+
+### Two methods
+
+`trigger(job, input, *, trigger, identity=None, resumable=False, resume_from=None)` is its own method, and not an argument of `submit`: calling it again and failing to send behave differently, and one method with both
+behaviours would be hard to follow. The common steps (validating the input and the identity, hashing, creating the row, building and sending the message, observers) are shared code that both use.
+
+| | `submit` | `trigger` |
+|---|---|---|
+| `trigger=Trigger(...)` | not accepted | required |
+| `job_id` | always generated | always generated |
+| The send fails | the job is `FAILED` | the job stays `INIT` |
+| Calling again | another job | finishes the same job, or raises `JobAlreadyExists` |
+
+`submit` otherwise stays as it is: the rules below are for jobs made by `trigger`.
+
+### What the statuses mean
+
+**`FAILED`: the job is over and did not succeed.** It does not run again; to try again, make a new job, for example by resuming it. A job is `FAILED` only if nothing can still run it. So the same cause, a message that could not be sent,
+ends differently: nothing can send a `submit` job again, and a `trigger` job can be sent by calling again.
+
+| A `trigger` job | Meaning |
+|---|---|
+| `INIT`, `queued_at` set | waiting for a worker |
+| `INIT`, `queued_at` empty | not confirmed to be queued: still being sent, the send failed, or the process died. A retry handles all three |
+| `FAILED` | over, as above |
+
+There is no new status, and the error of a failed send is not recorded: the caller gets it, and it is logged. A process that dies cannot record anything, so a status or an error would not cover that case.
+
+Known, and unchanged by this: if a queue accepts a `submit` message and still raises, the job is marked `FAILED` although a worker may have it.
+
+### One job for one trigger
+
+- A job is unique per **job name, `source`, `id` and `scheduled_for`**. A missing `scheduled_for` counts as a value: two triggers without one, and otherwise equal, are the same.
+  The database enforces it, so two processes that report one event at once make one job.
+- **One unique index, which reads an empty `scheduled_for` as a fixed value** (a plain unique constraint treats each `NULL` as different, so one email could make two jobs). The column stays empty: empty means "not a scheduled run".
+  Not taken: two partial indexes; a placeholder date stored in the column, which would look like a real time; and defaulting to "now", which would differ on every call and block nothing. When an event first arrived is the job's `created_at`.
+  The `Database` conformance kit checks two calls at once without a `scheduled_for`.
+- The job name is part of it, so one event can start different jobs, each once.
+- featherweight compares these values and understands none of them. **Choosing them is the application's.** `source` is required, and it must tell apart whatever must not share a job:
+  with plain `gmail`, two users whose messages have the same id share one job, and the second gets none. A user or connection id in `source` keeps them apart. The guide must say this.
+- **`source` and `id` are both required, and neither may be empty:** `Trigger` refuses it. An empty id is a bug (a missing message id), and accepting it would make every later one a duplicate.
+- **`source` and `id` are at most 512 bytes each** (UTF-8), and `Trigger` refuses a longer one: Postgres limits the size of an index entry (about 2,700 bytes), and the same rule applies on every database. A caller with a longer id
+  shortens or hashes it. The guide says so. Not taken: indexing a hash of the values, which makes the unique rule harder to read.
+- `scheduled_for` must have a time zone (a time without one is refused) and is stored in UTC. The named zone of a schedule ("Europe/London") belongs to the schedule. A scheduler must give the same time for the same run
+  each time it tries.
+- **No expiry.** A trigger is remembered as long as its job row. Deleting rows forgets their triggers.
+- A job made by `submit` has none of this: calling again makes another job.
+
+### Calling it again
+
+The application retries a `trigger` that did not return. The job row has a new `queued_at`, empty until the message is known to be on the queue.
+
+| The job of this trigger | `trigger` |
+|---|---|
+| none | creates it, queues it, sets `queued_at` |
+| `queued_at` empty, not `CANCELLED` | queues **this** job (same `job_id`) and sets `queued_at` |
+| `CANCELLED` | raises "already exists" |
+| `queued_at` set, any status | raises "already exists" |
+
+- **A failed send does not change the job:** it stays `INIT` with `queued_at` empty, and the caller gets the error. So a process that died and a queue that refused the message look the same, and the second
+  row covers both. Marking it `FAILED` could overwrite a job that another call had queued, and would make a final job run later. The cost: a refused job that nobody retries stays `INIT` (a sweeper would find it).
+- It takes the **latest input, identity and job definition**, and updates `input_hash`, `job_version` and `job_hash`. The job never ran, so nothing depends on the old ones. Duplicates are not checked by identity.
+- **The latest `resumable` and `resume_from` count too:** the row (`resumable`, `resumed_from`) is updated, with the same checks as when a job is created (the job resumed from exists and was resumable).
+- The "already exists" error is **`JobAlreadyExists`**, a featherweight exception, the same for every database, and **it carries the existing `job_id`**.
+
+**The order for a job that exists and is not queued:**
+
+1. Update the row (`input_hash`, `job_version`, `job_hash`, `resumable`, `resumed_from`) only if the job is still `INIT` with `queued_at` empty. If nothing is updated (a worker just received the earlier message, or the job was cancelled), send
+   nothing and raise `JobAlreadyExists`.
+2. Send the message. The row is updated first so that a fast worker does not compare it with the old hash. If the send fails, the job stays `INIT` and the caller gets the error.
+3. Set `queued_at` as below. If nothing is updated, the call still returns the `job_id`.
+
+For a new job, step 1 is creating the row. **No lock is held across these steps:** each is a conditional update. A lock was considered, to stop two calls colliding, and not taken. A lock would have to cover the send, a network call: SQLite locks the whole database, a Database of ours uses one
+connection in a process, and a mark on the row would need an expiry for a caller that dies. A lock would not remove the crash cases either.
+
+**A call sets `queued_at` only if the job's `input_hash` is still the hash of the input it sent**, in one statement (the check and the update together), and only if `queued_at` is still empty, so that the first confirmation stays. Otherwise a call whose input another call has replaced would mark the job queued
+although the only message on the queue is outdated, and if the other call's send failed, the job could never run. When the hash has changed, nothing is updated: `queued_at` is the newer call's to set. The older call still returns
+its `job_id`, but its input is not used; if the newer call is never retried, the job stays unqueued.
+
+**A worker that receives a job's current message** (see [a second message](#a-second-message)) **sets `queued_at`**, if it is empty, in the same step that takes or fails the job; so does `client.fail`. A message that arrived proves that it was queued, so a job that ran after a
+crash is never queued again. `queued_at` therefore means when the job was first *confirmed* to be queued, which can be a little after it was sent. There is no separate column for it: `started_at` and `executions`
+do not cover a job that a worker fails without starting it.
+
+**Two calls at the same moment** can both find `queued_at` empty. Both queue the job and both return the same `job_id`, and neither raises "already exists". This is accepted: preventing it would need a lock on the job, with a lease of
+its own for a caller that dies. Queuing an existing job is one compare-and-set (`queued_at` empty, status `INIT`). The job still runs once: starting it is a single atomic step, and a worker acknowledges and drops a
+message for a job that another worker has or that has ended. (A takeover of a dead worker's job runs it again, as it does today.)
+
+### A second message
+
+A process can die after it sent the message and before it set `queued_at`. The retry then sends a second one. For a job made by `trigger`, **the worker runs a message only if the hash of its input is the job's `input_hash`**;
+it acknowledges any other and **changes nothing** (not the status, and not `queued_at`). **The hash is checked first**, before anything that could fail the job (the input model, the identity, the name, `jobs_lookup`), so that an old message with another input cannot fail a retried job (one with the same input can: see below).
+**It is checked again in the same atomic step that starts, takes over or fails the job**, so that a retry cannot change it between the check and the step. If a worker already has the job, `trigger` raises "already exists" and changes nothing.
+
+**The worker hashes the input as the message carries it**, with the same function as `submit` (JSON with sorted keys; lists keep their order). It does not parse it into the input model first: a set, which travels as a list,
+could come out in another order, and a valid message would be dropped.
+
+A test must send two messages for one job, with equal and with different inputs, also at the same time, and see one run.
+
+**A dead-lettered old message is a known limit.** `client.fail` gets only a `job_id`, so it cannot tell which message the queue gave up on. If an old or duplicate message of a `trigger` job is dead-lettered without a worker having
+received it (it expired while it waited, say), the job is marked `FAILED` although a newer message is on the queue, and that one is then dropped. Calling `trigger` again raises `JobAlreadyExists`; the caller recovers with its `job_id`,
+by resuming the job (if it was resumable) or submitting it again. It takes several things going wrong at once, and it is visible. Passing the message to `client.fail` was not taken: it would change what every deployment's
+dead-letter handling calls.
+
+**An old identity can win: a known limit.** The hash covers the input only. If the first message was sent, the process died before setting `queued_at`, and the identity changed before the retry sent the same input again, both
+messages pass the check and the first to arrive runs, usually with the **old** identity. So "the latest identity wins" holds only when the earlier message was not sent. If that execution dies after recording attempts and the other
+message takes the job over with the new identity, the job fails the one-identity check ([identity](identity.md)). It needs a crash in a narrow window and a changed identity, and a queued identity can be out of date anyway: a tool that
+does something sensitive re-checks. Not taken: an id for each send (a new field in the queue message), and replacing the job with a new one on a retry.
+
+**An old message with the same input can fail a retried job: a known limit.** It passes the hash check. If it can no longer be run (its identity no longer fits a changed identity model, say, or `jobs_lookup` fails), the worker marks the job `FAILED`, the newer
+message is dropped, and calling `trigger` again raises `JobAlreadyExists`: the job never runs. The caller sees `FAILED` and recovers with its `job_id`, by resuming it or submitting again. It needs a crash and an incompatible change before the retry.
+A hash of input and identity on the row would prevent it, and the old-identity limit too; not taken, because no identity hash is stored on the job row.
+
+**A retry during a deployment: a known limit.** A retry rewrites `job_hash` and `job_version`. A worker that read the old row for the earlier message and is still starting it (waiting in `jobs_lookup`, say) can fail the retried job with `JobLookupError`, or run the old
+class under the new hash. It needs a retry with a changed definition at that moment. Jobs queued by one version and run by another are a usual hazard of deployments; the guide says to keep a job's definition compatible while its jobs are queued.
+
+**A queue must not change the input.** It only carries it: a value that comes back different (`2.0` as `2`) changes the hash, and the worker would drop every message while the job counts as queued. `check_queue` checks that the input hash of a received message is
+the hash of what was sent (comparing with `==` is not enough), with floats such as `2.0`, large integers, nested values, lists and non-ASCII text.
+
+### Observers
+
+Observers hear `submitted` **every time a message is about to be sent**: a new job, and a retry that sends. When `trigger` raises `JobAlreadyExists`, nothing is sent, so they hear nothing. So each message carries the trace context of the call that sent it, and an observer
+may hear the same `job_id` more than once. The notice comes before the send and does not say whether it worked; the caller gets the error. Not taken for now: a "send failed" notice (a new observer method for `submit` and `trigger`, which
+could not cover a process that dies; it can be added later without breaking an observer).
+
+### `job_id` and resume
+
+- **`job_id` is removed from `submit`**, and `trigger` has none: it is always generated. `run_job` keeps it, because it returns only when the job has ended, so a caller that needs the id sooner has to choose it. A breaking change, for the migration guide.
+  Advice that relied on choosing the id changes with it ([tenants](persistence.md#tenants), and a grant looked up by the job id in [identity](identity.md)): the application makes its own reference before it submits, saves what it needs
+  under it, and passes it in the job's input or identity, where a tool reads it. A job id is known only when `submit` returns, and a worker may run the job before that. Those pages change with the code.
+- A failed job made by `trigger` is resumed as any other: `submit(job, input, resume_from=old_job_id)`. The original must have been submitted with `resumable=True`.
+- The new job does not copy the old trigger; it is reached through `resumed_from`.
+- `client.trigger` also takes `resume_from`: the trigger says what caused the job, `resume_from` which finished steps to reuse. With the trigger of an old job that was queued, that is "already exists".
+- **A job cannot resume from itself.** With the trigger of a job that was never queued, `trigger` would send that same row: if `resume_from` is its `job_id`, it raises `ValueError`, changes nothing and sends nothing.
+- A resume made with `submit` has no second chance of its own: if it dies before queuing, resuming again makes another job.
+
+### What changes
+
+The `jobs` table gets `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, with a migration; [persistence](persistence.md) owns the schema and gets them with the code. The `Database` abstract class and its conformance kit
+change, so a `Database` of a user's own must change too, even one whose application never calls `trigger`: the worker relies on the fourth operation. The migration guide says so. The operations (method names are settled with the code), each covered by the conformance kit:
+
+1. **Create or find:** create the job for a trigger, or return the one that exists, safely when two calls arrive at once.
+2. **Update a job that is not queued:** only if it is still `INIT` with `queued_at` empty.
+3. **Set `queued_at`:** only if it is empty and `input_hash` is the hash of what was sent.
+4. **Start, take over or fail a job from a message:** only if the message's input hash is the job's, setting `queued_at` in the same step.
+5. **Fail a dead-lettered job** (`client.fail`): also sets `queued_at`.
+
+**Upgrading:** this release needs one stop of every process that uses the database (clients, workers, and anything that runs agents or `run_job` on it), and every worker must be upgraded before `trigger` is used (an older one neither checks the hash nor sets `queued_at`). The release notes and the migration
+guide say so. Later additive changes to the database need no stop: [upgrading](persistence.md#migrations).
+
+### Left for later
+
+- A **sweeper** that finds jobs that were never queued. It cannot send them (we keep no input).
+- A **scheduler**: whether we ship one, an interface for one, or both; missed and overlapping runs; time zone rules.
 
 ## Job events
 

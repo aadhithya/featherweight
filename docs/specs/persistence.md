@@ -137,6 +137,16 @@ the others wait and then find them applied. Different schemas do not block each 
 applied while it waited: its file locking alone is not enough, because each process reads the applied versions first, and with several migrations a late process would run an old one on a schema that another had already
 changed (found with eight processes on one fresh file, five trials: `no such table: agent_runs`). A database that is up to date takes no lock. A connection waits for another's lock up to 30 seconds.
 
+**Upgrading without stopping (designed, not built; it comes with [triggers](submitted-jobs.md#triggers)).** `connect()` of an older version accepts a database with newer migrations, but its row models refuse a column they do not
+know, so a worker still running reads a job, fails, and drops the message. So:
+
+- **The models that read database rows ignore columns they do not know.**
+- **A migration only adds what older code can safely ignore,** such as a nullable column. A rename or a removal is done in stages, over several releases.
+- **The release that brings the first of these needs one stop of every process that uses the database:** the versions released before it are strict. Nobody runs featherweight in production yet.
+
+This is about the database, not behaviour. A feature that needs new workers (as `trigger` does) says in its release notes to upgrade every worker before using it. A release that lets old and new code run side by side from the
+start (first one that only ignores unknown columns, then the feature) was not taken: there is no one it would help today.
+
 ## The schema
 
 Types are given as *Postgres / sqlite*. A `CHECK` is in both.
