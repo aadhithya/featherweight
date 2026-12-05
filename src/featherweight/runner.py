@@ -40,7 +40,7 @@ from featherweight.db import (
     AttemptFinish,
     AttemptRecord,
     AttemptRow,
-    Database,
+    MetadataStore,
     is_run_log_error,
     new_id,
     run_log_call,
@@ -76,7 +76,7 @@ from featherweight.observers import AttemptEnd, AttemptStart, Entered, JobSubmit
 from featherweight.registry import ToolRegistry
 from featherweight.results import ResultKey, ResultStore, SqliteResultStore
 from featherweight.skills import clean_resource
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 from featherweight.stream_events import EventMapper
 from featherweight.streaming import ChatInput, StreamingAgent, StreamingRun
 
@@ -271,7 +271,7 @@ def _check_group(group_id: str | None) -> None:
 class AgentRunner:
     def __init__(
         self,
-        db: Database,
+        metadata_store: MetadataStore,
         *,
         max_attempts: int = 3,
         retry_delay_s: float = 1.0,
@@ -296,7 +296,7 @@ class AgentRunner:
         queue and a worker runs it (the worker must list the child's job). Agents with `background_jobs` need a result store.
 
         `results` is where the outputs that resuming a job reads back are kept (a `ResultStore`), for the jobs created
-        `resumable=True`. With a `SqliteDatabase` the default is a sqlite store in the same file; with any other database there is
+        `resumable=True`. With a `SqliteMetadataStore` the default is a sqlite store in the same file; with any other database there is
         no default, so pass your own. `None` keeps nothing, and then a job that resumes another is a `SetupError`.
 
         `observers` hear what the runner does (`featherweight.observers`): they are called inline, each with a timeout of
@@ -327,11 +327,11 @@ class AgentRunner:
         self._watchers: dict[str, list[asyncio.Task[None]]] = {}  # a streamed run -> its tasks that wait for children
         self.max_concurrent = max_concurrent
         self._slots = asyncio.Semaphore(max_concurrent)
-        self.db = db
+        self.metadata_store = metadata_store
         self.results: ResultStore | None = (
             results
             if not isinstance(results, str)
-            else (SqliteResultStore(db) if isinstance(db, SqliteDatabase) else None)
+            else (SqliteResultStore(metadata_store) if isinstance(metadata_store, SqliteMetadataStore) else None)
         )
         self.max_attempts = max_attempts
         self.retry_delay_s = retry_delay_s
@@ -379,7 +379,7 @@ class AgentRunner:
     ) -> AgentResult[Any]:
         """Run an agent, in no job. Runtime failures come back as a FAILED result; they are not raised.
 
-        A run log (`Database`) that fails is not a failure of the run: its error is raised, as it is.
+        A run log (`MetadataStore`) that fails is not a failure of the run: its error is raised, as it is.
         Programming errors still raise: an input that is not the agent's `input_model`, a `group_id` that is empty or longer
         than 512 bytes, an `identity` that is missing, of the wrong type, or given when no `identity_type` is declared. A
         streaming agent is run with `stream()`.
@@ -421,7 +421,7 @@ class AgentRunner:
         if job_id is None:
             return
         with run_log_call():
-            other = await self.db.job_has_other_identity(job_id, identity_hash(identity))
+            other = await self.metadata_store.job_has_other_identity(job_id, identity_hash(identity))
         if other:
             raise ValueError(
                 f"a job is for one identity: job {job_id} already has a run for another one. Use another job for this identity "
@@ -555,7 +555,7 @@ class AgentRunner:
             except Exception as exc:
                 setup_error = exc
             with run_log_call():
-                await self.db.create_attempt(
+                await self.metadata_store.create_attempt(
                     AttemptRecord(
                         attempt_id=run.attempt_id,
                         run_id=run.run_id,
@@ -671,7 +671,7 @@ class AgentRunner:
         try:
             await slot.acquire()  # the row stays INIT while it waits
             with run_log_call():
-                await self.db.start_attempt(run.attempt_id)
+                await self.metadata_store.start_attempt(run.attempt_id)
             run.status = Status.RUNNING
             if setup_error is not None:
                 raise setup_error
@@ -731,7 +731,7 @@ class AgentRunner:
                 emit(RunFinishedEvent(thread_id=thread_id, run_id=run.run_id, outcome=finished, usage=[usage]))
         error_type, error_digest = error_fields(failure) if failure is not None else (None, None)
         with run_log_call():
-            await self.db.finish_attempt(
+            await self.metadata_store.finish_attempt(
                 run.attempt_id,
                 AttemptFinish(
                     status=status,
@@ -953,7 +953,7 @@ class AgentRunner:
             except Exception as exc:
                 setup_error = exc
             with run_log_call():
-                await self.db.create_attempt(
+                await self.metadata_store.create_attempt(
                     AttemptRecord(
                         attempt_id=attempt_id,
                         run_id=run_id,
@@ -993,7 +993,7 @@ class AgentRunner:
                         (time.perf_counter() - wait_started) * 1000,
                     )
                 with run_log_call():
-                    await self.db.start_attempt(attempt_id)
+                    await self.metadata_store.start_attempt(attempt_id)
                 logger.info(
                     "attempt_started attempt_id=%s run_id=%s attempt=%d/%d tools=%s",
                     attempt_id,
@@ -1047,7 +1047,7 @@ class AgentRunner:
                     # gave up): the row says so instead of staying RUNNING, and its background children are cancelled.
                     await self._cancel_children(attempt_id)
                     with run_log_call():
-                        await self.db.finish_attempt(
+                        await self.metadata_store.finish_attempt(
                             attempt_id,
                             AttemptFinish(
                                 status=Status.CANCELLED, latency_ms=(time.perf_counter() - attempt_started) * 1000
@@ -1073,7 +1073,7 @@ class AgentRunner:
                         exc
                     )  # the text goes to the logs and the result, not the run log
                     with run_log_call():
-                        await self.db.finish_attempt(
+                        await self.metadata_store.finish_attempt(
                             attempt_id,
                             AttemptFinish(
                                 status=Status.FAILED,
@@ -1099,7 +1099,7 @@ class AgentRunner:
                     )
                 else:
                     with run_log_call():
-                        await self.db.finish_attempt(
+                        await self.metadata_store.finish_attempt(
                             attempt_id,
                             AttemptFinish(
                                 status=Status.SUCCESS,
@@ -1190,7 +1190,7 @@ class AgentRunner:
         run never reuses its own execution's rows; its results are already under its own key, so nothing is copied forward. A taken-over
         job that also resumes another looks in itself first."""
         with run_log_call():
-            job = await self.db.get_job(job_id)
+            job = await self.metadata_store.get_job(job_id)
         if job is None:
             return None
         sources: list[tuple[str, int | None]] = []  # (the job to look in, only the runs before this execution)
@@ -1216,7 +1216,7 @@ class AgentRunner:
         source_job = ""
         for source_job, before in sources:
             with run_log_call():
-                old = await self.db.find_reusable_attempt(
+                old = await self.metadata_store.find_reusable_attempt(
                     source_job, declaration_hash, this_input_hash, this_identity_hash, before
                 )  # did the step succeed, for the same identity
             if old is not None:
@@ -1246,7 +1246,7 @@ class AgentRunner:
             )
             return None
         with run_log_call():
-            attempt_id = await self.db.create_attempt(
+            attempt_id = await self.metadata_store.create_attempt(
                 AttemptRecord(
                     attempt_id=new_id(),
                     run_id=run_id,
@@ -1268,7 +1268,7 @@ class AgentRunner:
                 )
             )
         with run_log_call():
-            await self.db.finish_attempt(
+            await self.metadata_store.finish_attempt(
                 attempt_id,
                 AttemptFinish(
                     status=Status.SUCCESS,
@@ -1321,7 +1321,7 @@ class AgentRunner:
             return
         try:
             with run_log_call():
-                job = await self.db.get_job(job_id)
+                job = await self.metadata_store.get_job(job_id)
             if job is None or not job.resumable:
                 return
             key = ResultKey(job_id=job_id, agent_hash=declaration_hash, input_hash=this_input_hash)
@@ -1524,8 +1524,8 @@ class AgentRunner:
         if not self._can_background(agent):
             return None
         if self.background is not None:
-            return BackgroundChildren(self.background.db, self.background.results)
-        return BackgroundChildren(self.db, self.results)
+            return BackgroundChildren(self.background.metadata_store, self.background.results)
+        return BackgroundChildren(self.metadata_store, self.results)
 
     async def background_message(self, job_id: str) -> HumanMessage:
         """The user message that tells a model how a background job ended, for the application to start the next turn of a chat with
@@ -1533,8 +1533,8 @@ class AgentRunner:
         that is still running (`<background_result job_id=... agent=... status=...>` and the output as JSON). It says what it can:
         a job that has not ended has its status and no output. `LookupError` for a job that does not exist."""
         if self.background is not None:
-            return await background_result_message(self.background.db, self.background.results, job_id)
-        return await background_result_message(self.db, self.results, job_id)
+            return await background_result_message(self.background.metadata_store, self.background.results, job_id)
+        return await background_result_message(self.metadata_store, self.results, job_id)
 
     async def _start_background(
         self, entry: Any, declared: Any, child_input: Any, context: RunContext
@@ -1554,7 +1554,7 @@ class AgentRunner:
             )
             placement = "worker"
         else:
-            job_id = await self.db.create_job(
+            job_id = await self.metadata_store.create_job(
                 declared.name,
                 job_version=declared.version,
                 job_hash=declared.job_hash(),
@@ -1626,9 +1626,9 @@ class AgentRunner:
     async def _watch_background(
         self, attempt_id: str, job_id: str, agent: str, task: "asyncio.Task[Any] | None"
     ) -> None:
-        db = self.background.db if self.background is not None else self.db
+        metadata_store = self.background.metadata_store if self.background is not None else self.metadata_store
         try:
-            row = await wait_for_child(db, job_id, task)
+            row = await wait_for_child(metadata_store, job_id, task)
         except Exception:
             logger.exception("background_watch_failed job_id=%s", job_id)
             return
@@ -1672,7 +1672,7 @@ class AgentRunner:
         for child in children:
             if child.task is not None:  # cancelled before it ran: the job never started, so it is still queued
                 with run_log_call():
-                    await self.db.cancel_queued_job(child.job_id)
+                    await self.metadata_store.cancel_queued_job(child.job_id)
         if children:
             logger.info("background_cancelled parent_attempt_id=%s children=%d", attempt_id, len(children))
 

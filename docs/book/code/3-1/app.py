@@ -6,7 +6,7 @@ from pathlib import Path
 from incident import IncidentSummariser, Report, Summary
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, SqliteDatabase, job, run_job
+from featherweight import AgentRunner, JobContext, SqliteMetadataStore, job, run_job
 
 
 @job  # a class made from this function: a name, a version, a typed input and output
@@ -36,8 +36,8 @@ async def summarise_all(ctx: JobContext, input: Reports) -> Digest:
 
 
 async def main() -> None:
-    async with SqliteDatabase(":memory:") as db:  # no file: a quick try
-        runner = AgentRunner(db)
+    async with SqliteMetadataStore(":memory:") as metadata_store:  # no file: a quick try
+        runner = AgentRunner(metadata_store)
         one = await run_job(runner, summarise, Report(text=Path("reports/01-checkout-outage.txt").read_text()))
         print(one.status.value, one.result.title if one.result else one.error)
         paths = sorted(str(p) for p in Path("reports").glob("*.txt"))

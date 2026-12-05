@@ -26,7 +26,7 @@ from featherweight import (  # noqa: E402
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     Status,
     default_db_path,
     setup_logging,
@@ -125,8 +125,8 @@ async def main(requests: list[str]) -> int:
     if os.environ.get("FTW_LOG_LEVEL"):  # the log is for when you ask for it: the answers are what this prints
         setup_logging()
     failed = 0
-    async with SqliteDatabase(default_db_path()) as db:
-        runner = AgentRunner(db)
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        runner = AgentRunner(metadata_store)
         for request in requests:
             print(f"\n> {request}")
             group_id = f"launching-demo-{uuid4()}"  # a label of ours, to list these runs together
@@ -136,7 +136,7 @@ async def main(requests: list[str]) -> int:
             else:
                 failed += 1
                 print(f"\nfailed: {result.error}\n\nruns of this group:")
-            print_tree(await db.list_attempts(group_id=group_id))
+            print_tree(await metadata_store.list_attempts(group_id=group_id))
     return 1 if failed else 0
 
 

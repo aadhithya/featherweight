@@ -30,7 +30,7 @@ class Tokens(Observer):  # observers: OTelObserver (we ship it), or yours
 
 async def main() -> None:
     await testing.check_observer(lambda: Tokens())  # raises if a rule is broken
-    print("Tokens follows the Observer contract")  # use it: AgentRunner(db, observers=[Tokens()])
+    print("Tokens follows the Observer contract")  # use it: AgentRunner(metadata_store, observers=[Tokens()])
 
 
 if __name__ == "__main__":
@@ -42,7 +42,7 @@ make book-chapter N=6-5
 Tokens follows the Observer contract
 ```
 
-Use it with `AgentRunner(db, observers=[Tokens()])`.
+Use it with `AgentRunner(metadata_store, observers=[Tokens()])`.
 
 ## What to notice
 
@@ -54,5 +54,5 @@ Use it with `AgentRunner(db, observers=[Tokens()])`.
 <!-- nav:bottom -->
 ---
 
-[← A database](04-a-database.md) · [Part 6: Bring your own storage](../README.md#part-6-bring-your-own-storage) · [The guides →](../07-reference/01-the-guides.md)
+[← A metadata store](04-a-database.md) · [Part 6: Bring your own storage](../README.md#part-6-bring-your-own-storage) · [The guides →](../07-reference/01-the-guides.md)
 <!-- /nav:bottom -->

@@ -1,6 +1,6 @@
 """Following a job: its events, as an async stream, and waiting for it to end.
 
-The database writes an event in the transaction of every status change (see `Database`). Each `Database` object has **one reader
+The database writes an event in the transaction of every status change (see `MetadataStore`). Each `MetadataStore` object has **one reader
 task** that reads them from the table, for every open stream together (one query, however many streams), and fans them out. Every
 event reaches a stream that way, in `seq` order:
 - **written through the same object**, the database publishes it at commit, which only wakes the reader: it reads at once;
@@ -14,7 +14,7 @@ import contextlib
 import logging
 from collections.abc import AsyncGenerator
 
-from featherweight.db import FINAL, FINAL_EVENTS, Database, JobEvent, JobRow
+from featherweight.db import FINAL, FINAL_EVENTS, JobEvent, JobRow, MetadataStore
 
 logger = logging.getLogger(__name__)
 
@@ -35,10 +35,10 @@ class _Subscription:
 
 
 class EventHub:
-    """The listeners of one `Database` object, and the one reader task that gives them the events of the table."""
+    """The listeners of one `MetadataStore` object, and the one reader task that gives them the events of the table."""
 
-    def __init__(self, db: Database):
-        self._db = db
+    def __init__(self, metadata_store: MetadataStore):
+        self._db = metadata_store
         self._subs: dict[str, list[_Subscription]] = {}
         self._reader: asyncio.Task[None] | None = None
         self._written = asyncio.Event()  # set when this process commits an event of a followed job: read now
@@ -103,24 +103,24 @@ class EventHub:
                     await self._written.wait()
 
 
-def hub_for(db: Database) -> EventHub:
+def hub_for(metadata_store: MetadataStore) -> EventHub:
     """The hub of a database object, made on first use."""
-    hub = db.__dict__.get("_event_hub")
+    hub = metadata_store.__dict__.get("_event_hub")
     if hub is None:
-        hub = db.__dict__["_event_hub"] = EventHub(db)
+        hub = metadata_store.__dict__["_event_hub"] = EventHub(metadata_store)
     return hub
 
 
-async def job_events(db: Database, job_id: str, after: int = 0) -> AsyncGenerator[JobEvent, None]:
+async def job_events(metadata_store: MetadataStore, job_id: str, after: int = 0) -> AsyncGenerator[JobEvent, None]:
     """The events of a job, after the sequence number `after`: the stored ones first, then each as it happens, ending after
     a final one (`succeeded`, `failed` or `cancelled`). A stream that starts late replays what it missed, and one that
     reconnects passes the `seq` of the last event it had. `LookupError` for a job that does not exist."""
-    if await db.get_job(job_id) is None:
+    if await metadata_store.get_job(job_id) is None:
         raise LookupError(f"No such job: {job_id}")
-    hub = hub_for(db)
+    hub = hub_for(metadata_store)
     sub = hub.subscribe(job_id, after)  # listen before reading, so that nothing falls in the gap
     try:
-        stored = await db.list_job_events(job_id, after=after)
+        stored = await metadata_store.list_job_events(job_id, after=after)
         for event in stored:
             if event.seq > sub.last:
                 sub.last = event.seq
@@ -128,11 +128,11 @@ async def job_events(db: Database, job_id: str, after: int = 0) -> AsyncGenerato
                 if event.type in FINAL_EVENTS:
                     return
         if not stored:
-            job = await db.get_job(job_id)
+            job = await metadata_store.get_job(job_id)
             if (
                 job is not None
                 and job.status in FINAL
-                and not await db.list_job_events(job_id, after=sub.last, limit=1)
+                and not await metadata_store.list_job_events(job_id, after=sub.last, limit=1)
             ):
                 return  # it ended before `after`: nothing more will come
         while True:
@@ -149,22 +149,22 @@ async def job_events(db: Database, job_id: str, after: int = 0) -> AsyncGenerato
         hub.unsubscribe(sub)
 
 
-async def wait_for_job(db: Database, job_id: str, timeout: float | None = None) -> JobRow:
+async def wait_for_job(metadata_store: MetadataStore, job_id: str, timeout: float | None = None) -> JobRow:
     """The job, once it is final (`SUCCESS`, `FAILED` or `CANCELLED`). It reads the status, and if the job is not final it
     follows the events, so there is no gap between looking and listening. `TimeoutError` after `timeout` seconds,
     `LookupError` for a job that does not exist. A convenience for scripts and tests: a web handler should return the job id."""
-    job = await db.get_job(job_id)
+    job = await metadata_store.get_job(job_id)
     if job is None:
         raise LookupError(f"No such job: {job_id}")
     if job.status in FINAL:
         return job
 
     async def follow() -> None:
-        async with contextlib.aclosing(job_events(db, job_id)) as events:
+        async with contextlib.aclosing(job_events(metadata_store, job_id)) as events:
             async for _ in events:
                 pass
 
     await asyncio.wait_for(follow(), timeout)
-    final = await db.get_job(job_id)
+    final = await metadata_store.get_job(job_id)
     assert final is not None
     return final

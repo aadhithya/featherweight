@@ -10,12 +10,12 @@ from pydantic import ValidationError
 from test_resume import model, run_steps
 from test_streaming import Chat, say
 
-from featherweight.db import AttemptFinish, AttemptRecord, AttemptRow, Database, JobEvent, JobOwner, JobRow
+from featherweight.db import AttemptFinish, AttemptRecord, AttemptRow, JobEvent, JobOwner, JobRow, MetadataStore
 from featherweight.errors import SetupError
 from featherweight.jobs import JobContext
 from featherweight.migrations import MIGRATIONS, Migration
 from featherweight.models import Status
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 
 
 def sha(text: str) -> str:
@@ -34,7 +34,7 @@ def columns(path, table: str) -> list[str]:
 
 
 async def test_connect_makes_the_schema_and_records_the_baseline(tmp_path):
-    async with SqliteDatabase(tmp_path / "f.db") as db:
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:
         async with db.conn.execute("SELECT version, name FROM schema_migrations") as cur:
             assert [tuple(r) for r in await cur.fetchall()] == [(m.version, m.name) for m in MIGRATIONS]
     assert {"jobs", "attempts", "results", "schema_migrations"} <= {
@@ -44,9 +44,9 @@ async def test_connect_makes_the_schema_and_records_the_baseline(tmp_path):
 
 
 async def test_a_second_connect_applies_nothing_and_keeps_the_rows(tmp_path):
-    async with SqliteDatabase(tmp_path / "f.db") as db:
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:
         job = await db.create_job("p")
-    async with SqliteDatabase(tmp_path / "f.db") as db:
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:
         assert (await db.get_job(job)) is not None
         async with db.conn.execute("SELECT COUNT(*) FROM schema_migrations") as cur:
             row = await cur.fetchone()
@@ -54,7 +54,7 @@ async def test_a_second_connect_applies_nothing_and_keeps_the_rows(tmp_path):
 
 
 async def test_a_new_migration_is_applied_once_in_order_and_the_old_rows_stay(tmp_path, monkeypatch):
-    async with SqliteDatabase(tmp_path / "f.db") as db:
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:
         job = await db.create_job("p")
     last = MIGRATIONS[-1].version  # the migrations of the release come first, whatever their number
     later = [
@@ -63,7 +63,7 @@ async def test_a_new_migration_is_applied_once_in_order_and_the_old_rows_stay(tm
         Migration(version=last + 1, name="second", sql={"sqlite": "CREATE TABLE second (x INTEGER);"}),
     ]
     monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", later)
-    async with SqliteDatabase(tmp_path / "f.db") as db:
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:
         assert await db.get_job(job) is not None
         async with db.conn.execute("SELECT version, name FROM schema_migrations ORDER BY applied_at, version") as cur:
             assert [tuple(r) for r in await cur.fetchall()] == [
@@ -71,14 +71,14 @@ async def test_a_new_migration_is_applied_once_in_order_and_the_old_rows_stay(tm
                 (last + 1, "second"),
                 (last + 2, "third"),
             ]
-    async with SqliteDatabase(tmp_path / "f.db") as db:  # and not again
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:  # and not again
         async with db.conn.execute("SELECT COUNT(*) FROM schema_migrations") as cur:
             row = await cur.fetchone()
             assert row is not None and row[0] == len(MIGRATIONS) + 2
 
 
 async def test_a_migration_that_fails_is_rolled_back_and_the_database_stays_usable(tmp_path, monkeypatch):
-    async with SqliteDatabase(tmp_path / "f.db") as db:
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:
         job = await db.create_job("p")
     bad = Migration(
         version=MIGRATIONS[-1].version + 1,
@@ -87,10 +87,10 @@ async def test_a_migration_that_fails_is_rolled_back_and_the_database_stays_usab
     )
     monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", [*MIGRATIONS, bad])
     with pytest.raises(sqlite3.OperationalError):
-        await SqliteDatabase(tmp_path / "f.db").connect()
+        await SqliteMetadataStore(tmp_path / "f.db").connect()
     assert "half" not in {r[0] for r in sqlite3.connect(tmp_path / "f.db").execute("SELECT name FROM sqlite_master")}
     monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", MIGRATIONS)
-    async with SqliteDatabase(tmp_path / "f.db") as db:  # the failed one left no trace
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:  # the failed one left no trace
         assert await db.get_job(job) is not None
 
 
@@ -101,17 +101,17 @@ async def test_a_database_from_before_migrations_is_refused_and_left_alone(tmp_p
     conn.commit()
     conn.close()
     with pytest.raises(SetupError, match="before migrations.*Delete it"):
-        await SqliteDatabase(path).connect()
+        await SqliteMetadataStore(path).connect()
     assert "schema_migrations" not in {r[0] for r in sqlite3.connect(path).execute("SELECT name FROM sqlite_master")}
 
 
 async def test_the_jobs_of_a_database_from_before_triggers_keep_their_rows_and_have_no_trigger(tmp_path, monkeypatch):
     path = tmp_path / "old.db"
     monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", MIGRATIONS[:6])  # the schema before triggers
-    async with SqliteDatabase(path) as db:
+    async with SqliteMetadataStore(path) as db:
         old = [await db.create_job("p"), await db.create_job("p")]
     monkeypatch.undo()
-    async with SqliteDatabase(path) as db:
+    async with SqliteMetadataStore(path) as db:
         for job_id in old:
             row = await db.get_job(job_id)
             assert row is not None
@@ -126,14 +126,14 @@ async def test_the_database_itself_refuses_a_second_job_for_a_trigger(tmp_path, 
         "INSERT INTO jobs (job_id, name, status, created_at, trigger_source, trigger_id, scheduled_for) "
         "VALUES (?, 'p', 'INIT', 'now', 'mail', 'm-1', ?)"
     )
-    async with SqliteDatabase(tmp_path / "f.db") as db:
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:
         await db.conn.execute(insert, ("first", scheduled))
         with pytest.raises(sqlite3.IntegrityError):
             await db.conn.execute(insert, ("second", scheduled))
 
 
 async def test_connections_that_report_one_trigger_at_once_make_one_job(tmp_path):
-    dbs = [SqliteDatabase(tmp_path / "f.db") for _ in range(8)]  # as processes: each has its own connection
+    dbs = [SqliteMetadataStore(tmp_path / "f.db") for _ in range(8)]  # as processes: each has its own connection
     for db in dbs:
         await db.connect()
     try:
@@ -155,7 +155,7 @@ async def test_connections_that_report_one_trigger_at_once_make_one_job(tmp_path
 # older code reads newer rows
 
 
-async def read_while_a_newer_version_adds_columns(db: Database, add_column) -> None:
+async def read_while_a_newer_version_adds_columns(db: MetadataStore, add_column) -> None:
     """What a running process does when a newer version adds a column to a table that it reads. `add_column(table)` does it
     from another connection."""
     job = await db.create_job("p", resumable=True)
@@ -199,7 +199,7 @@ async def test_a_column_that_a_newer_version_adds_does_not_stop_reading(tmp_path
         conn.commit()
         conn.close()
 
-    async with SqliteDatabase(path) as db:
+    async with SqliteMetadataStore(path) as db:
         await read_while_a_newer_version_adds_columns(db, add_column)
     for table in ("jobs", "job_events", "attempts"):
         assert "added_later" in columns(path, table)
@@ -229,7 +229,7 @@ EXPECTED_RUN_COLUMNS = {
 
 
 async def test_the_tables_have_exactly_the_documented_columns_and_none_of_them_is_data(tmp_path):
-    async with SqliteDatabase(tmp_path / "f.db"):
+    async with SqliteMetadataStore(tmp_path / "f.db"):
         pass
     runs = set(columns(tmp_path / "f.db", "attempts"))
     assert runs == EXPECTED_RUN_COLUMNS
@@ -269,7 +269,7 @@ async def test_no_table_but_the_result_store_holds_an_input_an_output_or_an_erro
         return structured_reply("EchoOutput", {"echoed": "secret answer"})
 
     path = tmp_path / "f.db"
-    async with SqliteDatabase(path) as db:
+    async with SqliteMetadataStore(path) as db:
         runner = runner_with(db, Reactive(respond=answer, delay_s=0), max_attempts=1)
         job = await db.create_job("p", resumable=True)
         await JobContext(runner=runner, job_id=job).run(Echo, EchoInput(text="secret question"))  # success
@@ -341,7 +341,7 @@ def test_a_run_end_with_a_malformed_field_is_refused(end):
 
 
 async def test_the_database_itself_refuses_what_the_schema_forbids(tmp_path):
-    async with SqliteDatabase(tmp_path / "f.db") as db:
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:
         with pytest.raises(sqlite3.IntegrityError):
             await db.conn.execute(
                 "INSERT INTO jobs (job_id, name, status, created_at) VALUES ('j', 'p', 'BOGUS', 'now')"
@@ -352,7 +352,7 @@ async def test_the_database_itself_refuses_what_the_schema_forbids(tmp_path):
 
 
 def test_a_database_that_misses_a_method_cannot_be_built():
-    class Half(Database):
+    class Half(MetadataStore):
         async def connect(self) -> None: ...
 
     with pytest.raises(TypeError, match="abstract"):
@@ -364,7 +364,7 @@ async def test_a_failed_connect_closes_the_connection(tmp_path):
     conn = sqlite3.connect(path)
     conn.executescript("CREATE TABLE attempts (x TEXT);")
     conn.close()
-    db = SqliteDatabase(path)
+    db = SqliteMetadataStore(path)
     with pytest.raises(SetupError):
         await db.connect()
     with pytest.raises(RuntimeError, match="not connected"):
@@ -372,7 +372,7 @@ async def test_a_failed_connect_closes_the_connection(tmp_path):
 
 
 async def test_a_resumed_job_is_still_traced_without_data(tmp_path):
-    async with SqliteDatabase(tmp_path / "f.db") as db:
+    async with SqliteMetadataStore(tmp_path / "f.db") as db:
         first = await run_steps(db, "a")
         second = await run_steps(db, "a", model(), resume_from=first.job_id)
         rows = await db.list_attempts(job_id=second.job_id)
@@ -385,7 +385,7 @@ async def test_a_database_from_before_the_attempts_rename_keeps_its_rows_under_t
     monkeypatch.setattr(
         "featherweight.sqlite.MIGRATIONS", MIGRATIONS[:3]
     )  # a database made by the release before the rename
-    async with SqliteDatabase(path):
+    async with SqliteMetadataStore(path):
         pass
     monkeypatch.undo()
     digest = hashlib.sha256(b"x").hexdigest()
@@ -412,7 +412,7 @@ async def test_a_database_from_before_the_attempts_rename_keeps_its_rows_under_t
     conn.commit()
     conn.close()
 
-    async with SqliteDatabase(path) as db:
+    async with SqliteMetadataStore(path) as db:
         row = await db.get_attempt("old-attempt")
         assert (
             row is not None and row.run_id == "old-run" and row.attempt == 2
@@ -440,11 +440,11 @@ async def test_connections_that_open_one_file_at_once_all_succeed_and_it_ends_at
         path = tmp_path / f"race-{trial}.db"
         if from_version:
             monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", MIGRATIONS[:from_version])
-            async with SqliteDatabase(path):
+            async with SqliteMetadataStore(path):
                 pass
             monkeypatch.undo()
 
-        dbs = [SqliteDatabase(path) for _ in range(8)]  # each has its own thread and its own connection
+        dbs = [SqliteMetadataStore(path) for _ in range(8)]  # each has its own thread and its own connection
         results = await asyncio.gather(*(db.connect() for db in dbs), return_exceptions=True)
         failed = [r for r in results if isinstance(r, BaseException)]
         for db in dbs:
@@ -473,7 +473,7 @@ def test_a_migration_is_split_into_its_statements():
 async def test_a_database_from_before_groups_keeps_its_runs_and_they_have_no_group(tmp_path, monkeypatch):
     path = tmp_path / "old.db"
     monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", MIGRATIONS[:8])  # the schema before groups
-    async with SqliteDatabase(path) as db:
+    async with SqliteMetadataStore(path) as db:
         job_id = await db.create_job("p")
         await db.conn.execute(
             "INSERT INTO attempts (attempt_id, run_id, attempt, job_id, depth, agent_name, agent_version, agent_hash, "
@@ -484,7 +484,7 @@ async def test_a_database_from_before_groups_keeps_its_runs_and_they_have_no_gro
         await db.conn.commit()
     monkeypatch.undo()
 
-    async with SqliteDatabase(path) as db:
+    async with SqliteMetadataStore(path) as db:
         old = await db.get_attempt("old")
         assert old is not None and (old.job_id, old.group_id) == (job_id, None)  # nothing is filled in
         async with db.conn.execute("SELECT name FROM schema_migrations WHERE version = 9") as cursor:

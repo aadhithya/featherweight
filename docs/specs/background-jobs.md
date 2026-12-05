@@ -77,7 +77,7 @@ Where a child runs is the application's configuration, and nothing else changes 
 
 - **Here (the default).** The child runs in the parent's process, as an asyncio task, by the same code as `run_job`
   ([running a job class](jobs.md#running-a-job-class)). Nothing but the runner is needed.
-- **On a worker.** `AgentRunner(db, background=client)`, where `client` is a `JobClient`: the child is submitted to the queue with
+- **On a worker.** `AgentRunner(metadata_store, background=client)`, where `client` is a `JobClient`: the child is submitted to the queue with
   `client.submit`, and a worker runs it. The workers must list the child's job in their `jobs`; a worker that does not know it fails the job,
   as it does for any job.
 

@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Every name that `docs/specs/units.md` retires: the Python names, the column and table names, the settings, the span attributes and the log lines.
 OLD = re.compile(
     r"agent_run_id|invocation_id|agent_runs|"
+    r"\b(?:SqliteDatabase|PostgresDatabase|check_database)\b|"  # `Database` is `MetadataStore` (persistence spec)
     r"\b(?:RunStatus|AgentRunRow|AgentRunFailed|RunStart|RunEnd|ReusedRun|CURRENT_AGENT_RUN_ID|"
     r"mark_run_running|create_run|finish_run|get_run|list_runs|find_reusable_run|"
     r"max_background|DEFAULT_MAX_BACKGROUND|MAX_CONCURRENT_AGENT_RUNS|"
@@ -73,9 +74,19 @@ def test_the_check_does_find_a_retired_name():
         "list_runs(",
         "RunStatus.SUCCESS",
         "ftw.invocation.id",
+        "SqliteDatabase(path)",
+        "check_database",
         "max_background=2",
         "run_created attempt_id=1",
     ):
         assert OLD.search(name), name
-    for name in ("max_background_jobs", "attempt_created", "run_started", "list_attempts", "ftw.run.id"):
+    for name in (
+        "max_background_jobs",
+        "SqliteMetadataStore",
+        "check_metadata_store",
+        "attempt_created",
+        "run_started",
+        "list_attempts",
+        "ftw.run.id",
+    ):
         assert not OLD.search(name), name

@@ -15,7 +15,7 @@ from featherweight import (
     JobClient,
     JobContext,
     JobWorker,
-    SqliteDatabase,
+    SqliteMetadataStore,
     SqliteQueue,
     StuckJob,
     Trigger,
@@ -82,27 +82,27 @@ async def a_send_that_failed(client: JobClient, queue: SqliteQueue) -> None:
     queue.enqueue = send
 
 
-async def a_worker_that_died(db: SqliteDatabase, client: JobClient, queue: SqliteQueue) -> None:
+async def a_worker_that_died(metadata_store: SqliteMetadataStore, client: JobClient, queue: SqliteQueue) -> None:
     """To have something to find: a job taken by a worker that is gone, and whose message is gone too."""
     report = Report(text="the week")
     job_id = await client.submit(file_report, report, resumable=True)
     submitted[job_id] = report
     delivery = await queue.receive(1.0)
     await queue.ack(delivery)
-    await db.start_job(job_id, "a-worker-that-died", 0.01)  # `RUNNING`, with a lease that runs out at once
+    await metadata_store.start_job(job_id, "a-worker-that-died", 0.01)  # `RUNNING`, with a lease that runs out at once
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
-        queue = SqliteQueue(db)
-        client = JobClient(db, queue)
-        await a_worker_that_died(db, client, queue)
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        queue = SqliteQueue(metadata_store)
+        client = JobClient(metadata_store, queue)
+        await a_worker_that_died(metadata_store, client, queue)
         await a_send_that_failed(client, queue)
         await asyncio.sleep(0.1)
 
         queued = await sweep(client, older_than=timedelta(milliseconds=50))  # in real life: minutes, not milliseconds
 
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[file_report])
+        worker = JobWorker(metadata_store, queue, AgentRunner(metadata_store), jobs=[file_report])
         running = asyncio.create_task(worker.run())
         for job_id in queued:
             print((await client.wait(job_id, timeout=30)).status.value)

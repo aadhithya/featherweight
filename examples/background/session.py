@@ -23,9 +23,9 @@ from featherweight import (  # noqa: E402
     AgentRunner,
     ChatInput,
     Claude,
-    Database,
+    MetadataStore,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     StreamingAgent,
     job_events,
 )
@@ -68,8 +68,8 @@ class Assistant(StreamingAgent):
 class Session:
     """The conversation, and the wake-up. featherweight keeps neither: this is yours to copy and change."""
 
-    def __init__(self, db: Database, runner: AgentRunner):
-        self.db, self.runner = db, runner
+    def __init__(self, metadata_store: MetadataStore, runner: AgentRunner):
+        self.metadata_store, self.runner = metadata_store, runner
         self.history: list[BaseMessage] = []
         self.turn = asyncio.Lock()  # one turn at a time
         self.watching: set[asyncio.Task] = set()
@@ -95,7 +95,7 @@ class Session:
         self.history += [message, *run.new_messages]
 
     async def wake(self, job_id: str) -> None:
-        async for _ in job_events(self.db, job_id):  # until the job is final
+        async for _ in job_events(self.metadata_store, job_id):  # until the job is final
             pass
         print("\n[the researcher is done]")
         message = await self.runner.background_message(job_id)
@@ -119,10 +119,10 @@ async def read_line(prompt: str) -> str:
 
 async def main() -> None:
     async with (
-        SqliteDatabase(":memory:") as db,
-        AgentRunner(db) as runner,
+        SqliteMetadataStore(":memory:") as metadata_store,
+        AgentRunner(metadata_store) as runner,
     ):  # in memory: a restart loses what is pending
-        session = Session(db, runner)
+        session = Session(metadata_store, runner)
         while text := await read_line("\nyou> "):
             await session.say(HumanMessage(text))
         for task in session.watching:

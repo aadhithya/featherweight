@@ -13,7 +13,7 @@ from featherweight import (
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -56,7 +56,10 @@ class Researcher(AgentBase):
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:  # here, in this process
+    async with (
+        SqliteMetadataStore(default_db_path()) as metadata_store,
+        AgentRunner(metadata_store) as runner,
+    ):  # here, in this process
         result = await runner.run(Researcher, Question(question="Who built the first lighthouse?"))
         print(result.output)
 
@@ -65,4 +68,4 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-To run the child on a worker, give the runner a client: `AgentRunner(db, background=client)`. A chat turn does not wait: follow `background_started` and `background_finished` on its stream, or the child's job events, and start the next turn yourself. `await runner.background_message(job_id)` is a user message with the child's result, for that next turn. [The background jobs guide](../background-jobs.md) has the rest.
+To run the child on a worker, give the runner a client: `AgentRunner(metadata_store, background=client)`. A chat turn does not wait: follow `background_started` and `background_finished` on its stream, or the child's job events, and start the next turn yourself. `await runner.background_message(job_id)` is a user message with the child's result, for that next turn. [The background jobs guide](../background-jobs.md) has the rest.

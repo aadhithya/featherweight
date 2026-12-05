@@ -3,7 +3,7 @@
 Status: implemented. How to use it is in [jobs.md](../jobs.md), [persistence.md](../persistence.md). The code is
 [db.py](../../src/featherweight/db.py) (the abstract class, the records and rows), [sqlite.py](../../src/featherweight/sqlite.py),
 [migrations.py](../../src/featherweight/migrations.py), [jobs.py](../../src/featherweight/jobs.py) and [log.py](../../src/featherweight/log.py). The
-run log holds metadata only: see the [persistence spec](persistence.md) for why, and for [`PostgresDatabase`](../../src/featherweight/postgres.py).
+run log holds metadata only: see the [persistence spec](persistence.md) for why, and for [`PostgresMetadataStore`](../../src/featherweight/postgres.py).
 
 Jobs can also be submitted to a queue and run by a separate worker: see the [submitted jobs spec](submitted-jobs.md).
 
@@ -42,9 +42,9 @@ process or on a worker. `run_job(runner, job, input, *, job_id=None, resume_from
 - **The write of a final status is retried** (built, [#299](https://github.com/aadhithya/featherweight/issues/299)): `SUCCESS`, `FAILED` and `CANCELLED` of a job that ran, in your
   process and on a worker. It is tried 4 times, 2 seconds apart (constants, `FINAL_WRITE_TRIES` and `FINAL_WRITE_PAUSE`; there is no setting). Before each new try
   the job is read: if the earlier write went through, there is nothing more to do (a second write would find the job not `RUNNING` and report it lost). A read that
-  fails uses up the try. `LookupError`, `ValueError` and `JobLost` are answers of the `Database`, and are not tried again. Only this write is retried: others, such as
+  fails uses up the try. `LookupError`, `ValueError` and `JobLost` are answers of the `MetadataStore`, and are not tried again. Only this write is retried: others, such as
   creating a job, are not safe to repeat. Nor are the writes a worker makes for a job that it does not run (one it cannot run, or a takeover of a job whose cancel was
-  requested): their message comes back. It needs nothing new of a `Database`.
+  requested): their message comes back. It needs nothing new of a `MetadataStore`.
 - **A cancellation does not cut off the write of a job's end** (built, #299): in your process, a task that is cancelled during the tries is cancelled once they are
   over, and if every try failed, the database's error is raised instead. A worker does not cancel a job any more once it is writing its `SUCCESS` or `FAILED`
   ([cancelling](submitted-jobs.md#cancelling)).
@@ -54,10 +54,10 @@ process or on a worker. `run_job(runner, job, input, *, job_id=None, resume_from
   (`job_left_unfinished`) and the row stays `RUNNING` (or `INIT`). A job on a worker is not
   failed for this: it is put back to run again ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)).
 - A job that was cancelled before it could start is not run: the outcome has the status the job has, no result, and an error that says so.
-- `run_job(..., resume_from=old_job_id)` and `db.create_job(name, resume_from=old_job_id)` create a **new** job that
+- `run_job(..., resume_from=old_job_id)` and `metadata_store.create_job(name, resume_from=old_job_id)` create a **new** job that
   records `resumed_from` (an unknown job raises `LookupError`; `run_job` refuses `job_id` and `resume_from` together).
   See [resuming a job](#resuming-a-job).
-- To run in the background and hand the caller the id first: `db.create_job`, then
+- To run in the background and hand the caller the id first: `metadata_store.create_job`, then
   `asyncio.create_task(run_job(runner, job, input, job_id=job_id))`.
 - `set_job_status` keeps `error` only for `FAILED`, and sets `completed_at` only for `SUCCESS` and `FAILED`. A job that
   does not exist raises `LookupError`.
@@ -84,7 +84,7 @@ job_id = await client.submit(summarise, In(...))  # a worker runs it
 - **What stays different:** a submitted job's input is JSON, because it crosses a queue; in your process it is the model as you built it. A
   submitted job is cancelled through the database (`client.cancel`), and one in your process by cancelling its task. The worker also settles
   the queue's message, and puts a job back on the queue when it shuts down.
-- **No file, no service:** `SqliteDatabase(":memory:")` ([persistence](persistence.md#the-database)) runs it all in memory.
+- **No file, no service:** `SqliteMetadataStore(":memory:")` ([persistence](persistence.md#the-metadata-store)) runs it all in memory.
 - **Observers.** That one function enters the observers' `job` scope around the pipeline and finishes it with the status and the error
   type, so both report the same ([the runner](runner.md#observers)); a worker also gives it the message's trace context.
 - **Streaming agents** cannot be jobs, as before.
@@ -129,7 +129,7 @@ The limits:
 
 ## The run log
 
-The orchestration, and no data. `Database` is an abstract class (see the [persistence spec](persistence.md#the-database)), and `SqliteDatabase`
+The orchestration, and no data. `MetadataStore` is an abstract class (see the [persistence spec](persistence.md#the-metadata-store)), and `SqliteMetadataStore`
 (a file, `FTW_DB_PATH`, default `featherweight.db`) implements it for local development. Records go in (`AttemptRecord`, `AttemptFinish`) and rows come out
 (`JobRow`, `AttemptRow`) as frozen Pydantic models, so the same constraints hold for every implementation; timestamps are timezone-aware
 `datetime`s. The tables are made by numbered migrations ([persistence](persistence.md#migrations)); a database from before migrations is refused

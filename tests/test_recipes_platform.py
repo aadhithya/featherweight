@@ -201,7 +201,14 @@ async def test_agents_are_built_from_json_with_the_rules_of_the_builder(db, monk
     fake.script = [structured_reply("SummariserOutput", {"summary": "on a worker"})]
     fake.calls = 0
     worker_runner = AgentRunner(db, results=results, identity_type=Teacher)
-    ns.update(definitions=Definitions(), db=db, queue=queue, runner=worker_runner, JobWorker=JobWorker, Teacher=Teacher)
+    ns.update(
+        definitions=Definitions(),
+        metadata_store=db,
+        queue=queue,
+        runner=worker_runner,
+        JobWorker=JobWorker,
+        Teacher=Teacher,
+    )
     await run_block(worker_block, ns)
     worker = ns["worker"]
     client = JobClient(db, queue, results)
@@ -228,7 +235,7 @@ def namespace_for_the_queue(db) -> dict[str, Any]:
         "testing": testing,
         "MemoryQueue": MemoryQueue,
         "SqliteQueue": SqliteQueue,
-        "db": db,
+        "metadata_store": db,
         "key": KEY,
         "JobClient": JobClient,
         "JobWorker": JobWorker,
@@ -504,7 +511,9 @@ async def run_the_tool(db, monkeypatch, user_id: str, allowed: set[str]):
         ],
     )
     monkeypatch.setattr(Gemini, "build", lambda self: fake)
-    ns.update(db=db, Mailer=Mailer, MailerInput=lambda *a, **k: MailerInput(), SimpleNamespace=SimpleNamespace)
+    ns.update(
+        metadata_store=db, Mailer=Mailer, MailerInput=lambda *a, **k: MailerInput(), SimpleNamespace=SimpleNamespace
+    )
     runner_with(db, fake)
     tail = tail.replace("Mailer, MailerInput(...)", "Mailer, MailerInput()").replace(
         'user_id="u1"', f'user_id="{user_id}"'
@@ -581,7 +590,7 @@ async def run_the_reference_recipe(
         download_calls.append(url)
         return served
 
-    ns: dict[str, Any] = {"files": files, "directory": readers, "download": download, "db": db}
+    ns: dict[str, Any] = {"files": files, "directory": readers, "download": download, "metadata_store": db}
     await run_block(tools_block, ns)
     fake = fake_model(monkeypatch, script)
     runner_with(db, fake)
@@ -656,7 +665,7 @@ async def test_a_tool_can_hand_an_image_or_a_pdf_to_the_model_as_content_blocks(
 
 def test_the_input_of_the_job_and_of_the_agent_hold_a_reference_and_no_bytes():
     tools_block, job_block = blocks("files-for-an-agent-or-a-job.md")
-    ns: dict[str, Any] = {"files": Files(), "directory": Readers({}), "db": None}
+    ns: dict[str, Any] = {"files": Files(), "directory": Readers({}), "metadata_store": None}
     asyncio.run(run_block(tools_block + job_block.split("runner = AgentRunner(")[0], ns))
     for model in (ns["Download"], ns["ReportInput"]):
         for field in model.model_fields.values():

@@ -191,7 +191,7 @@ class UnderTest(PeopleExtractor):  # the same agent, run by the fake
     model: ModelSettings = Field(default_factory=lambda: FakeSettings(chat=fake))
 
 
-result = await AgentRunner(db).run(UnderTest, ExtractInput(text="..."))
+result = await AgentRunner(metadata_store).run(UnderTest, ExtractInput(text="..."))
 ```
 
 Nothing in the runner exists for tests, so the test runs the same code as production. The

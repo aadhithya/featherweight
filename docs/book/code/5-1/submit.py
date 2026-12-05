@@ -5,13 +5,15 @@ from pathlib import Path
 
 from digest import Digest, Reports, summarise_all
 
-from featherweight import JobClient, SqliteDatabase, SqliteQueue, default_db_path
+from featherweight import JobClient, SqliteMetadataStore, SqliteQueue, default_db_path
 
 
 async def main() -> None:
     paths = sorted(str(p) for p in Path("reports").glob("*.txt"))
-    async with SqliteDatabase(default_db_path()) as db:
-        client = JobClient(db, SqliteQueue(db))  # the client only writes to the queue and the database
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        client = JobClient(
+            metadata_store, SqliteQueue(metadata_store)
+        )  # the client only writes to the queue and the database
         job_id = await client.submit(summarise_all, Reports(paths=paths))
         async for event in client.events(job_id):
             print(event.type)

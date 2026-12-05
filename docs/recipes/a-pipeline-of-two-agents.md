@@ -6,7 +6,7 @@ belongs to the job, so they share its run log and its trace.
 ```python
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, Status, SqliteDatabase, job, run_job
+from featherweight import AgentRunner, JobContext, Status, SqliteMetadataStore, job, run_job
 
 # PeopleExtractor and ExtractInput: the agent of Getting started (../getting-started.md#an-agent)
 
@@ -30,8 +30,8 @@ async def find_people(ctx: JobContext, input: Texts) -> People:
 
 
 async def main():
-    async with SqliteDatabase("featherweight.db") as db:  # or ":memory:" for no file
-        outcome = await run_job(AgentRunner(db), find_people, Texts(texts=["Anna met Tom.", "Li came."]))
+    async with SqliteMetadataStore("featherweight.db") as metadata_store:  # or ":memory:" for no file
+        outcome = await run_job(AgentRunner(metadata_store), find_people, Texts(texts=["Anna met Tom.", "Li came."]))
         # outcome.status, outcome.result (a People) on success, outcome.error on failure
 ```
 

@@ -14,7 +14,7 @@ from featherweight import (
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     Status,
     default_db_path,
 )
@@ -47,8 +47,8 @@ class Filler(AgentBase):
 async def main() -> None:
     form = "Ada Lovelace, born in the eighteen-hundreds"
     async with (
-        SqliteDatabase(default_db_path()) as db,
-        AgentRunner(db, max_attempts=1) as runner,
+        SqliteMetadataStore(default_db_path()) as metadata_store,
+        AgentRunner(metadata_store, max_attempts=1) as runner,
     ):  # one try: the loop is the retry
         group = f"fill-in-{uuid4()}"  # a label of ours: the runs of one piece of work
         result = await runner.run(Filler, FillInput(form=form), group_id=group)

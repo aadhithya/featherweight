@@ -7,7 +7,7 @@ from typing import ClassVar
 from langchain.tools import ToolRuntime, tool
 from pydantic import BaseModel
 
-from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, RunContext, SqliteDatabase
+from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, RunContext, SqliteMetadataStore
 
 INCIDENTS = {"INC-7": ("payments", "Checkout is down for card payments."), "INC-9": ("search", "Search is slow.")}
 
@@ -46,8 +46,10 @@ class IncidentLookup(AgentBase):
 
 
 async def main(user_id: str = "ana", team: str = "payments") -> None:
-    async with SqliteDatabase(":memory:") as db:
-        runner = AgentRunner(db, identity_type=Responder)  # a declared type makes identity= required on every run
+    async with SqliteMetadataStore(":memory:") as metadata_store:
+        runner = AgentRunner(
+            metadata_store, identity_type=Responder
+        )  # a declared type makes identity= required on every run
         result = await runner.run(
             IncidentLookup,
             Question(text="What is going on with INC-7?"),

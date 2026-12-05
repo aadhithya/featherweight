@@ -1,4 +1,4 @@
-"""PostgresDatabase: the same contract as sqlite, with native types, in its own schema. Needs FTW_TEST_POSTGRES_URL (the
+"""PostgresMetadataStore: the same contract as sqlite, with native types, in its own schema. Needs FTW_TEST_POSTGRES_URL (the
 compose service `postgres` provides it in Docker); without it the tests that need a server are skipped."""
 
 import asyncio
@@ -25,9 +25,9 @@ from featherweight.errors import SetupError
 from featherweight.jobs import JobContext
 from featherweight.migrations import MIGRATIONS, Migration
 from featherweight.models import Status
-from featherweight.postgres import PostgresDatabase
+from featherweight.postgres import PostgresMetadataStore
 from featherweight.runner import AgentRunner
-from featherweight.testing import MemoryResultStore, check_database
+from featherweight.testing import MemoryResultStore, check_metadata_store
 
 URL = os.environ.get("FTW_TEST_POSTGRES_URL")
 needs_postgres = pytest.mark.skipif(not URL, reason="needs FTW_TEST_POSTGRES_URL (docker compose up -d postgres)")
@@ -69,7 +69,7 @@ async def execute(schema: str, sql: Any, *params: Any) -> None:
 
 @needs_postgres
 async def test_postgres_follows_the_database_contract(schema):
-    await check_database(lambda: PostgresDatabase(URL, schema=schema))
+    await check_metadata_store(lambda: PostgresMetadataStore(URL, schema=schema))
 
 
 # migrations
@@ -77,7 +77,7 @@ async def test_postgres_follows_the_database_contract(schema):
 
 @needs_postgres
 async def test_connect_makes_the_schema_in_its_own_schema_and_records_the_baseline(schema):
-    async with PostgresDatabase(URL, schema=schema):
+    async with PostgresMetadataStore(URL, schema=schema):
         pass
     assert await query(schema, "SELECT version, name FROM schema_migrations ORDER BY version") == [
         {"version": m.version, "name": m.name} for m in MIGRATIONS
@@ -101,9 +101,9 @@ async def test_connect_makes_the_schema_in_its_own_schema_and_records_the_baseli
 
 @needs_postgres
 async def test_a_second_connect_applies_nothing_and_keeps_the_rows(schema):
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         job = await db.create_job("p")
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         assert await db.get_job(job) is not None
     assert (await query(schema, "SELECT COUNT(*) AS n FROM schema_migrations"))[0]["n"] == len(MIGRATIONS)
 
@@ -113,7 +113,7 @@ async def test_processes_that_connect_at_the_same_moment_to_a_fresh_schema_all_c
     """An API and several workers started together on an empty database: one makes the schema, the rest wait for it."""
 
     async def connect() -> bool:
-        async with PostgresDatabase(URL, schema=schema):
+        async with PostgresMetadataStore(URL, schema=schema):
             return True
 
     assert await asyncio.gather(*(connect() for _ in range(6))) == [True] * 6
@@ -124,14 +124,14 @@ async def test_processes_that_connect_at_the_same_moment_to_a_fresh_schema_all_c
 
 @needs_postgres
 async def test_a_new_migration_is_applied_once_and_a_failing_one_is_rolled_back(schema, monkeypatch):
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         job = await db.create_job("p")
     last = MIGRATIONS[-1].version
     good = Migration(
         version=last + 1, name="second", sql={"sqlite": "", "postgres": "CREATE TABLE second (x integer);"}
     )
     monkeypatch.setattr("featherweight.postgres.MIGRATIONS", [*MIGRATIONS, good])
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         assert await db.get_job(job) is not None
     assert [r["version"] for r in await query(schema, "SELECT version FROM schema_migrations ORDER BY version")] == [
         *[m.version for m in MIGRATIONS],
@@ -144,7 +144,7 @@ async def test_a_new_migration_is_applied_once_and_a_failing_one_is_rolled_back(
         sql={"sqlite": "", "postgres": "CREATE TABLE half (x integer); SELECT nope FROM nowhere;"},
     )
     monkeypatch.setattr("featherweight.postgres.MIGRATIONS", [*MIGRATIONS, good, bad])
-    failed = PostgresDatabase(URL, schema=schema)
+    failed = PostgresMetadataStore(URL, schema=schema)
     with pytest.raises(psycopg.errors.UndefinedTable, match="nowhere"):
         await failed.connect()
     with pytest.raises(RuntimeError, match="not connected"):
@@ -171,7 +171,7 @@ async def test_a_schema_from_before_migrations_is_refused_and_left_alone(schema)
         await conn.execute(SQL("CREATE SCHEMA {}").format(Identifier(schema)))
         await conn.execute(SQL("CREATE TABLE {}.attempts (attempt_id text)").format(Identifier(schema)))
     with pytest.raises(SetupError, match="before migrations"):
-        await PostgresDatabase(URL, schema=schema).connect()
+        await PostgresMetadataStore(URL, schema=schema).connect()
     tables = {
         r["table_name"]
         for r in await query(schema, "SELECT table_name FROM information_schema.tables WHERE table_schema = %s", schema)
@@ -184,7 +184,7 @@ async def test_a_schema_from_before_migrations_is_refused_and_left_alone(schema)
 
 @needs_postgres
 async def test_the_columns_have_native_types_and_there_is_no_content_column(schema):
-    async with PostgresDatabase(URL, schema=schema):
+    async with PostgresMetadataStore(URL, schema=schema):
         pass
     types = {
         (r["table_name"], r["column_name"]): r["data_type"]
@@ -208,7 +208,7 @@ async def test_the_columns_have_native_types_and_there_is_no_content_column(sche
 
 @needs_postgres
 async def test_the_database_itself_refuses_what_the_schema_forbids(schema):
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         with pytest.raises(psycopg.errors.CheckViolation):
             await execute(
                 schema, "INSERT INTO jobs (job_id, name, status, created_at) VALUES ('j', 'p', 'BOGUS', now())"
@@ -236,7 +236,7 @@ async def test_the_database_itself_refuses_what_the_schema_forbids(schema):
 
 @needs_postgres
 async def test_timestamps_come_back_timezone_aware_and_in_order(schema):
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         job = await db.create_job("p")
         row = await db.get_job(job)
         assert row is not None and row.created_at.tzinfo is not None and row.created_at.utcoffset().total_seconds() == 0
@@ -248,10 +248,10 @@ async def test_timestamps_come_back_timezone_aware_and_in_order(schema):
 @needs_postgres
 async def test_the_jobs_of_a_schema_from_before_triggers_keep_their_rows_and_have_no_trigger(schema, monkeypatch):
     monkeypatch.setattr("featherweight.postgres.MIGRATIONS", MIGRATIONS[:6])  # the schema before triggers
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         old = [await db.create_job("p"), await db.create_job("p")]
     monkeypatch.undo()
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         for job_id in old:
             row = await db.get_job(job_id)
             assert row is not None
@@ -275,7 +275,7 @@ async def test_postgres_itself_refuses_a_second_job_for_a_trigger(schema, schedu
         "INSERT INTO jobs (job_id, name, status, created_at, trigger_source, trigger_id, scheduled_for) "
         "VALUES (%s, 'p', 'INIT', now(), 'mail', 'm-1', %s)"
     )
-    async with PostgresDatabase(URL, schema=schema):
+    async with PostgresMetadataStore(URL, schema=schema):
         await execute(schema, insert, "first", scheduled)
         with pytest.raises(psycopg.errors.UniqueViolation):
             await execute(schema, insert, "second", scheduled)
@@ -284,7 +284,7 @@ async def test_postgres_itself_refuses_a_second_job_for_a_trigger(schema, schedu
 @needs_postgres
 @pytest.mark.parametrize("connections", [1, 6], ids=["one process", "several processes"])
 async def test_calls_that_report_one_trigger_at_once_make_one_job(schema, connections):
-    dbs = [PostgresDatabase(URL, schema=schema) for _ in range(connections)]
+    dbs = [PostgresMetadataStore(URL, schema=schema) for _ in range(connections)]
     for db in dbs:
         await db.connect()
     try:
@@ -318,7 +318,7 @@ async def test_a_column_that_a_newer_version_adds_does_not_stop_a_connection_tha
                 )
             )
 
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         await read_while_a_newer_version_adds_columns(db, add_column)
 
 
@@ -333,7 +333,7 @@ async def test_a_runner_on_postgres_runs_resumes_and_keeps_no_content(schema):
         return structured_reply("EchoOutput", {"echoed": json.loads(user_text)["text"]})
 
     store = MemoryResultStore()
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         fake = Reactive(respond=answer, delay_s=0)
         runner = runner_with(db, fake, max_attempts=1, results=store)
         assert runner.results is store
@@ -355,7 +355,7 @@ async def test_a_runner_on_postgres_runs_resumes_and_keeps_no_content(schema):
 
 @needs_postgres
 async def test_postgres_has_no_default_result_store(schema):
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         assert AgentRunner(db).results is None  # the user passes `results=`
         job = await db.create_job("p", resumable=True)
         retry = await db.create_job("p", resume_from=job)
@@ -374,21 +374,21 @@ async def test_postgres_has_no_default_result_store(schema):
 def test_a_schema_name_must_be_a_plain_identifier():
     for bad in ("Has-Dash", "1starts", "x; DROP TABLE y", "", "UPPER"):
         with pytest.raises(ValueError, match="schema"):
-            PostgresDatabase("postgresql://x", schema=bad)
-    assert PostgresDatabase("postgresql://x").schema == "featherweight"
+            PostgresMetadataStore("postgresql://x", schema=bad)
+    assert PostgresMetadataStore("postgresql://x").schema == "featherweight"
 
 
 async def test_a_missing_psycopg_says_which_extra_to_install(monkeypatch):
     monkeypatch.setitem(sys.modules, "psycopg", None)
     with pytest.raises(SetupError, match=r"featherweight\[postgres\]"):
-        await PostgresDatabase("postgresql://x").connect()
+        await PostgresMetadataStore("postgresql://x").connect()
 
 
 def test_it_is_on_the_package_without_importing_psycopg():
     import subprocess
     from pathlib import Path
 
-    code = "import sys, featherweight as ftw; ftw.PostgresDatabase; print('psycopg' in sys.modules)"
+    code = "import sys, featherweight as ftw; ftw.PostgresMetadataStore; print('psycopg' in sys.modules)"
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent / "src")}
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env).stdout
     assert out.strip() == "False"
@@ -399,7 +399,7 @@ async def test_a_database_from_before_the_attempts_rename_keeps_its_rows_under_t
     import psycopg
 
     monkeypatch.setattr("featherweight.postgres.MIGRATIONS", MIGRATIONS[:3])  # the release before the rename
-    async with PostgresDatabase(URL, schema=schema):
+    async with PostgresMetadataStore(URL, schema=schema):
         pass
     monkeypatch.undo()
     digest = sha("x")
@@ -425,7 +425,7 @@ async def test_a_database_from_before_the_attempts_rename_keeps_its_rows_under_t
         await conn.execute(
             "INSERT INTO jobs (job_id, name, status, created_at, parent_agent_run_id) VALUES ('old-job', 'bg', 'INIT', now(), 'old-attempt')"
         )
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         row = await db.get_attempt("old-attempt")
         child, reused, job = (
             await db.get_attempt("old-child"),
@@ -445,7 +445,7 @@ async def test_a_database_from_before_the_attempts_rename_keeps_its_rows_under_t
 
 @needs_postgres
 async def test_the_constraints_and_the_indexes_of_attempts_do_not_carry_the_retired_table_name(schema):
-    async with PostgresDatabase(URL, schema=schema):
+    async with PostgresMetadataStore(URL, schema=schema):
         pass
     names = [
         r["name"]
@@ -482,8 +482,8 @@ async def until(condition) -> None:
             await asyncio.sleep(0.01)
 
 
-class OneSharedConnection(PostgresDatabase):
-    """What a `PostgresDatabase` was before the pool: every call on one connection, so their transactions overlap."""
+class OneSharedConnection(PostgresMetadataStore):
+    """What a `PostgresMetadataStore` was before the pool: every call on one connection, so their transactions overlap."""
 
     async def connect(self) -> None:
         await super().connect()
@@ -510,12 +510,12 @@ async def test_each_check_of_calls_made_together_fails_on_one_shared_connection(
 @needs_postgres
 async def test_the_kit_fails_a_database_on_one_shared_connection(schema):
     with pytest.raises(AssertionError, match="together"):
-        await asyncio.wait_for(check_database(lambda: OneSharedConnection(URL, schema=schema)), 30)
+        await asyncio.wait_for(check_metadata_store(lambda: OneSharedConnection(URL, schema=schema)), 30)
 
 
 @needs_postgres
 async def test_what_calls_made_together_write_is_read_from_a_second_connection(schema):
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         jobs = await asyncio.gather(*(db.create_job("p") for _ in range(12)))
         results = await asyncio.gather(
             db.set_job_status("no-such-job", Status.RUNNING),
@@ -536,7 +536,7 @@ async def test_what_calls_made_together_write_is_read_from_a_second_connection(s
 @needs_postgres
 async def test_every_connection_of_the_pool_is_set_up_alike(schema):
     elsewhere = labelled(schema, options="-c timezone=Asia/Tokyo -c search_path=public")
-    async with PostgresDatabase(elsewhere, schema=schema, pool_size=3) as db:
+    async with PostgresMetadataStore(elsewhere, schema=schema, pool_size=3) as db:
         async with db._connection() as first, db._connection() as second, db._connection() as third:
             for conn in (first, second, third):
                 assert conn.autocommit is True
@@ -548,7 +548,7 @@ async def test_every_connection_of_the_pool_is_set_up_alike(schema):
 @needs_postgres
 async def test_a_terminated_connection_is_replaced_by_one_set_up_alike(schema):
     dsn = labelled(schema, options="-c timezone=Asia/Tokyo")
-    async with PostgresDatabase(dsn, schema=schema, pool_size=1) as db:
+    async with PostgresMetadataStore(dsn, schema=schema, pool_size=1) as db:
         job = await db.create_job("p")
         (dead,) = await server_connections(schema)
         await query("public", "SELECT pg_terminate_backend(%s)", dead)
@@ -578,7 +578,7 @@ async def test_a_call_that_is_cancelled_writes_nothing_and_gives_the_pool_back_w
         )
         return bool(rows)
 
-    async with PostgresDatabase(dsn, schema=schema, pool_size=1) as db:
+    async with PostgresMetadataStore(dsn, schema=schema, pool_size=1) as db:
         job = await db.create_job("p")
         async with own_connection(schema) as holder:
             async with holder.transaction():
@@ -601,7 +601,7 @@ async def test_a_call_that_is_cancelled_writes_nothing_and_gives_the_pool_back_w
 
 @needs_postgres
 async def test_a_call_that_is_cancelled_while_it_waits_for_a_connection_loses_none(schema):
-    async with PostgresDatabase(URL, schema=schema, pool_size=1) as db:
+    async with PostgresMetadataStore(URL, schema=schema, pool_size=1) as db:
         async with db._connection():
             call = asyncio.create_task(db.create_job("p", job_id="cancelled"))
             await asyncio.sleep(0.05)
@@ -614,7 +614,7 @@ async def test_a_call_that_is_cancelled_while_it_waits_for_a_connection_loses_no
 @needs_postgres
 async def test_a_full_pool_makes_a_call_wait_and_a_long_wait_is_a_warning(schema, monkeypatch, caplog):
     monkeypatch.setattr("featherweight.postgres.LONG_WAIT_S", 0.1)
-    async with PostgresDatabase(URL, schema=schema, pool_size=1) as db:
+    async with PostgresMetadataStore(URL, schema=schema, pool_size=1) as db:
         with caplog.at_level(logging.WARNING, logger="featherweight.postgres"):
             await db.create_job("p")
             assert "db_pool_wait" not in caplog.text  # a free connection is not a wait
@@ -631,7 +631,7 @@ async def test_a_full_pool_makes_a_call_wait_and_a_long_wait_is_a_warning(schema
 @needs_postgres
 async def test_a_call_that_gets_no_connection_fails_with_the_pools_error_and_warns(schema, monkeypatch, caplog):
     monkeypatch.setattr("featherweight.postgres.LONG_WAIT_S", 0.1)
-    async with PostgresDatabase(URL, schema=schema, pool_size=1) as db:
+    async with PostgresMetadataStore(URL, schema=schema, pool_size=1) as db:
         db._pool.timeout = 0.2  # 30 seconds is the pool's own default
         async with db._connection():
             with pytest.raises(PoolTimeout):
@@ -643,7 +643,7 @@ async def test_a_call_that_gets_no_connection_fails_with_the_pools_error_and_war
 @needs_postgres
 async def test_the_pool_opens_no_more_server_connections_than_its_size_and_close_ends_them(schema):
     seen: list[int] = []
-    async with PostgresDatabase(labelled(schema), schema=schema, pool_size=2) as db:
+    async with PostgresMetadataStore(labelled(schema), schema=schema, pool_size=2) as db:
 
         async def watch() -> None:
             while True:
@@ -674,20 +674,20 @@ async def test_the_size_of_the_pool(schema, monkeypatch, argument, variable, siz
         monkeypatch.delenv("FTW_PG_POOL_SIZE", raising=False)
     else:
         monkeypatch.setenv("FTW_PG_POOL_SIZE", variable)
-    async with PostgresDatabase(URL, schema=schema, pool_size=argument) as db:
+    async with PostgresMetadataStore(URL, schema=schema, pool_size=argument) as db:
         assert db.pool_size == size and (db._pool.min_size, db._pool.max_size) == (1, size)
 
 
 def test_a_pool_size_that_is_not_a_positive_count_is_refused(monkeypatch):
     with pytest.raises(ValueError, match="pool_size"):
-        PostgresDatabase("postgresql://x", pool_size=0)
+        PostgresMetadataStore("postgresql://x", pool_size=0)
     monkeypatch.setenv("FTW_PG_POOL_SIZE", "many")
     with pytest.raises(ValueError, match="FTW_PG_POOL_SIZE"):
-        PostgresDatabase("postgresql://x")
+        PostgresMetadataStore("postgresql://x")
 
 
 async def test_a_wrong_connection_string_raises_its_own_error():
-    db = PostgresDatabase("host=127.0.0.1 port=1 user=nobody connect_timeout=2")
+    db = PostgresMetadataStore("host=127.0.0.1 port=1 user=nobody connect_timeout=2")
     with pytest.raises(psycopg.OperationalError, match="(?i)connection refused") as raised:
         await asyncio.wait_for(db.connect(), 10)
     assert not isinstance(raised.value, PoolTimeout)
@@ -695,26 +695,26 @@ async def test_a_wrong_connection_string_raises_its_own_error():
 
 @needs_postgres
 async def test_a_database_that_does_not_exist_raises_its_own_error():
-    db = PostgresDatabase(make_conninfo(URL, dbname="no_such_database"))
+    db = PostgresMetadataStore(make_conninfo(URL, dbname="no_such_database"))
     with pytest.raises(psycopg.OperationalError, match="no_such_database") as raised:
         await asyncio.wait_for(db.connect(), 10)
     assert not isinstance(raised.value, PoolTimeout)
 
 
 def test_there_is_no_one_connection_to_give():
-    assert not hasattr(PostgresDatabase("postgresql://x"), "conn")
+    assert not hasattr(PostgresMetadataStore("postgresql://x"), "conn")
 
 
 async def test_a_missing_psycopg_pool_says_which_extra_to_install(monkeypatch):
     monkeypatch.setitem(sys.modules, "psycopg_pool", None)
     with pytest.raises(SetupError, match=r"psycopg_pool is not installed.*featherweight\[postgres\]"):
-        await PostgresDatabase("postgresql://x").connect()
+        await PostgresMetadataStore("postgresql://x").connect()
 
 
 @needs_postgres
 async def test_a_database_from_before_groups_keeps_its_runs_and_they_have_no_group(schema, monkeypatch):
     monkeypatch.setattr("featherweight.postgres.MIGRATIONS", MIGRATIONS[:8])  # the schema before groups
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         job_id = await db.create_job("p")
     await execute(
         schema,
@@ -726,7 +726,7 @@ async def test_a_database_from_before_groups_keeps_its_runs_and_they_have_no_gro
     )
     monkeypatch.undo()
 
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         old = await db.get_attempt("old")
         assert old is not None and (old.job_id, old.group_id) == (job_id, None)  # nothing is filled in
     indexes = {

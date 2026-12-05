@@ -263,7 +263,7 @@ async def test_a_child_on_a_worker_is_waited_for_too(db):
 
 @pytest.mark.parametrize("make_queue", [MemoryQueue, SqliteQueue])
 async def test_the_message_of_a_child_on_a_worker_is_built_from_the_clients_store(db, make_queue):
-    if make_queue is SqliteQueue and type(db).__name__ != "SqliteDatabase":
+    if make_queue is SqliteQueue and type(db).__name__ != "SqliteMetadataStore":
         pytest.skip("SqliteQueue needs the sqlite database")
     queue = make_queue() if make_queue is MemoryQueue else make_queue(db)
     results = MemoryResultStore()

@@ -70,7 +70,7 @@ class Observer(ABC):
 (The exact shape is settled in the issue for the class; this is what it has to cover.)
 
 - **Every method has a default that does nothing.** An observer overrides what it cares about. The class is abstract in the
-  same sense as `Database`: it is the interface, with a conformance kit (`testing.check_observer`) that calls every method with
+  same sense as `MetadataStore`: it is the interface, with a conformance kit (`testing.check_observer`) that calls every method with
   sample records and checks that none of them fails or changes anything.
 - **`job` and `attempt` wrap the work.** The runner enters them around the pipeline and around one attempt, and calls
   `scope.finish(end)` with the outcome before leaving. This is what lets an observer make its span the *current* one while
@@ -78,8 +78,8 @@ class Observer(ABC):
   from a callback in another task, so they cannot wrap anything.
 - **Inline, and harmless.** Every call is awaited, with a timeout and with its errors logged and ignored ([the runner](runner.md#observers)).
   A slow observer buffers for itself. OpenTelemetry's own exporters already batch in the background, so ours is cheap.
-- **Where they are set.** On the runner (`AgentRunner(db, observers=[...])`: see [the runner](runner.md#observers) for when it calls them), and
-  on the client (`JobClient(db, queue, observers=[...])`, for `submitted` only: `submit` and [`trigger`](submitted-jobs.md#observers) call it
+- **Where they are set.** On the runner (`AgentRunner(metadata_store, observers=[...])`: see [the runner](runner.md#observers) for when it calls them), and
+  on the client (`JobClient(metadata_store, queue, observers=[...])`, for `submitted` only: `submit` and [`trigger`](submitted-jobs.md#observers) call it
   each time they are about to send a message, so an observer may hear one `job_id` more than once).
 
 ## What an observer sees
@@ -206,7 +206,7 @@ and tool calls have their own spans, and why content is an opt-in switch and not
 - **New:** `Observer` and its records, `testing.check_observer`, `OTelObserver`, and the extra `featherweight[otel]`.
 - **Elsewhere,** each in the spec that owns it: the runner calls observers ([runner](runner.md#observers)); `JobMessage.trace_context` and
   `JobClient(observers=)` ([submitted jobs](submitted-jobs.md#the-queue)); `run_job` runs a job class, and the job version
-  ([jobs](jobs.md#running-a-job-class)); `SqliteDatabase(":memory:")` and `jobs.job_version` ([persistence](persistence.md)).
+  ([jobs](jobs.md#running-a-job-class)); `SqliteMetadataStore(":memory:")` and `jobs.job_version` ([persistence](persistence.md)).
 - **Not changed:** the run log's tables for attempts, the result store, resuming, the job events, SSE.
 
 ## Decisions

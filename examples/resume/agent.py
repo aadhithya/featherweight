@@ -32,7 +32,7 @@ from featherweight import (  # noqa: E402
     Claude,
     JobContext,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     Status,
     default_db_path,
     job,
@@ -128,18 +128,18 @@ async def main() -> int:
         setup_logging()
     else:  # the first run fails on purpose: leave its error and traceback out of the output
         logging.getLogger("featherweight").setLevel(logging.CRITICAL)
-    async with SqliteDatabase(default_db_path()) as db:
-        runner = AgentRunner(db)
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        runner = AgentRunner(metadata_store)
 
         print("first run: the process dies after the summaries")
         first = await run_job(runner, release_notes, Commits(commits=COMMITS, crash=True), resumable=True)
         print(f"  job {first.status.value}: {first.error}")
-        print_attempts(await db.list_attempts(job_id=first.job_id))
+        print_attempts(await metadata_store.list_attempts(job_id=first.job_id))
 
         print("\nsecond run: the same job, with resume_from the first one")
         second = await run_job(runner, release_notes, Commits(commits=COMMITS), resume_from=first.job_id)
         print(f"  job {second.status.value}")
-        print_attempts(await db.list_attempts(job_id=second.job_id))
+        print_attempts(await metadata_store.list_attempts(job_id=second.job_id))
         if second.result:
             print(f"\n{second.result.notes}")
     return 0 if second.status == Status.SUCCESS else 1

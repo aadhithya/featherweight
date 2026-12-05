@@ -11,7 +11,7 @@ from featherweight.models import Status
 from featherweight.queue import SqliteQueue
 from featherweight.results import ResultKey
 from featherweight.runner import AgentRunner as Runner
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 from featherweight.testing import MemoryResultStore
 from featherweight.worker import JobWorker
 
@@ -223,7 +223,7 @@ async def test_run_job_resumes_a_failed_job_like_submit_does(db):
 
 async def test_run_job_and_a_worker_leave_the_same_row_hashes_events_and_result(tmp_path):
     """The only difference is who runs the job: one function runs it either way."""
-    async with SqliteDatabase(tmp_path / "parity.db") as db:
+    async with SqliteMetadataStore(tmp_path / "parity.db") as db:
         runner = Runner(db)  # the default result store: a table in the same file
         in_process = await run_job(runner, shout, Text(text="same"))
         queue = SqliteQueue(db)
@@ -250,7 +250,7 @@ async def test_run_job_and_a_worker_leave_the_same_row_hashes_events_and_result(
 
 async def test_a_database_in_memory_runs_a_job_with_no_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    async with SqliteDatabase(":memory:") as db:
+    async with SqliteMetadataStore(":memory:") as db:
         outcome = await run_job(Runner(db), shout, Text(text="hi"))  # the default result store lives in it too
         assert outcome.status == Status.SUCCESS and outcome.result == Shouted(shouted="HI")
         assert (await db.get_job(outcome.job_id)).status == Status.SUCCESS

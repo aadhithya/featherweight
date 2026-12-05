@@ -19,7 +19,7 @@ from featherweight import (
     BadRequest,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     StreamingAgent,
     default_db_path,
 )
@@ -39,7 +39,10 @@ class IncidentAssistant(StreamingAgent):  # a streaming agent answers in a chat:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as app.state.runner:
+    async with (
+        SqliteMetadataStore(default_db_path()) as metadata_store,
+        AgentRunner(metadata_store) as app.state.runner,
+    ):
         yield
 
 

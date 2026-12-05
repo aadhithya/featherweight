@@ -18,7 +18,7 @@ not supported, tests.
 | [Identity](identity.md) | Who a run is for: a typed identity the application passes, how tools read it, how it crosses the queue, and the identity hash for resuming; what stays the application's |
 | [Streaming agents](streaming.md) | `StreamingAgent`, `runner.stream()`, AG-UI events, thoughts, stopping a response, messages, the AG-UI and Vercel adapters |
 | [Attachments](attachments.md) | Images, documents, audio and video in a chat message: what a client can send, what the model gets, limits, failures |
-| [Run log and persistence](persistence.md) | What featherweight keeps and never keeps, hashes, `Database` and `ResultStore`, migrations, the schema, resumable jobs, Postgres |
+| [Run log and persistence](persistence.md) | What featherweight keeps and never keeps, hashes, `MetadataStore` and `ResultStore`, migrations, the schema, resumable jobs, Postgres |
 | [Jobs](jobs.md) | Jobs, the run log, statuses, logging |
 | [Submitted jobs](submitted-jobs.md) | A job as a declared class, `JobQueue`, `JobClient`, `JobWorker`, cancelling, job events and SSE |
 | [Scheduler](scheduler.md) | **Designed, not built.** Schedules (cron or an interval), the `ScheduleStore`, the `Scheduler` that triggers what is due, missed and overlapping runs, time zones, other schedulers |
@@ -41,7 +41,7 @@ A change goes in the spec of the thing it changes, and not in the spec of the ep
 | [Identity](identity.md) | The identity of a run: declaring and passing it, `RunContext.identity`, who inherits it, its field in the queue message, `identity_hash`, the developer's responsibilities |
 | [Streaming agents](streaming.md) | `StreamingAgent`, `runner.stream()`, the events, the adapters |
 | [Attachments](attachments.md) | The parts a user message may carry, how they reach the model, the limits on them |
-| [Run log and persistence](persistence.md) | The metadata-only rule, hashes, the `Database` class, the schema of every table, migrations, the result store, Postgres, tenants |
+| [Run log and persistence](persistence.md) | The metadata-only rule, hashes, the `MetadataStore` class, the schema of every table, migrations, the result store, Postgres, tenants |
 | [Jobs](jobs.md) | A job: `run_job`, running a job class, its version, statuses, what the run log records, logging |
 | [Submitted jobs](submitted-jobs.md) | The `Job` class and `@job`, the queue and its message, the client, the worker, cancelling, job events and SSE |
 | [Scheduler](scheduler.md) | A schedule, the schedule store and its kit, the stores we ship, when a due schedule is triggered, time zones |

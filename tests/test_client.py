@@ -9,13 +9,13 @@ from pydantic import BaseModel
 
 from featherweight import as_job
 from featherweight.client import JobClient
-from featherweight.db import Database
+from featherweight.db import MetadataStore
 from featherweight.fingerprint import error_fields, input_hash
 from featherweight.jobs import Job, JobContext
 from featherweight.models import Status
 from featherweight.queue import JobMessage, JobQueue, SqliteQueue
 from featherweight.results import ResultKey, SqliteResultStore
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 from featherweight.streaming import StreamingAgent
 from featherweight.testing import MemoryQueue, MemoryResultStore
 
@@ -43,7 +43,7 @@ def queue(request, db) -> JobQueue:
     return MemoryQueue() if request.param == "memory" else SqliteQueue(db)
 
 
-async def consume(db: Database, queue: JobQueue, results=None, *, finish: Status = Status.SUCCESS) -> JobMessage:
+async def consume(db: MetadataStore, queue: JobQueue, results=None, *, finish: Status = Status.SUCCESS) -> JobMessage:
     """What a worker does, in a few lines: take a message, run the job, keep its result, set the statuses, acknowledge."""
     delivery = await queue.receive(2.0)
     assert delivery is not None, "no message arrived"
@@ -309,7 +309,7 @@ async def test_wait_times_out_for_a_job_nobody_runs(db, queue):
 
 async def test_a_client_and_a_consumer_share_one_sqlite_file_through_two_database_objects(tmp_path):
     path = tmp_path / "shared.db"
-    async with SqliteDatabase(path) as client_db, SqliteDatabase(path) as worker_db:
+    async with SqliteMetadataStore(path) as client_db, SqliteMetadataStore(path) as worker_db:
         client = JobClient(client_db, SqliteQueue(client_db))
         job_id = await client.submit(Shout, In(text="across"))
         consumer = asyncio.create_task(consume(worker_db, SqliteQueue(worker_db), SqliteResultStore(worker_db)))

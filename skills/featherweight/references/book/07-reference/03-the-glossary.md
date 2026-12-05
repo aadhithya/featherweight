@@ -18,8 +18,7 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **catalog** | The list your application keeps of the tools, models or skills that users may pick from when they define an agent. featherweight has none: the builder is yours. [Agents built from JSON](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/agents-built-from-json.md) |
 | **check_output** | A method of an agent that rejects an output that a schema cannot, by raising. [Failures](../01-your-first-agent/05-failures-and-check-output.md) |
 | **content** | Inputs, outputs, messages, tool arguments and results, and error text. Never stored: it goes only to an observer that asks. [An observer](../06-bring-your-own-storage/05-an-observer.md) |
-| **conformance kit** | `testing.check_database`, `check_result_store`, `check_queue`, `check_observer`: they run the contract against your own implementation. [A result store](../06-bring-your-own-storage/02-a-result-store.md) |
-| **database** | Where the run log is kept: `SqliteDatabase`, `PostgresDatabase` or yours. [Postgres](../06-bring-your-own-storage/01-postgres.md) |
+| **conformance kit** | `testing.check_metadata_store`, `check_result_store`, `check_queue`, `check_observer`: they run the contract against your own implementation. [A result store](../06-bring-your-own-storage/02-a-result-store.md) |
 | **delivery count** | How many times a queue has delivered a message. Higher than one means it came back. [A job queue](../06-bring-your-own-storage/03-a-job-queue.md) |
 | **depth** | How far down a chain of launches an agent is: 1 at the top. `max_depth` limits it. [Sub-agents](../02-abilities/04-sub-agents.md) |
 | **event** | One record for each change of a job's status (`queued`, `running`, `succeeded`...), streamed as SSE. [Status and events](../03-jobs-and-pipelines/02-status-and-events.md) |
@@ -38,6 +37,7 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **MCP** | Model Context Protocol: a server that gives an agent tools. Stdio servers run as a subprocess, HTTP servers run elsewhere. [MCP](../02-abilities/02-mcp.md) |
 | **message** | What goes on a queue for a submitted job: the job id, the job name, the input, the identity and the trace context. [A job queue](../06-bring-your-own-storage/03-a-job-queue.md) |
 | **metadata** | Status, tokens, timing, hashes and error types: all that the framework stores. [What happened](../01-your-first-agent/04-what-happened.md) |
+| **metadata store** | Where the run log is kept: `SqliteMetadataStore`, `PostgresMetadataStore` or yours (a `MetadataStore`). It holds no data of your application. [Postgres](../06-bring-your-own-storage/01-postgres.md) |
 | **model settings** | The model of an agent, as a setting: Gemini, Gemma, Claude, OpenAI or your own. [Choosing a model](../01-your-first-agent/06-choosing-a-model.md) |
 | **observer** | A class the runner calls as things happen; `OTelObserver` is the one we ship. [An observer](../06-bring-your-own-storage/05-an-observer.md) |
 | **pipeline** | Plain Python that runs agents: order, loops and branching are `if` and `for`. When it is declared as a class or with `@job`, it is a job. [What a job is](../03-jobs-and-pipelines/01-what-a-job-is.md) |

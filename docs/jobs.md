@@ -49,7 +49,7 @@ behaviour changes), the timeout 600 seconds (a job that runs longer fails with `
 | `job_id`, `identity` | The job's id, and [who it is for](agents.md#who-is-asking-the-identity-of-a-run) |
 | `run(Agent, input)`, `run_many(Agent, inputs)` | As the runner's, in this job: a [resume](#resuming-a-job) reuses them |
 | `stream(Agent, chat_input)` | A [streaming](streaming.md) run in this job. A resume does not reuse it |
-| `db`, `results` | The runner's `Database`, and its `ResultStore` or `None` |
+| `metadata_store`, `results` | The runner's `MetadataStore`, and its `ResultStore` or `None` |
 | `cancel(run_id)`, `background_message(job_id)` | The runner's own. `cancel` stops any stream of the runner, of this job or not |
 
 A pipeline of more than one function takes the context:
@@ -87,13 +87,13 @@ async def my_pipeline(ctx: JobContext, input: PipelineInput) -> PipelineOutput:
     return PipelineOutput(...)  # plain async Python: ctx.run and ctx.run_many run agents in this job
 
 
-outcome = await run_job(AgentRunner(db), my_pipeline, PipelineInput(...))
+outcome = await run_job(AgentRunner(metadata_store), my_pipeline, PipelineInput(...))
 # outcome.status, outcome.result (the output model, on success), outcome.error ("ExceptionType: message", on failure)
 ```
 
 The output is also written to the runner's result store if it has one (`results=None` keeps nothing; you still get it back). To
-run in the background and hand the caller the id first, create the job with `db.create_job` and use
-`asyncio.create_task(run_job(runner, my_pipeline, input, job_id=job_id))`. For a quick try, `SqliteDatabase(":memory:")` keeps
+run in the background and hand the caller the id first, create the job with `metadata_store.create_job` and use
+`asyncio.create_task(run_job(runner, my_pipeline, input, job_id=job_id))`. For a quick try, `SqliteMetadataStore(":memory:")` keeps
 everything in memory: no file, no service.
 
 
@@ -102,18 +102,18 @@ everything in memory: no file, no service.
 Every change of a job's status is an **event** (`queued`, `running`, `succeeded`,
 `failed`, `cancelled`, `cancel_requested`, and `lost`: the job's worker was lost and the job went back to the queue to be taken over), and the database writes it **in the same transaction** as the change, whoever
 makes it (`run_job`, a client, a worker). An event is metadata only (`seq`, `job_id`, `type`, `status`, the error's type and hash,
-`at`). `job_events(db, job_id, after=0)` streams them: the stored ones first, then each as it happens, ending after a final
+`at`). `job_events(metadata_store, job_id, after=0)` streams them: the stored ones first, then each as it happens, ending after a final
 one. A stream that starts late replays what it missed, and one that reconnects passes the `seq` of the last event it had.
 
 ```python
-async for event in job_events(db, job_id):
+async for event in job_events(metadata_store, job_id):
     print(event.type)  # queued, running, succeeded
 row = await wait_for_job(
-    db, job_id, timeout=60
+    metadata_store, job_id, timeout=60
 )  # the same stream, until the job is final (a convenience for scripts and tests)
 ```
 
-Every event is read from the table, in `seq` order, by **one reader task per `Database` object**, for every open stream together:
+Every event is read from the table, in `seq` order, by **one reader task per `MetadataStore` object**, for every open stream together:
 a hundred open streams cost one query, not a hundred. An event written in this process wakes the reader at commit, so it is read
 at once. One written by another process is found by polling, with a short, growing delay. Polling is in that one place.
 
@@ -125,7 +125,7 @@ at once. One written by another process is found by polling, with a short, growi
 @app.get("/jobs/{job_id}/events")
 async def events(job_id: str, request: Request):
     after = int(request.headers.get("last-event-id", 0))
-    return StreamingResponse(sse.encode(job_events(db, job_id, after)), headers=sse.HEADERS)
+    return StreamingResponse(sse.encode(job_events(metadata_store, job_id, after)), headers=sse.HEADERS)
 ```
 
 ## Resuming a job
@@ -144,7 +144,7 @@ outcome = await run_job(runner, my_pipeline, PipelineInput(...), resume_from=fir
 - **`resumable=True`** keeps the output of each step of the job, in a **result store**. Without it nothing is kept, and
   `resume_from` that job raises `ValueError` ("it did not keep its results"), before any model call. To run everything
   again, run the pipeline without `resume_from`.
-- **The result store** is where the outputs are kept: `AgentRunner(db, results=...)`. The default is a `SqliteResultStore`, a
+- **The result store** is where the outputs are kept: `AgentRunner(metadata_store, results=...)`. The default is a `SqliteResultStore`, a
   table in the run log's sqlite file, which is for local development. `results=None` keeps nothing, and then resuming a job
   is a `SetupError`. To keep outputs somewhere else (a database per tenant, a bucket), write a [`ResultStore`](persistence.md#a-result-store-of-your-own).
 - **Resuming is up to you.** Nothing retries a failed job by itself. The attempts of one run are retried
@@ -153,7 +153,7 @@ outcome = await run_job(runner, my_pipeline, PipelineInput(...), resume_from=fir
 
 This creates a **new job** that records `resumed_from`, and is resumable itself, so that a third attempt is possible. Your
 pipeline runs again from the top, with its own loops and decisions. Only the runs are answered from kept results. It is
-replay, not pausing: featherweight is not a workflow engine. To create the job first, use `db.create_job(name,
+replay, not pausing: featherweight is not a workflow engine. To create the job first, use `metadata_store.create_job(name,
 resume_from=old_job_id)` and pass its id with `job_id` (`run_job` refuses `job_id` together with `resume_from` or
 `resumable`). [`examples/resume`](../examples/resume) runs a pipeline that crashes halfway and resumes, with the default result store and Claude Haiku
 (`make example-resume`).

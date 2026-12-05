@@ -12,7 +12,7 @@ belongs to the job, so they share its run log and its trace.
 ```python
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, Status, SqliteDatabase, job, run_job
+from featherweight import AgentRunner, JobContext, Status, SqliteMetadataStore, job, run_job
 
 # PeopleExtractor and ExtractInput: the agent of Getting started (../getting-started.md#an-agent)
 
@@ -36,8 +36,8 @@ async def find_people(ctx: JobContext, input: Texts) -> People:
 
 
 async def main():
-    async with SqliteDatabase("featherweight.db") as db:  # or ":memory:" for no file
-        outcome = await run_job(AgentRunner(db), find_people, Texts(texts=["Anna met Tom.", "Li came."]))
+    async with SqliteMetadataStore("featherweight.db") as metadata_store:  # or ":memory:" for no file
+        outcome = await run_job(AgentRunner(metadata_store), find_people, Texts(texts=["Anna met Tom.", "Li came."]))
         # outcome.status, outcome.result (a People) on success, outcome.error on failure
 ```
 
@@ -55,7 +55,7 @@ import asyncio
 
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, SqliteDatabase, Status, default_db_path, job, run_job
+from featherweight import AgentRunner, JobContext, SqliteMetadataStore, Status, default_db_path, job, run_job
 
 # PeopleExtractor and ExtractInput: the agent of Getting started (../getting-started.md#an-agent)
 
@@ -79,7 +79,7 @@ async def find_people(ctx: JobContext, input: Texts) -> People:
 
 async def main() -> None:
     texts = Texts(texts=["Anna met Tom.", "Li came."])
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         first = await run_job(runner, find_people, texts, resumable=True)
         outcome = await run_job(runner, find_people, texts, resume_from=first.job_id)
         print(first.status.value, "then", outcome.status.value, outcome.result)
@@ -109,7 +109,7 @@ from featherweight import (
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     Status,
     default_db_path,
 )
@@ -142,8 +142,8 @@ class Filler(AgentBase):
 async def main() -> None:
     form = "Ada Lovelace, born in the eighteen-hundreds"
     async with (
-        SqliteDatabase(default_db_path()) as db,
-        AgentRunner(db, max_attempts=1) as runner,
+        SqliteMetadataStore(default_db_path()) as metadata_store,
+        AgentRunner(metadata_store, max_attempts=1) as runner,
     ):  # one try: the loop is the retry
         group = f"fill-in-{uuid4()}"  # a label of ours: the runs of one piece of work
         result = await runner.run(Filler, FillInput(form=form), group_id=group)
@@ -178,7 +178,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
 from app import ExtractInput, PeopleExtractor  # the agent of Getting started, saved as app.py
-from featherweight import AgentRunner, ModelSettings, Status, SqliteDatabase
+from featherweight import AgentRunner, ModelSettings, Status, SqliteMetadataStore
 
 
 class FakeSettings(ModelSettings):
@@ -224,8 +224,8 @@ async def run(tmp_path, answers, text="Anna came."):
     class UnderTest(PeopleExtractor):  # the same agent, run by the fake
         model: ModelSettings = Field(default_factory=lambda: FakeSettings(chat=fake))
 
-    async with SqliteDatabase(tmp_path / "test.db") as db:
-        runner = AgentRunner(db, retry_delay_s=0)
+    async with SqliteMetadataStore(tmp_path / "test.db") as metadata_store:
+        runner = AgentRunner(metadata_store, retry_delay_s=0)
         return await runner.run(UnderTest, ExtractInput(text=text)), fake
 
 
@@ -273,7 +273,7 @@ from featherweight import (
     Gemini,
     HttpMCPServer,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -306,8 +306,8 @@ class RepoReader(AgentBase):
 
 async def main() -> None:
     async with (
-        SqliteDatabase(default_db_path()) as db,
-        AgentRunner(db) as runner,
+        SqliteMetadataStore(default_db_path()) as metadata_store,
+        AgentRunner(metadata_store) as runner,
     ):  # keeps the server connections open between runs
         result = await runner.run(RepoReader, Question(question="What does aadhithya/featherweight do?"))
         print(result.output)
@@ -336,7 +336,7 @@ from featherweight import (
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -375,7 +375,7 @@ class Editor(AgentBase):
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         result = await runner.run(Editor, Topic(topic="a new bridge"))
         print(result.output)
 
@@ -398,7 +398,15 @@ from contextlib import aclosing
 
 from langchain_core.messages import BaseMessage, HumanMessage
 
-from featherweight import AgentRunner, ChatInput, Claude, ModelSettings, SqliteDatabase, StreamingAgent, default_db_path
+from featherweight import (
+    AgentRunner,
+    ChatInput,
+    Claude,
+    ModelSettings,
+    SqliteMetadataStore,
+    StreamingAgent,
+    default_db_path,
+)
 from featherweight.adapters import agui
 
 
@@ -425,7 +433,7 @@ async def answer(runner: AgentRunner, user_message: HumanMessage):
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         async for piece in answer(runner, HumanMessage("Where is my order?")):
             print(piece, end="")
 
@@ -445,7 +453,7 @@ Resuming a job reads the outputs of finished steps from a result store. Write on
 ```python
 import asyncio
 
-from featherweight import AgentRunner, ResultKey, ResultStore, SqliteDatabase, default_db_path, testing
+from featherweight import AgentRunner, ResultKey, ResultStore, SqliteMetadataStore, default_db_path, testing
 
 
 class MyStore(ResultStore):
@@ -469,8 +477,8 @@ async def main() -> None:
     await testing.check_result_store(
         lambda: MyStore()
     )  # a missing method cannot be built; a broken rule raises AssertionError
-    async with SqliteDatabase(default_db_path()) as db:
-        runner = AgentRunner(db, results=MyStore())  # use it where jobs run and resume
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        runner = AgentRunner(metadata_store, results=MyStore())  # use it where jobs run and resume
         print("results kept by", type(runner.results).__name__)
 
 
@@ -496,7 +504,7 @@ from featherweight import (
     JobClient,
     JobContext,
     JobWorker,
-    SqliteDatabase,
+    SqliteMetadataStore,
     SqliteQueue,
     default_db_path,
     job,
@@ -517,12 +525,14 @@ async def shout(ctx: JobContext, input: Text) -> Shouted:
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
-        queue = SqliteQueue(db)
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[shout])  # a worker runs only the jobs you list
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        queue = SqliteQueue(metadata_store)
+        worker = JobWorker(
+            metadata_store, queue, AgentRunner(metadata_store), jobs=[shout]
+        )  # a worker runs only the jobs you list
         running = asyncio.create_task(worker.run())  # in real life a process of its own
 
-        client = JobClient(db, queue)  # the client only writes to the queue and the database
+        client = JobClient(metadata_store, queue)  # the client only writes to the queue and the database
         job_id = await client.submit(shout, Text(text="hello"))
         async for event in client.events(job_id):  # until the job is final; or sse.encode(...) from a web handler
             print(event.type)  # queued, running, succeeded
@@ -556,7 +566,7 @@ from featherweight import (
     JobClient,
     JobContext,
     JobWorker,
-    SqliteDatabase,
+    SqliteMetadataStore,
     SqliteQueue,
     Trigger,
     default_db_path,
@@ -596,10 +606,10 @@ async def on_schedule(client: JobClient, user_id: str, due: datetime) -> str:
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
-        queue = SqliteQueue(db)
-        client = JobClient(db, queue)
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[file_report])
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        queue = SqliteQueue(metadata_store)
+        client = JobClient(metadata_store, queue)
+        worker = JobWorker(metadata_store, queue, AgentRunner(metadata_store), jobs=[file_report])
         running = asyncio.create_task(worker.run())  # in real life a process of its own
 
         first = await on_email(client, "u1", "msg-7", "the numbers")
@@ -641,7 +651,16 @@ import asyncio
 
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobClient, JobContext, JobWorker, SqliteDatabase, Status, default_db_path, job
+from featherweight import (
+    AgentRunner,
+    JobClient,
+    JobContext,
+    JobWorker,
+    SqliteMetadataStore,
+    Status,
+    default_db_path,
+    job,
+)
 from featherweight.testing import MemoryQueue
 
 
@@ -675,9 +694,9 @@ async def file_report(ctx: JobContext, input: Report) -> Filed:  # your pipeline
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
         queue = MemoryQueue()
-        client = JobClient(db, queue)
+        client = JobClient(metadata_store, queue)
 
         # the queue gives up on a message before any worker has run its job
         lost = await client.submit(file_report, Report(text="the numbers"), resumable=True)
@@ -688,7 +707,7 @@ async def main() -> None:
         print(row.status.value, row.error_type)
 
         # a dead letter for a job that a worker is running
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[file_report])
+        worker = JobWorker(metadata_store, queue, AgentRunner(metadata_store), jobs=[file_report])
         running = asyncio.create_task(worker.run())  # in real life a process of its own
         busy = await client.submit(file_report, Report(text="the week"))
         await started.wait()
@@ -737,7 +756,7 @@ from featherweight import (
     JobClient,
     JobContext,
     JobWorker,
-    SqliteDatabase,
+    SqliteMetadataStore,
     SqliteQueue,
     StuckJob,
     Trigger,
@@ -804,27 +823,27 @@ async def a_send_that_failed(client: JobClient, queue: SqliteQueue) -> None:
     queue.enqueue = send
 
 
-async def a_worker_that_died(db: SqliteDatabase, client: JobClient, queue: SqliteQueue) -> None:
+async def a_worker_that_died(metadata_store: SqliteMetadataStore, client: JobClient, queue: SqliteQueue) -> None:
     """To have something to find: a job taken by a worker that is gone, and whose message is gone too."""
     report = Report(text="the week")
     job_id = await client.submit(file_report, report, resumable=True)
     submitted[job_id] = report
     delivery = await queue.receive(1.0)
     await queue.ack(delivery)
-    await db.start_job(job_id, "a-worker-that-died", 0.01)  # `RUNNING`, with a lease that runs out at once
+    await metadata_store.start_job(job_id, "a-worker-that-died", 0.01)  # `RUNNING`, with a lease that runs out at once
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
-        queue = SqliteQueue(db)
-        client = JobClient(db, queue)
-        await a_worker_that_died(db, client, queue)
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        queue = SqliteQueue(metadata_store)
+        client = JobClient(metadata_store, queue)
+        await a_worker_that_died(metadata_store, client, queue)
         await a_send_that_failed(client, queue)
         await asyncio.sleep(0.1)
 
         queued = await sweep(client, older_than=timedelta(milliseconds=50))  # in real life: minutes, not milliseconds
 
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[file_report])
+        worker = JobWorker(metadata_store, queue, AgentRunner(metadata_store), jobs=[file_report])
         running = asyncio.create_task(worker.run())
         for job_id in queued:
             print((await client.wait(job_id, timeout=30)).status.value)
@@ -851,7 +870,7 @@ import asyncio
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
 
-from featherweight import AgentRunner, OTelObserver, SqliteDatabase, default_db_path, run_job
+from featherweight import AgentRunner, OTelObserver, SqliteMetadataStore, default_db_path, run_job
 
 # PeopleExtractor and ExtractInput: the agent of Getting started (../getting-started.md#an-agent)
 
@@ -859,8 +878,8 @@ from featherweight import AgentRunner, OTelObserver, SqliteDatabase, default_db_
 async def main() -> None:
     provider = TracerProvider()  # you configure the SDK and the exporter
     provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
-    async with SqliteDatabase(default_db_path()) as db:
-        runner = AgentRunner(db, observers=[OTelObserver(tracer_provider=provider)])
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        runner = AgentRunner(metadata_store, observers=[OTelObserver(tracer_provider=provider)])
         await run_job(runner, PeopleExtractor, ExtractInput(text="Anna Berger met Tom Okafor on Monday."))
 
 
@@ -889,7 +908,7 @@ from featherweight import (
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -941,7 +960,7 @@ class Coordinator(AgentBase):
 
 async def main() -> None:
     request = "Thank the team for Friday's release. We shipped after the payment bug was fixed. Keep it short."
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         result = await runner.run(Coordinator, Request(request=request))
         print(result.output)
 
@@ -974,7 +993,7 @@ from featherweight import (
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -1017,7 +1036,10 @@ class Researcher(AgentBase):
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:  # here, in this process
+    async with (
+        SqliteMetadataStore(default_db_path()) as metadata_store,
+        AgentRunner(metadata_store) as runner,
+    ):  # here, in this process
         result = await runner.run(Researcher, Question(question="Who built the first lighthouse?"))
         print(result.output)
 
@@ -1026,7 +1048,7 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-To run the child on a worker, give the runner a client: `AgentRunner(db, background=client)`. A chat turn does not wait: follow `background_started` and `background_finished` on its stream, or the child's job events, and start the next turn yourself. `await runner.background_message(job_id)` is a user message with the child's result, for that next turn. [The background jobs guide](background-jobs.md) has the rest.
+To run the child on a worker, give the runner a client: `AgentRunner(metadata_store, background=client)`. A chat turn does not wait: follow `background_started` and `background_finished` on its stream, or the child's job events, and start the next turn yourself. `await runner.background_message(job_id)` is a user message with the child's result, for that next turn. [The background jobs guide](background-jobs.md) has the rest.
 
 [The full recipe](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/an-agent-that-starts-another-and-goes-on.md)
 
@@ -1045,7 +1067,7 @@ from featherweight import (
     AgentRunner,
     Claude,  # or Gemini, or OpenAI
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -1069,7 +1091,7 @@ class Triager(AgentBase):
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         result = await runner.run(Triager, Ticket(text="The checkout page is down for everyone."))
         print(result.output)
 
@@ -1225,7 +1247,7 @@ result = await runner.run(Summariser, Summariser.input_model(text="..."))
 On a worker, the agent does not exist in the code that started it. `jobs_lookup` is the fallback that finds it, from the same definitions:
 
 ```python
-# yours: definitions (your storage of definitions), db, queue and runner; Teacher is the identity, as in the identity recipe
+# yours: definitions (your storage of definitions), metadata_store, queue and runner; Teacher is the identity, as in the identity recipe
 from featherweight import JobWorker
 
 
@@ -1236,7 +1258,7 @@ async def jobs_lookup(
     return build(definition) if definition else None
 
 
-worker = JobWorker(db, queue, runner, jobs=[], jobs_lookup=jobs_lookup, identity_type=Teacher)
+worker = JobWorker(metadata_store, queue, runner, jobs=[], jobs_lookup=jobs_lookup, identity_type=Teacher)
 ```
 
 [The full recipe](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/agents-built-from-json.md)
@@ -1305,7 +1327,7 @@ class HmacQueue(JobQueue):
 Check it like any queue, with the kit, and give the client and the worker the wrapper, with the same key:
 
 ```python
-# yours: db (the database), runner (an AgentRunner) and key (a secret from your vault)
+# yours: metadata_store (an open MetadataStore), runner (an AgentRunner) and key (a secret from your vault)
 from featherweight import JobClient, JobWorker, testing
 from featherweight.queue import SqliteQueue
 from featherweight.testing import MemoryQueue
@@ -1315,8 +1337,8 @@ await testing.check_queue(
     lambda lease: HmacQueue(MemoryQueue(lease=lease, nack_delay=0.1), key=b"a secret from your vault")
 )
 
-queue = HmacQueue(SqliteQueue(db), key)
-client, worker = JobClient(db, queue), JobWorker(db, queue, runner, jobs=[...])
+queue = HmacQueue(SqliteQueue(metadata_store), key)
+client, worker = JobClient(metadata_store, queue), JobWorker(metadata_store, queue, runner, jobs=[...])
 ```
 
 [The full recipe](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/a-queue-that-signs-its-messages.md)
@@ -1343,7 +1365,7 @@ from featherweight import (
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -1449,7 +1471,7 @@ def approve(
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         result = await runner.run(FlightFinder, Search(origin="MUC", destination="LIS", day="2026-12-12"))
     record = keep(result.output)
     print("proposed", [o.id for o in record["proposal"].options], "- nothing is booked, a person has to approve")
@@ -1526,7 +1548,7 @@ from featherweight import (
     Gemini,
     JobContext,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     Status,
     default_db_path,
     job,
@@ -1603,7 +1625,7 @@ async def plan_trip(ctx: JobContext, input: TripIn) -> TripOut:
 
 async def main() -> None:
     request = "A few days somewhere warm in March."
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         first = await run_job(
             runner, plan_trip, TripIn(request=request), resumable=True
         )  # resumable: it keeps its steps
@@ -1634,7 +1656,7 @@ if __name__ == "__main__":
 A tool acts for the user whose identity the run has. featherweight carries the identity; the tool checks what it may do, and gets a credential with code of your own, at each call.
 
 ```python
-# yours: db, mail_api (the client of the mail service), and Mailer and MailerInput (an agent that sends mail)
+# yours: metadata_store, mail_api (the client of the mail service), and Mailer and MailerInput (an agent that sends mail)
 from langchain.tools import ToolRuntime, tool
 from pydantic import BaseModel, Field
 
@@ -1667,7 +1689,7 @@ def send_email_tool(tokens, directory):
     return send_email
 
 
-runner = AgentRunner(db, identity_type=Teacher)
+runner = AgentRunner(metadata_store, identity_type=Teacher)
 result = await runner.run(Mailer, MailerInput(...), identity=Teacher(user_id="u1", tenant="uni"))
 ```
 
@@ -1723,7 +1745,7 @@ def document_tools(files, directory):
 The job's input and the agent's input hold the reference, and never the file. A pipeline that fetches a file puts it in the store first, and passes the reference on:
 
 ```python
-# yours: files (your store), directory (who may read what), download (fetches a file), db; Teacher is as above
+# yours: files (your store), directory (who may read what), download (fetches a file), metadata_store; Teacher is as above
 from pydantic import BaseModel
 
 from featherweight import (
@@ -1772,7 +1794,7 @@ async def summarise_a_download(ctx: JobContext, input: Download) -> ReportOutput
     return result.output
 
 
-runner = AgentRunner(db, identity_type=Teacher)
+runner = AgentRunner(metadata_store, identity_type=Teacher)
 outcome = await run_job(
     runner, summarise_a_download, Download(document_id="doc-7", url="https://..."), identity=Teacher(user_id="u1")
 )

@@ -23,7 +23,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, OTelObserver, SqliteDatabase, job, run_job
+from featherweight import AgentRunner, JobContext, OTelObserver, SqliteMetadataStore, job, run_job
 
 exporter = InMemorySpanExporter()
 provider = TracerProvider()
@@ -48,8 +48,10 @@ async def summarise_file(ctx: JobContext, input: ReportFile) -> Summary:
 
 
 async def main(path: str = "reports/01-checkout-outage.txt") -> None:
-    async with SqliteDatabase(":memory:") as db:
-        runner = AgentRunner(db, observers=[OTelObserver()])  # content stays off: capture_content=True turns it on
+    async with SqliteMetadataStore(":memory:") as metadata_store:
+        runner = AgentRunner(
+            metadata_store, observers=[OTelObserver()]
+        )  # content stays off: capture_content=True turns it on
         await run_job(runner, summarise_file, ReportFile(path=path))
     depth: dict[int, int] = {}
     for span in sorted(exporter.get_finished_spans(), key=lambda s: s.start_time or 0):
@@ -84,7 +86,7 @@ invoke_workflow summarise_file
 - **Your own span** is under the job's, and the agent's attempts are siblings of it, because `OTelObserver` makes the job's span the current one while the job runs.
 - **Content is off.** The spans carry names, ids, status, tokens and timing, and no input, output or messages. `OTelObserver(capture_content=True)` (or `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY`)
   puts the content on the spans: it goes only where your exporter sends it, and featherweight keeps none of it.
-- **Across the queue** a submitted job and its worker form one trace: give the client the observer too, `JobClient(db, queue, observers=[OTelObserver()])`.
+- **Across the queue** a submitted job and its worker form one trace: give the client the observer too, `JobClient(metadata_store, queue, observers=[OTelObserver()])`.
 - **Evaluation** is done on the traces you collect, on a platform of your choice. featherweight does not evaluate or score: it emits traces that carry the path (the model and tool calls, in order),
   which attempt counted (`ftw.attempt.final`) and the versions, so that a platform can.
 

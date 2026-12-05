@@ -45,9 +45,9 @@ class Researcher(AgentBase):
 The same job, in your process or on a worker, by configuration:
 
 ```python
-runner = AgentRunner(db)  # here: an asyncio task in this process (the default)
+runner = AgentRunner(metadata_store)  # here: an asyncio task in this process (the default)
 runner = AgentRunner(
-    db, background=client
+    metadata_store, background=client
 )  # on a worker: `client` is a JobClient, and the child is submitted to its queue
 ```
 
@@ -93,7 +93,7 @@ Give the runs a [group](agents.md#groups-runs-that-belong-together), and the dat
 ```python
 runner.stream(Support, chat_input, group_id=thread_id)  # after checking that the thread is the user's
 
-jobs = await db.list_jobs(group_id=thread_id)  # their rows, the oldest first, also while the turn goes on
+jobs = await metadata_store.list_jobs(group_id=thread_id)  # their rows, the oldest first, also while the turn goes on
 ```
 
 It is the same for a job that runs here and on a worker. The runs inside such a job are the job's, and have no group (`list_attempts(job_id=...)`). A job that your own code submits or runs is not listed: keep its id.

@@ -13,8 +13,8 @@ from featherweight import sse
 from featherweight.db import JobEvent
 from featherweight.events import hub_for, job_events, wait_for_job
 from featherweight.models import Status
-from featherweight.postgres import PostgresDatabase
-from featherweight.sqlite import SqliteDatabase
+from featherweight.postgres import PostgresMetadataStore
+from featherweight.sqlite import SqliteMetadataStore
 
 URL = os.environ.get("FTW_TEST_POSTGRES_URL")
 
@@ -23,7 +23,7 @@ URL = os.environ.get("FTW_TEST_POSTGRES_URL")
 async def any_db(request, tmp_path):
     """A database of each kind (Postgres only when there is a server), opened."""
     if request.param == "sqlite":
-        async with SqliteDatabase(tmp_path / "events.db") as db:
+        async with SqliteMetadataStore(tmp_path / "events.db") as db:
             yield db
         return
     if not URL:
@@ -32,7 +32,7 @@ async def any_db(request, tmp_path):
     from psycopg.sql import SQL, Identifier
 
     schema = f"ftw_test_{uuid.uuid4().hex[:12]}"
-    async with PostgresDatabase(URL, schema=schema) as db:
+    async with PostgresMetadataStore(URL, schema=schema) as db:
         yield db
     async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
         await conn.execute(SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(Identifier(schema)))
@@ -186,7 +186,10 @@ async def test_a_listener_in_the_same_process_hears_at_commit_without_waiting_fo
 
 async def test_a_listener_in_another_process_hears_through_the_one_reader(tmp_path):
     path = tmp_path / "two.db"
-    async with SqliteDatabase(path) as writer, SqliteDatabase(path) as reader:  # like two processes on one file
+    async with (
+        SqliteMetadataStore(path) as writer,
+        SqliteMetadataStore(path) as reader,
+    ):  # like two processes on one file
         job = await writer.create_job("p")
         stream = job_events(reader, job)
         assert types(await take(stream, 1)) == ["queued"]
@@ -204,7 +207,7 @@ async def test_a_listener_in_another_process_hears_through_the_one_reader(tmp_pa
 
 async def test_a_local_event_does_not_overtake_one_of_another_process_that_was_not_read(tmp_path, no_timed_polls):
     path = tmp_path / "order.db"
-    async with SqliteDatabase(path) as other, SqliteDatabase(path) as local:
+    async with SqliteMetadataStore(path) as other, SqliteMetadataStore(path) as local:
         job = await local.create_job("p")
         stream = job_events(local, job)
         seen = await take(stream, 1)
@@ -219,7 +222,7 @@ async def test_a_local_event_does_not_overtake_one_of_another_process_that_was_n
 
 async def test_a_read_that_fails_loses_nothing_and_keeps_the_order(tmp_path, monkeypatch):
     path = tmp_path / "failing.db"
-    async with SqliteDatabase(path) as other, SqliteDatabase(path) as local:
+    async with SqliteMetadataStore(path) as other, SqliteMetadataStore(path) as local:
         job = await local.create_job("p")
         original = local.poll_job_events
         broken = False
@@ -286,7 +289,7 @@ async def test_a_burst_of_commits_does_not_cost_a_read_each(any_db, monkeypatch,
 
 async def test_one_reader_serves_many_streams(tmp_path):
     path = tmp_path / "many.db"
-    async with SqliteDatabase(path) as writer, SqliteDatabase(path) as reader:
+    async with SqliteMetadataStore(path) as writer, SqliteMetadataStore(path) as reader:
         jobs = [await writer.create_job("p") for _ in range(30)]
         calls = 0
         original = reader.poll_job_events

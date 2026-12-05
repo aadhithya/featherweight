@@ -17,7 +17,7 @@ from pathlib import Path
 from incident import IncidentSummariser, Report, Summary
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, SqliteDatabase, job, run_job
+from featherweight import AgentRunner, JobContext, SqliteMetadataStore, job, run_job
 
 
 @job  # a class made from this function: a name, a version, a typed input and output
@@ -47,8 +47,8 @@ async def summarise_all(ctx: JobContext, input: Reports) -> Digest:
 
 
 async def main() -> None:
-    async with SqliteDatabase(":memory:") as db:  # no file: a quick try
-        runner = AgentRunner(db)
+    async with SqliteMetadataStore(":memory:") as metadata_store:  # no file: a quick try
+        runner = AgentRunner(metadata_store)
         one = await run_job(runner, summarise, Report(text=Path("reports/01-checkout-outage.txt").read_text()))
         print(one.status.value, one.result.title if one.result else one.error)
         paths = sorted(str(p) for p in Path("reports").glob("*.txt"))
@@ -74,7 +74,7 @@ SUCCESS ['Checkout was down', 'Sign-in trouble', 'Search was slow', 'Batch was l
 - **`ctx.run` and `ctx.run_many` run agents in the job.** They share the job's id, so the runs are recorded under it (the next chapter). The context is not the runner: a run made on a runner of your own is in no job
   ([what the context gives](../../jobs.md#what-a-jobs-context-gives)).
 - **The pipeline is plain Python.** `summarise_all` reads files and collects results with a list comprehension: no graph, no special syntax.
-- **`SqliteDatabase(":memory:")`** keeps the run log in memory: a quick try with no file, gone when the program ends.
+- **`SqliteMetadataStore(":memory:")`** keeps the run log in memory: a quick try with no file, gone when the program ends.
 - **When to use a job.** Use one when the work is something you want to name, follow, run again or hand to someone else: it spans several runs, an API
   triggers it, or it can fail halfway and should pick up again. A single agent call in a script needs no job: `runner.run` is enough.
 - **What a job gives you that a function does not.** A name and a version, so a change is visible; a status, events and a run log you can read; its output in

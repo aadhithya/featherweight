@@ -1,4 +1,4 @@
-"""Many runs at once against one Database and one AgentRunner. LLM is mocked."""
+"""Many runs at once against one MetadataStore and one AgentRunner. LLM is mocked."""
 
 import asyncio
 

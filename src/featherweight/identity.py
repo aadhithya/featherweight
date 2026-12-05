@@ -1,7 +1,7 @@
 """The identity of a run: who it is for, as a typed value the application defines.
 
 An identity is a Pydantic model (`class Teacher(BaseModel): user_id: str ...`). The application declares the type once, where the
-framework has to check it and to rebuild it (`AgentRunner(db, identity_type=Teacher)`), and passes a value with `identity=`. Tools
+framework has to check it and to rebuild it (`AgentRunner(metadata_store, identity_type=Teacher)`), and passes a value with `identity=`. Tools
 read it as `runtime.context.identity`. featherweight carries it: it does not authenticate anyone, decide what they may do, get a
 credential for them or keep them. See docs/specs/identity.md.
 """

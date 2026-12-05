@@ -28,7 +28,7 @@ A setting that applies to a whole deployment is set where a deployment is config
 - **Read when the object is built,** not at import, and kept as an attribute. A test sets the variable, then builds the runner, the worker or the database. A change of the variable later does not reach an object that exists.
 - **A variable that is set but empty counts as not set,** for a number and for `FTW_LOG_LEVEL`. A compose file or a `.env` hands over an empty value when you chose none (`${FTW_LOG_LEVEL:-}`).
 - **A value that is not a positive number raises `ValueError`** that names the variable (or the argument), when the object is built. A count must be an integer. There is **no way to switch a timeout off**: a very large value does it.
-- **The effective values are logged** at `INFO` when a runner or a worker is built (`runner_configured`, `worker_configured`; a `PostgresDatabase` says its pool size in `db_connected`, when it connects), so that a setting that came from the environment is not invisible.
+- **The effective values are logged** at `INFO` when a runner or a worker is built (`runner_configured`, `worker_configured`; a `PostgresMetadataStore` says its pool size in `db_connected`, when it connects), so that a setting that came from the environment is not invisible.
 
 ## The settings
 
@@ -49,13 +49,13 @@ A setting that applies to a whole deployment is set where a deployment is config
 | `FTW_QUEUE_NACK_DELAY` | 30 s | none | How long before `SqliteQueue` delivers a `nack`ed message again ([submitted jobs](submitted-jobs.md#nack-gives-the-message-back)) |
 | `FTW_JOBS_LOOKUP_TIMEOUT` | 15 s | none | How long `jobs_lookup` may take ([submitted jobs](submitted-jobs.md#jobs-that-are-not-declared-in-code)) |
 | `FTW_SKILL_READ_TIMEOUT` | 15 s | none | How long a skill's `aread` may take ([skills](skills.md#reading-a-skill-from-somewhere-else)) |
-| `FTW_PG_POOL_SIZE` | 5 | `PostgresDatabase(pool_size=)` | Most connections of a `PostgresDatabase`'s pool ([persistence](persistence.md#the-connection-pool)) |
-| `FTW_DB_PATH` | `featherweight.db` | the path given to `SqliteDatabase` | The sqlite file |
+| `FTW_PG_POOL_SIZE` | 5 | `PostgresMetadataStore(pool_size=)` | Most connections of a `PostgresMetadataStore`'s pool ([persistence](persistence.md#the-connection-pool)) |
+| `FTW_DB_PATH` | `featherweight.db` | the path given to `SqliteMetadataStore` | The sqlite file |
 | `FTW_LOG_LEVEL` | `INFO` | the level given to `setup_logging()` | The log level |
 
 **Designed, not built:** `FTW_SCHEDULER_INTERVAL`, 60 seconds, how long `Scheduler.run` waits between two ticks ([scheduler](scheduler.md#the-scheduler)).
 
-`FTW_DB_PATH` and `FTW_LOG_LEVEL` are not numbers and are read where they were, by `SqliteDatabase` and `setup_logging()`: an argument wins there too.
+`FTW_DB_PATH` and `FTW_LOG_LEVEL` are not numbers and are read where they were, by `SqliteMetadataStore` and `setup_logging()`: an argument wins there too.
 
 ## What is not configuration
 

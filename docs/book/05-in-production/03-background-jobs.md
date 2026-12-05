@@ -31,14 +31,14 @@ from assistant import IncidentAssistant
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from terminal import read_line
 
-from featherweight import AgentRunner, ChatInput, Database, SqliteDatabase, job_events
+from featherweight import AgentRunner, ChatInput, MetadataStore, SqliteMetadataStore, job_events
 
 
 class Session:
     """The conversation, and the wake-up. featherweight keeps neither: this is yours to copy and change."""
 
-    def __init__(self, db: Database, runner: AgentRunner, history: list[BaseMessage]):
-        self.db, self.runner, self.history = db, runner, history
+    def __init__(self, metadata_store: MetadataStore, runner: AgentRunner, history: list[BaseMessage]):
+        self.metadata_store, self.runner, self.history = metadata_store, runner, history
         self.turn = asyncio.Lock()  # one turn at a time
         self.watching: set[asyncio.Task] = set()
 
@@ -64,7 +64,7 @@ class Session:
         self.history += [message, *run.new_messages]
 
     async def wake(self, job_id: str) -> None:
-        async for _ in job_events(self.db, job_id):  # until the child's job is final
+        async for _ in job_events(self.metadata_store, job_id):  # until the child's job is final
             pass
         print("\n[the researcher is done]")
         message = await self.runner.background_message(job_id)
@@ -76,10 +76,10 @@ class Session:
 async def main(path: str = "reports/01-checkout-outage.txt") -> None:
     report = HumanMessage(Path(path).read_text())
     async with (
-        SqliteDatabase(":memory:") as db,
-        AgentRunner(db) as runner,
+        SqliteMetadataStore(":memory:") as metadata_store,
+        AgentRunner(metadata_store) as runner,
     ):  # in memory: a restart loses what is pending
-        session = Session(db, runner, [report, AIMessage("I have the report. Ask me anything about it.")])
+        session = Session(metadata_store, runner, [report, AIMessage("I have the report. Ask me anything about it.")])
         while text := await read_line("\nyou> "):  # try: what was the root cause?
             await session.say(HumanMessage(text))
         for task in session.watching:
@@ -109,7 +109,7 @@ The researcher says: something like the cause named in the note.
 - **`runner.background_message(job_id)`** builds the user message with the child's result, and the session starts the next turn with it. A chat turn does not wait for its children.
 - **Do not tell the model twice.** A child that finishes while a turn is still running is given to that turn, and its message is in the turn's `new_messages`.
   So the session looks in its history first (`told`), after the running turn has ended, and starts a turn only for a result that the model has not had.
-- **Here or on a worker** is one line: `AgentRunner(db, background=client)` submits the researcher to a queue, and a worker that lists its job runs it.
+- **Here or on a worker** is one line: `AgentRunner(metadata_store, background=client)` submits the researcher to a queue, and a worker that lists its job runs it.
 - **Nothing is kept for you.** If the process restarts, the history and the notes that were not stored are lost; this session keeps both in memory.
 
 > **Why a message, not a tool result.** The tool call already returned ("started"), and providers reject a second result for it. The result arrives as new information, as a user message.

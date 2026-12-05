@@ -7,7 +7,7 @@ import asyncio
 
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, SqliteDatabase, Status, default_db_path, job, run_job
+from featherweight import AgentRunner, JobContext, SqliteMetadataStore, Status, default_db_path, job, run_job
 
 # PeopleExtractor and ExtractInput: the agent of Getting started (../getting-started.md#an-agent)
 
@@ -31,7 +31,7 @@ async def find_people(ctx: JobContext, input: Texts) -> People:
 
 async def main() -> None:
     texts = Texts(texts=["Anna met Tom.", "Li came."])
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         first = await run_job(runner, find_people, texts, resumable=True)
         outcome = await run_job(runner, find_people, texts, resume_from=first.job_id)
         print(first.status.value, "then", outcome.status.value, outcome.result)

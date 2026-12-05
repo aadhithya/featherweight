@@ -17,7 +17,7 @@ from featherweight.model_settings import ModelSettings
 from featherweight.models import AgentInput, AgentOutput, Status
 from featherweight.queue import SqliteQueue
 from featherweight.runner import AgentRunner
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 from featherweight.worker import JobWorker
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
@@ -385,7 +385,7 @@ async def test_the_background_example_wakes_the_chat_with_the_result_when_the_re
     use_model(assistant, "assistant")
     use_model(Scripted(script=[structured_reply("Note", {"note": "Kettles boil water."})]), "researcher")
 
-    async with SqliteDatabase(":memory:") as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(":memory:") as db, AgentRunner(db) as runner:
         chat = session.Session(db, runner)
         await chat.say(HumanMessage("research kettles"))  # the first turn ends with the researcher still working
         await asyncio.wait_for(asyncio.gather(*chat.watching), timeout=30)  # the session wakes the chat on its own

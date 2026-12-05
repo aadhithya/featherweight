@@ -1,4 +1,4 @@
-"""`SqliteDatabase`: the run log in a sqlite file. For local development; deployments use `PostgresDatabase`."""
+"""`SqliteMetadataStore`: the run log in a sqlite file. For local development; deployments use `PostgresMetadataStore`."""
 
 import asyncio
 import contextlib
@@ -18,13 +18,13 @@ from featherweight.db import (
     AttemptFinish,
     AttemptRecord,
     AttemptRow,
-    Database,
     EventType,
     JobEvent,
     JobLost,
     JobOwner,
     JobRecord,
     JobRow,
+    MetadataStore,
     StuckReason,
     now,
 )
@@ -72,7 +72,7 @@ def _stamp(moment: datetime | None) -> str | None:
     return moment.isoformat() if moment is not None else None
 
 
-class SqliteDatabase(Database):
+class SqliteMetadataStore(MetadataStore):
     def __init__(self, path: str | Path):
         """`path` is the sqlite file, or `":memory:"` for a database that lives in memory (no file, gone when it closes)."""
         self.path = Path(path)
@@ -83,7 +83,7 @@ class SqliteDatabase(Database):
     @property
     def conn(self) -> aiosqlite.Connection:
         if self._conn is None:
-            raise RuntimeError("Database is not connected; call connect() first")
+            raise RuntimeError("MetadataStore is not connected; call connect() first")
         return self._conn
 
     @contextlib.asynccontextmanager

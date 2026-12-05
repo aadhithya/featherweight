@@ -81,10 +81,10 @@ The model's system prompt is assembled from the pieces below, in this order. Its
 ## Running an agent
 
 ```python
-from featherweight import AgentRunner, SqliteDatabase
+from featherweight import AgentRunner, SqliteMetadataStore
 
-async with SqliteDatabase("featherweight.db") as db:
-    runner = AgentRunner(db)
+async with SqliteMetadataStore("featherweight.db") as metadata_store:
+    runner = AgentRunner(metadata_store)
     result = await runner.run(PeopleExtractor, ExtractInput(text="..."))
     results = await runner.run_many(
         PeopleExtractor, [ExtractInput(text="..."), ExtractInput(text="...")], group_id="meeting-notes"
@@ -100,7 +100,7 @@ async with SqliteDatabase("featherweight.db") as db:
 - **A run made with the runner is in no job.** A job is one unit of work with a status (a pipeline you run with `run_job`, or one you submit to a worker). Its agents run
   through the job's context (`ctx.run`, `ctx.run_many`, `ctx.stream`) and share its `job_id` ([jobs](jobs.md)). Each run has a `run_id`, and each attempt of a run an `attempt_id`.
 
-`AgentRunner(db, ...)` takes these keyword arguments:
+`AgentRunner(metadata_store, ...)` takes these keyword arguments:
 
 | Argument | Default | |
 |---|---|---|
@@ -120,8 +120,8 @@ An application often wants to see the runs that served one thing: a ticket, a ch
 await runner.run(Triage, ticket, group_id=f"ticket-{ticket_id}")
 await runner.run_many(Extract, pages, group_id=f"ticket-{ticket_id}")
 
-rows = await db.list_attempts(group_id=f"ticket-{ticket_id}")  # every attempt, those of sub-agents too
-jobs = await db.list_jobs(group_id=f"ticket-{ticket_id}")  # the background jobs that these runs started
+rows = await metadata_store.list_attempts(group_id=f"ticket-{ticket_id}")  # every attempt, those of sub-agents too
+jobs = await metadata_store.list_jobs(group_id=f"ticket-{ticket_id}")  # the background jobs that these runs started
 ```
 
 - **It is a string you choose,** 1 to 512 bytes (UTF-8); `None` is no group, and an empty or longer string raises `ValueError`. Nothing is created first, and it has no status.
@@ -152,7 +152,7 @@ jobs = await db.list_jobs(group_id=f"ticket-{ticket_id}")  # the background jobs
 ## Failures and retries
 
 - **A runtime failure is a result, not an exception.** The pipeline decides what it means. Wrong input types and
-  unknown job ids are programming errors, and they do raise. So does a run log (`Database`) that fails, with its own error.
+  unknown job ids are programming errors, and they do raise. So does a run log (`MetadataStore`) that fails, with its own error.
   A limit: a plain `runner.run` that raises for it can leave its attempt `RUNNING` (the write that would end it is the one that failed), and nothing closes it
   later. [In a job](jobs.md#running-a-job), the job is finished for you.
 - **Retries.** Every failed attempt (an API error, an invalid output, a rejected `check_output`) is retried, up to
@@ -238,7 +238,7 @@ async def send_email(to: str, body: str, runtime: ToolRuntime[RunContext[Teacher
     ...
 
 
-runner = AgentRunner(db, identity_type=Teacher)
+runner = AgentRunner(metadata_store, identity_type=Teacher)
 result = await runner.run(Mailer, MailerInput(...), identity=Teacher(user_id="u1", tenant="uni"))
 ```
 
@@ -303,8 +303,8 @@ There is no way to switch a timeout off: set a very large one.
 | `FTW_QUEUE_NACK_DELAY` | 30 s | | How long before `SqliteQueue` delivers a `nack`ed message again |
 | `FTW_JOBS_LOOKUP_TIMEOUT` | 15 s | | How long `jobs_lookup` may take |
 | `FTW_SKILL_READ_TIMEOUT` | 15 s | | How long a skill's `aread` may take |
-| `FTW_PG_POOL_SIZE` | 5 | `PostgresDatabase(pool_size=)` | Most connections that a `PostgresDatabase` holds: [the connection pool](persistence.md#the-connection-pool-of-postgres) |
-| `FTW_DB_PATH` | `featherweight.db` | the path given to `SqliteDatabase` | The sqlite file |
+| `FTW_PG_POOL_SIZE` | 5 | `PostgresMetadataStore(pool_size=)` | Most connections that a `PostgresMetadataStore` holds: [the connection pool](persistence.md#the-connection-pool-of-postgres) |
+| `FTW_DB_PATH` | `featherweight.db` | the path given to `SqliteMetadataStore` | The sqlite file |
 | `FTW_LOG_LEVEL` | `INFO` | the level given to `setup_logging()` | Used by `setup_logging()` |
 
 `max_attempts` and `retry_delay_s` are arguments of `AgentRunner` only. The rule, and what is not configuration, is in [the configuration spec](specs/configuration.md).

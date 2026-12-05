@@ -12,13 +12,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from support import Support
 
-from featherweight import AgentRunner, BadRequest, SqliteDatabase, default_db_path
+from featherweight import AgentRunner, BadRequest, SqliteMetadataStore, default_db_path
 from featherweight.adapters import agui, vercel
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as app.state.runner:
+    async with (
+        SqliteMetadataStore(default_db_path()) as metadata_store,
+        AgentRunner(metadata_store) as app.state.runner,
+    ):
         yield
 
 

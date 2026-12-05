@@ -11,13 +11,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from shout import Text, shout
 
-from featherweight import JobClient, SqliteDatabase, SqliteQueue, default_db_path, sse
+from featherweight import JobClient, SqliteMetadataStore, SqliteQueue, default_db_path, sse
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with SqliteDatabase(default_db_path()) as db:
-        app.state.client = JobClient(db, SqliteQueue(db))
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        app.state.client = JobClient(metadata_store, SqliteQueue(metadata_store))
         yield
 
 

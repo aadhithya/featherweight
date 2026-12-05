@@ -1,8 +1,8 @@
 """The run log: what featherweight keeps of the orchestration, and the abstract class that a database implements.
 
 The log is metadata only: jobs, and one row per attempt of an agent, with status, tokens, timing, the launch tree and hashes.
-It never holds an input, an output, a message or the text of an error (see docs/specs/persistence.md). `Database` is the
-abstract class; `SqliteDatabase` (local development) and `PostgresDatabase` (deployment) implement it. Records go in and rows
+It never holds an input, an output, a message or the text of an error (see docs/specs/persistence.md). `MetadataStore` is the
+abstract class; `SqliteMetadataStore` (local development) and `PostgresMetadataStore` (deployment) implement it. Records go in and rows
 come out as Pydantic models, so the same constraints hold whatever the database is.
 """
 
@@ -82,7 +82,7 @@ class AttemptRecord(_Model):
 
 class JobRecord(_Model):
     """What a new job is written from (`insert_job`, `insert_or_find_job`). A field that does not apply is `None`. A field that is
-    added later has a default, so that it changes no signature of a `Database` (docs/specs/persistence.md#groups)."""
+    added later has a default, so that it changes no signature of a `MetadataStore` (docs/specs/persistence.md#groups)."""
 
     job_id: str
     name: str
@@ -176,7 +176,7 @@ _RUN_LOG_ERROR = "_featherweight_run_log_error"  # the mark on an exception of a
 def run_log_call() -> Generator[None]:
     """Around a call of featherweight's own to the run log: an error that comes out of it is marked, so that a worker can tell it
     from an error of the job's code (`is_run_log_error`). The exception itself is not changed or wrapped, and nothing is asked of a
-    `Database`. `LookupError`, `ValueError` and `JobLost` are the answers of the `Database` contract, not a failing run log."""
+    `MetadataStore`. `LookupError`, `ValueError` and `JobLost` are the answers of the `MetadataStore` contract, not a failing run log."""
     try:
         yield
     except (LookupError, ValueError, JobLost):
@@ -204,11 +204,13 @@ def is_run_log_error(exc: BaseException) -> bool:
     return False
 
 
-async def cancel_unfinished_attempts(db: "Database", job_id: str, last_execution: int | None = None) -> None:
+async def cancel_unfinished_attempts(
+    metadata_store: "MetadataStore", job_id: str, last_execution: int | None = None
+) -> None:
     """Finish as `CANCELLED` the attempts of a lost execution of a job: those that were never finished, of `last_execution` and
     earlier ones (every one, without it). It never raises: what fails is logged, and the caller goes on."""
     try:
-        attempts = await db.list_attempts(job_id=job_id)
+        attempts = await metadata_store.list_attempts(job_id=job_id)
     except Exception:
         logger.exception("attempts_not_closed job_id=%s", job_id)
         return
@@ -218,7 +220,7 @@ async def cancel_unfinished_attempts(db: "Database", job_id: str, last_execution
         if last_execution is not None and row.job_execution is not None and row.job_execution > last_execution:
             continue  # of a later execution: another worker's
         try:
-            await db.finish_attempt(row.attempt_id, AttemptFinish(status=Status.CANCELLED))
+            await metadata_store.finish_attempt(row.attempt_id, AttemptFinish(status=Status.CANCELLED))
         except Exception:
             logger.exception("attempt_not_closed job_id=%s attempt_id=%s", job_id, row.attempt_id)
 
@@ -284,9 +286,9 @@ class AttemptRow(_Row):
     completed_at: datetime | None
 
 
-class Database(ABC):
+class MetadataStore(ABC):
     """The run log. Subclass it to keep the log in a database of your own: write every abstract method, and run
-    `featherweight.testing.check_database` against it. The schema is documented in docs/specs/persistence.md.
+    `featherweight.testing.check_metadata_store` against it. The schema is documented in docs/specs/persistence.md.
 
     Rows come back in the order they were made. Timestamps are timezone-aware `datetime`s: convert what your database stores.
 

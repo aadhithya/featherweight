@@ -1,6 +1,6 @@
 """The worker and the messages of a job made for a trigger (docs/specs/submitted-jobs.md#a-second-message): only a message whose input is
 the job's is run, any other changes nothing, and one that arrived sets `queued_at`. The jobs are made with the operations of the
-`Database`, to set up each message by hand (`client.trigger` is tested in test_trigger.py). No model is called."""
+`MetadataStore`, to set up each message by hand (`client.trigger` is tested in test_trigger.py). No model is called."""
 
 import asyncio
 from collections.abc import Awaitable, Callable

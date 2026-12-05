@@ -25,7 +25,7 @@ reused, a model call or a tool call starts and ends. featherweight stores nothin
 changes a run: one that raises or is too slow is logged and ignored.
 
 ```python
-runner = AgentRunner(db, observers=[OTelObserver()])
+runner = AgentRunner(metadata_store, observers=[OTelObserver()])
 ```
 
 A job run by `run_job` and a job run by a worker report the same, because the worker uses its runner. Without observers nothing
@@ -45,7 +45,7 @@ pip install 'featherweight[otel]'      # opentelemetry-api only
 ```python
 from featherweight import AgentRunner, OTelObserver
 
-runner = AgentRunner(db, observers=[OTelObserver()])
+runner = AgentRunner(metadata_store, observers=[OTelObserver()])
 ```
 
 featherweight uses the OpenTelemetry **API** only. You configure the SDK and the exporter for your backend, as for any application
@@ -113,7 +113,7 @@ there is no job span, and your spans are simply roots.
 
 ## Across the queue
 
-A job that a client submits and a worker runs is one trace. `JobClient(db, queue, observers=[OTelObserver()])` puts the W3C trace
+A job that a client submits and a worker runs is one trace. `JobClient(metadata_store, queue, observers=[OTelObserver()])` puts the W3C trace
 context in the message, and the worker's job span joins it. Both sides need an observer; the context travels in the message only,
 and is stored in no table. Observers hear `submitted` before each message is sent, so a [`trigger`](submitted-jobs.md#one-job-for-one-event-trigger) that is called again and sends
 again is heard again, with the same job id.

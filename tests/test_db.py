@@ -1,4 +1,4 @@
-"""The run log in sqlite: the contract of `Database`, and what is particular to a file."""
+"""The run log in sqlite: the contract of `MetadataStore`, and what is particular to a file."""
 
 import asyncio
 
@@ -7,8 +7,8 @@ from pydantic import ValidationError
 
 from featherweight.db import AttemptFinish, AttemptRecord, default_db_path, new_id
 from featherweight.models import Status
-from featherweight.sqlite import SqliteDatabase
-from featherweight.testing import check_database
+from featherweight.sqlite import SqliteMetadataStore
+from featherweight.testing import check_metadata_store
 
 HASH = "a" * 64
 
@@ -33,15 +33,15 @@ def start(**changes) -> AttemptRecord:
 
 
 async def test_the_sqlite_database_follows_the_contract(tmp_path):
-    await check_database(lambda: SqliteDatabase(tmp_path / "contract.db"))
+    await check_metadata_store(lambda: SqliteMetadataStore(tmp_path / "contract.db"))
 
 
 async def test_data_survives_reopen(tmp_path):
     path = tmp_path / "persist.db"
-    async with SqliteDatabase(path) as db1:
+    async with SqliteMetadataStore(path) as db1:
         job_id = await db1.create_job("learn")
         run_id = await db1.create_attempt(start(job_id=job_id))
-    async with SqliteDatabase(path) as db2:
+    async with SqliteMetadataStore(path) as db2:
         job = await db2.get_job(job_id)
         run = await db2.get_attempt(run_id)
         assert job is not None and job.name == "learn"
@@ -50,19 +50,19 @@ async def test_data_survives_reopen(tmp_path):
 
 async def test_connect_makes_the_folder_of_the_file(tmp_path):
     path = tmp_path / "a" / "b" / "log.db"
-    async with SqliteDatabase(path):
+    async with SqliteMetadataStore(path):
         assert path.exists()
 
 
 async def test_a_database_that_is_not_connected_says_so(tmp_path):
-    db = SqliteDatabase(tmp_path / "x.db")
+    db = SqliteMetadataStore(tmp_path / "x.db")
     with pytest.raises(RuntimeError, match="connect"):
         _ = db.conn
     await db.close()  # closing one that never opened is harmless
 
 
 async def test_a_closed_database_can_be_opened_again(tmp_path):
-    db = SqliteDatabase(tmp_path / "x.db")
+    db = SqliteMetadataStore(tmp_path / "x.db")
     await db.connect()
     job_id = await db.create_job("p")
     await db.close()
@@ -106,7 +106,7 @@ async def test_a_write_that_fails_does_not_roll_back_the_writes_in_flight_beside
     """Everything shares one connection: without a lock per transaction, a failure rolls back another task's pending work."""
     from featherweight.testing import _attempt_record
 
-    async with SqliteDatabase(tmp_path / "x.db") as db:
+    async with SqliteMetadataStore(tmp_path / "x.db") as db:
         job = await db.create_job("p")
 
         async def fails() -> None:

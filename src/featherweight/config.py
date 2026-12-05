@@ -75,7 +75,7 @@ QUEUE_NACK_DELAY = _seconds("FTW_QUEUE_NACK_DELAY", 30.0, "How long before Sqlit
 
 JOBS_LOOKUP_TIMEOUT = _seconds("FTW_JOBS_LOOKUP_TIMEOUT", 15.0, "How long jobs_lookup may take")
 SKILL_READ_TIMEOUT = _seconds("FTW_SKILL_READ_TIMEOUT", 15.0, "How long a skill's aread may take")
-PG_POOL_SIZE = _count("FTW_PG_POOL_SIZE", 5, "Most connections of a PostgresDatabase", argument="pool_size")
+PG_POOL_SIZE = _count("FTW_PG_POOL_SIZE", 5, "Most connections of a PostgresMetadataStore", argument="pool_size")
 
 SETTINGS: tuple[Setting, ...] = (
     MAX_CONCURRENT_ATTEMPTS,

@@ -19,7 +19,7 @@ from typing import ClassVar
 from langchain.tools import ToolRuntime, tool
 from pydantic import BaseModel
 
-from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, RunContext, SqliteDatabase
+from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, RunContext, SqliteMetadataStore
 
 INCIDENTS = {"INC-7": ("payments", "Checkout is down for card payments."), "INC-9": ("search", "Search is slow.")}
 
@@ -58,8 +58,10 @@ class IncidentLookup(AgentBase):
 
 
 async def main(user_id: str = "ana", team: str = "payments") -> None:
-    async with SqliteDatabase(":memory:") as db:
-        runner = AgentRunner(db, identity_type=Responder)  # a declared type makes identity= required on every run
+    async with SqliteMetadataStore(":memory:") as metadata_store:
+        runner = AgentRunner(
+            metadata_store, identity_type=Responder
+        )  # a declared type makes identity= required on every run
         result = await runner.run(
             IncidentLookup,
             Question(text="What is going on with INC-7?"),
@@ -77,7 +79,7 @@ returns `Not allowed.`, and the model says it could not open it.
 
 **What to notice**
 
-- **The identity is a model you define,** declared once on the runner (`AgentRunner(db, identity_type=Responder)`) and passed with `identity=`. A declared type makes `identity=` required, so one code path
+- **The identity is a model you define,** declared once on the runner (`AgentRunner(metadata_store, identity_type=Responder)`) and passed with `identity=`. A declared type makes `identity=` required, so one code path
   that forgets it cannot run a tool as nobody; `Responder | None` allows runs without one.
 - **A tool reads it from its `RunContext`.** The model never sees the parameter and cannot set it. If one agent serves different kinds of people (`identity_type=Teacher | Student`), the tool checks which kind it got before it acts. A launched agent and an agent started in the background have the identity of their parent.
 - **featherweight carries it; you decide.** Checking what the identity may do is the tool's job, and a refusal is text, as any failure of a tool is.

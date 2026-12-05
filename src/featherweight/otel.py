@@ -2,7 +2,7 @@
 
     from featherweight import AgentRunner, OTelObserver
 
-    runner = AgentRunner(db, observers=[OTelObserver()])
+    runner = AgentRunner(metadata_store, observers=[OTelObserver()])
 
 It needs only `opentelemetry-api` (`pip install 'featherweight[otel]'`); with no SDK configured the API does nothing, so it costs
 nothing. The application configures the SDK and the exporter, as for any other code.

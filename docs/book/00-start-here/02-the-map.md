@@ -11,7 +11,7 @@ flowchart TD
     agent["Agent: a typed class"] -->|run by| runner["AgentRunner"]
     runner -->|calls| model["A model: Gemini, Claude, OpenAI"]
     runner -->|uses| abilities["Tools, MCP servers, skills, sub-agents"]
-    runner -->|records metadata in| db[("Database: the run log")]
+    runner -->|records metadata in| metadata_store[("MetadataStore: the run log")]
     job["Job: a typed class that runs agents"] -->|run here by| runjob["run_job"]
     job -->|submitted by| client["JobClient"]
     client -->|message| queue[("JobQueue")]
@@ -29,7 +29,7 @@ flowchart TD
 - **Results** go to **a result store that you own**. The framework keeps no data.
 - **Observers** receive what happens, and send it where you want: OpenTelemetry is the one we ship.
 - **What ships, and what is yours.** Model providers: `Gemini`, `Gemma`, `Claude`, `OpenAI`. Databases: sqlite and Postgres. Result stores and queues: sqlite. Observers: OpenTelemetry.
-  MCP servers: stdio and HTTP. Chat protocols: AG-UI and the Vercel AI SDK. For databases, result stores, queues, observers and providers, yours is a class you write: [Part 6](../06-bring-your-own-storage/01-postgres.md).
+  MCP servers: stdio and HTTP. Chat protocols: AG-UI and the Vercel AI SDK. For metadata stores, result stores, queues, observers and providers, yours is a class you write: [Part 6](../06-bring-your-own-storage/01-postgres.md).
 
 ## I want to...
 
@@ -43,7 +43,7 @@ flowchart TD
 | Run it somewhere else, on several workers | [Submit and a worker](../05-in-production/01-submit-and-a-worker.md), [Several workers](../05-in-production/02-several-workers.md) |
 | Let an agent start another and go on | [Background jobs](../05-in-production/03-background-jobs.md) |
 | See what it did | [What happened](../01-your-first-agent/04-what-happened.md), [Observability](../05-in-production/04-observability.md) |
-| Use my own database, queue or store | [Bring your own storage](../06-bring-your-own-storage/01-postgres.md) |
+| Use my own metadata store, queue or result store | [Bring your own storage](../06-bring-your-own-storage/01-postgres.md) |
 | Look up an exact rule | [The guides](../07-reference/01-the-guides.md), [the specs](../07-reference/02-the-specs.md) |
 
 <!-- nav:bottom -->

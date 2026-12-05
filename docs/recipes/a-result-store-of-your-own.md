@@ -5,7 +5,7 @@ Resuming a job reads the outputs of finished steps from a result store. Write on
 ```python
 import asyncio
 
-from featherweight import AgentRunner, ResultKey, ResultStore, SqliteDatabase, default_db_path, testing
+from featherweight import AgentRunner, ResultKey, ResultStore, SqliteMetadataStore, default_db_path, testing
 
 
 class MyStore(ResultStore):
@@ -29,8 +29,8 @@ async def main() -> None:
     await testing.check_result_store(
         lambda: MyStore()
     )  # a missing method cannot be built; a broken rule raises AssertionError
-    async with SqliteDatabase(default_db_path()) as db:
-        runner = AgentRunner(db, results=MyStore())  # use it where jobs run and resume
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        runner = AgentRunner(metadata_store, results=MyStore())  # use it where jobs run and resume
         print("results kept by", type(runner.results).__name__)
 
 

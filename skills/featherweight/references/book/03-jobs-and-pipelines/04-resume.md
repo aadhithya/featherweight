@@ -14,7 +14,7 @@ from pathlib import Path
 from incident import IncidentSummariser, Report, Summary
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, SqliteDatabase, job, run_job
+from featherweight import AgentRunner, JobContext, SqliteMetadataStore, job, run_job
 
 RANK = {"high": 0, "medium": 1, "low": 2, None: 3}  # most severe first; no severity last
 
@@ -42,9 +42,9 @@ async def summarise_all(ctx: JobContext, input: Reports) -> Digest:
     return Digest(summaries=summaries)
 
 
-async def show(db, label: str, job_id: str) -> None:
+async def show(metadata_store, label: str, job_id: str) -> None:
     print(label)
-    for attempt in await db.list_attempts(job_id=job_id):
+    for attempt in await metadata_store.list_attempts(job_id=job_id):
         print(
             f"  {attempt.status.value:<8} {'reused: no model call' if attempt.reused_from_attempt_id else 'model call'}"
         )
@@ -52,16 +52,16 @@ async def show(db, label: str, job_id: str) -> None:
 
 async def main() -> None:
     paths = sorted(str(p) for p in Path("reports").glob("*.txt"))
-    async with SqliteDatabase(":memory:") as db:
-        runner = AgentRunner(db)
+    async with SqliteMetadataStore(":memory:") as metadata_store:
+        runner = AgentRunner(metadata_store)
         # resumable: keep the results of the steps, so that a later job can resume from this one
         first = await run_job(runner, summarise_all, Reports(paths=paths, crash=True), resumable=True)
         print("first:", first.status.value, first.error)
-        await show(db, "first run", first.job_id)
+        await show(metadata_store, "first run", first.job_id)
         # a new job: the steps that finished are not run again
         second = await run_job(runner, summarise_all, Reports(paths=paths), resume_from=first.job_id)
         print("second:", second.status.value)
-        await show(db, "second run", second.job_id)
+        await show(metadata_store, "second run", second.job_id)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ clean-all:
 # The tests get blank API keys and tokens, whatever .env or your shell has, so a test can never make a paid or authenticated call.
 NO_KEYS = -e GOOGLE_API_KEY= -e GEMINI_API_KEY= -e ANTHROPIC_API_KEY= -e OPENAI_API_KEY= -e GITHUB_TOKEN=
 
-# Only this target starts the `postgres` service: the tests of PostgresDatabase run against it (FTW_TEST_POSTGRES_URL is set in compose.yaml).
+# Only this target starts the `postgres` service: the tests of PostgresMetadataStore run against it (FTW_TEST_POSTGRES_URL is set in compose.yaml).
 # The others run with `--no-deps`, because nothing else uses Postgres.
 test:
 	docker compose run --rm $(NO_KEYS) featherweight pytest

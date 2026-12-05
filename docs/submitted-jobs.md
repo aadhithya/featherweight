@@ -61,7 +61,7 @@ How to declare a job (`@job`, a `Job` class, the version, the timeout, `ctx.run`
 ## Submitting and following
 
 ```python
-client = JobClient(db, queue)  # results="default" uses the default result store
+client = JobClient(metadata_store, queue)  # results="default" uses the default result store
 job_id = await client.submit(shout, Text(text="hello"))
 
 await client.status(job_id)  # the JobRow
@@ -80,7 +80,7 @@ a script or a test, but a web handler should return the job id and let the calle
 [several workers](#several-workers)). So a job must be safe to run twice. If its steps are expensive, submit it with `resumable=True`, so that the next execution reuses the
 steps that finished. It is off unless you ask, and it needs this of your pipeline:
 
-- **A result store on the worker's runner,** to keep the output of each step: the default with `SqliteDatabase`, and `AgentRunner(db, results=...)` with any other database.
+- **A result store on the worker's runner,** to keep the output of each step: the default with `SqliteMetadataStore`, and `AgentRunner(metadata_store, results=...)` with any other database.
   The outputs are content, kept there under your own rules.
 - **Deterministic code between agents** (no clock, no `random`, no unordered iteration), or the next steps get other inputs and run again.
 - **Nothing that a later step needs is kept only in memory:** a reused step does not run.
@@ -158,9 +158,11 @@ A tool on a worker can act for the user who started the job, as a tool in your p
 `submit` takes `identity=`, the message carries it as JSON together with its kind (the name of its class), and the worker rebuilds it as the model that the kind names, from its own `identity_type`:
 
 ```python
-runner = AgentRunner(db, identity_type=Teacher)
-worker = JobWorker(db, queue, runner, jobs=[shout], identity_type=Teacher)
-client = JobClient(db, queue, identity_type=Teacher)  # optional: it only checks the identity before a job is made
+runner = AgentRunner(metadata_store, identity_type=Teacher)
+worker = JobWorker(metadata_store, queue, runner, jobs=[shout], identity_type=Teacher)
+client = JobClient(
+    metadata_store, queue, identity_type=Teacher
+)  # optional: it only checks the identity before a job is made
 
 job_id = await client.submit(shout, Text(text="hello"), identity=Teacher(user_id="u1", tenant="uni"))
 ```
@@ -193,14 +195,14 @@ a queued job, and exactly one of them wins: a job is never both cancelled and ru
 ## Running a worker
 
 ```python
-worker = JobWorker(db, queue, AgentRunner(db), jobs=[shout], concurrency=10)
+worker = JobWorker(metadata_store, queue, AgentRunner(metadata_store), jobs=[shout], concurrency=10)
 await worker.run()  # until stop() or cancellation
 await worker.stop(grace=30)
 ```
 
 - It runs only the jobs you list (and the ones your `jobs_lookup` finds, [below](#jobs-that-are-not-declared-in-code)); a message for another name fails that job.
 - It never retries a failed job. If the job was `resumable`, you resume it with a new job ([Persistence](persistence.md)).
-- **An error of its own plumbing is not a failed job.** If the run log (`Database`) fails while the worker handles a message or while the job runs, the job goes back to `INIT`, its message is `nack`ed, and it
+- **An error of its own plumbing is not a failed job.** If the run log (`MetadataStore`) fails while the worker handles a message or while the job runs, the job goes back to `INIT`, its message is `nack`ed, and it
   runs again after the queue's pause. If it cannot even be put back, the message is left alone and the job is taken over once its lease ends. An error from your job's own code, or from your result store, fails the job.
   featherweight knows its own database calls: a call that your code makes to a database is your code's error. If your job catches a run log error that comes out of `ctx.run`, it has handled it, so let it through
   unless you mean that. `run_job` has no queue, so there the job is `FAILED`.
@@ -227,7 +229,12 @@ async def jobs_lookup(name: str, job_hash: str | None, identity: Teacher):  # th
 
 
 worker = JobWorker(
-    db, queue, AgentRunner(db, identity_type=Teacher), jobs=[], jobs_lookup=jobs_lookup, identity_type=Teacher
+    metadata_store,
+    queue,
+    AgentRunner(metadata_store, identity_type=Teacher),
+    jobs=[],
+    jobs_lookup=jobs_lookup,
+    identity_type=Teacher,
 )
 ```
 
@@ -248,7 +255,7 @@ The [spec](specs/submitted-jobs.md#jobs-that-are-not-declared-in-code) has the r
 ## Several workers
 
 Run as many workers as you like on one queue: a message goes to one of them, and one wins the job. (`SqliteQueue` is for one machine; for
-several, share one database (`PostgresDatabase` ships in the package) and use a queue of your own: [your own queue](#your-own-queue).)
+several, share one database (`PostgresMetadataStore` ships in the package) and use a queue of your own: [your own queue](#your-own-queue).)
 
 - **A worker that dies.** While a worker runs a job it renews two leases about every 20 seconds (a third of `lease`, 60 seconds by default): the
   job's, in the database, and its message's, in the queue. If the worker dies, the leases run out. The message comes back to another worker,
@@ -319,7 +326,7 @@ The whole sweep, running: [finding and failing stuck jobs](recipes/finding-and-f
 ### Known limits of finding stuck jobs
 
 - **`NOT_CONFIRMED_QUEUED` does not mean that no message exists.** If `submit` sent and then could not write `queued_at`, or a job was queued by 0.2, a job that is waiting on the queue is listed, and failing it drops its message.
-- **A job that you created in the database and never submitted or started is listed too** (`db.create_job`, or a process that died before `run_job` started it): nothing sets it apart.
+- **A job that you created in the database and never submitted or started is listed too** (`metadata_store.create_job`, or a process that died before `run_job` started it): nothing sets it apart.
 - **A send that is slower than your limit** counts as stuck.
 - **Do not call `trigger` for a job while you fail it:** the fail can win while the message is on its way, and the message is then dropped.
 - **A queued job whose message was lost is not found.** End it with `client.fail` if you know of it.
@@ -342,7 +349,7 @@ delivered again to another receiver, and its `Delivery.delivery_count` is higher
 (`extend` is `ChangeMessageVisibility`, and the delivery count is `ApproximateReceiveCount`); on a Redis stream it is the pending list
 (`XAUTOCLAIM` takes a message over, `extend` is a `XCLAIM` of your own entry to reset its idle time, and the delivery counter is in `XPENDING`).
 How many times a message may be delivered is your broker's policy, with its own dead-letter queue. The kit asks that a message can be delivered at
-least three times. `SqliteQueue(db)` is the one we ship (`FTW_QUEUE_LEASE`, `FTW_QUEUE_NACK_DELAY`, `FTW_QUEUE_MAX_DELIVERIES`): after that many
+least three times. `SqliteQueue(metadata_store)` is the one we ship (`FTW_QUEUE_LEASE`, `FTW_QUEUE_NACK_DELAY`, `FTW_QUEUE_MAX_DELIVERIES`): after that many
 deliveries it marks the message `dead`.
 
 **`nack`** says that a message was not handled. Your queue delivers it again after a pause, never at once, with a higher `delivery_count`; how long the

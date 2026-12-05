@@ -8,7 +8,7 @@ import asyncio
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
 
-from featherweight import AgentRunner, OTelObserver, SqliteDatabase, default_db_path, run_job
+from featherweight import AgentRunner, OTelObserver, SqliteMetadataStore, default_db_path, run_job
 
 # PeopleExtractor and ExtractInput: the agent of Getting started (../getting-started.md#an-agent)
 
@@ -16,8 +16,8 @@ from featherweight import AgentRunner, OTelObserver, SqliteDatabase, default_db_
 async def main() -> None:
     provider = TracerProvider()  # you configure the SDK and the exporter
     provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
-    async with SqliteDatabase(default_db_path()) as db:
-        runner = AgentRunner(db, observers=[OTelObserver(tracer_provider=provider)])
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        runner = AgentRunner(metadata_store, observers=[OTelObserver(tracer_provider=provider)])
         await run_job(runner, PeopleExtractor, ExtractInput(text="Anna Berger met Tom Okafor on Monday."))
 
 

@@ -10,14 +10,14 @@ import asyncio
 
 from shout import Text, shout
 
-from featherweight import AgentRunner, JobClient, JobWorker, SqliteDatabase, SqliteQueue, default_db_path
+from featherweight import AgentRunner, JobClient, JobWorker, SqliteMetadataStore, SqliteQueue, default_db_path
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
-        queue = SqliteQueue(db)
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[shout])
-        client = JobClient(db, queue)
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        queue = SqliteQueue(metadata_store)
+        worker = JobWorker(metadata_store, queue, AgentRunner(metadata_store), jobs=[shout])
+        client = JobClient(metadata_store, queue)
 
         running = asyncio.create_task(worker.run())
         job_id = await client.submit(shout, Text(text="hello"))

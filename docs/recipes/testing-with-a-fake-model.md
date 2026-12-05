@@ -16,7 +16,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
 from app import ExtractInput, PeopleExtractor  # the agent of Getting started, saved as app.py
-from featherweight import AgentRunner, ModelSettings, Status, SqliteDatabase
+from featherweight import AgentRunner, ModelSettings, Status, SqliteMetadataStore
 
 
 class FakeSettings(ModelSettings):
@@ -62,8 +62,8 @@ async def run(tmp_path, answers, text="Anna came."):
     class UnderTest(PeopleExtractor):  # the same agent, run by the fake
         model: ModelSettings = Field(default_factory=lambda: FakeSettings(chat=fake))
 
-    async with SqliteDatabase(tmp_path / "test.db") as db:
-        runner = AgentRunner(db, retry_delay_s=0)
+    async with SqliteMetadataStore(tmp_path / "test.db") as metadata_store:
+        runner = AgentRunner(metadata_store, retry_delay_s=0)
         return await runner.run(UnderTest, ExtractInput(text=text)), fake
 
 

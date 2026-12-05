@@ -63,7 +63,7 @@ result = await runner.run(Summariser, Summariser.input_model(text="..."))
 On a worker, the agent does not exist in the code that started it. `jobs_lookup` is the fallback that finds it, from the same definitions:
 
 ```python
-# yours: definitions (your storage of definitions), db, queue and runner; Teacher is the identity, as in the identity recipe
+# yours: definitions (your storage of definitions), metadata_store, queue and runner; Teacher is the identity, as in the identity recipe
 from featherweight import JobWorker
 
 
@@ -74,7 +74,7 @@ async def jobs_lookup(
     return build(definition) if definition else None
 
 
-worker = JobWorker(db, queue, runner, jobs=[], jobs_lookup=jobs_lookup, identity_type=Teacher)
+worker = JobWorker(metadata_store, queue, runner, jobs=[], jobs_lookup=jobs_lookup, identity_type=Teacher)
 ```
 
 <!-- skill:omit -->

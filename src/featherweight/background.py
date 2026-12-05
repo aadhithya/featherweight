@@ -26,7 +26,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import hook_config
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
-from featherweight.db import FINAL, Database, JobRow, run_log_call
+from featherweight.db import FINAL, JobRow, MetadataStore, run_log_call
 from featherweight.events import wait_for_job
 from featherweight.models import Status
 from featherweight.results import ResultKey, ResultStore
@@ -55,13 +55,13 @@ def _tag(attributes: dict[str, str]) -> str:
     return "<background_result " + " ".join(f'{k}="{html.escape(v, quote=True)}"' for k, v in attributes.items())
 
 
-async def wait_for_child(db: Database, job_id: str, task: "asyncio.Task[Any] | None") -> JobRow:
+async def wait_for_child(metadata_store: MetadataStore, job_id: str, task: "asyncio.Task[Any] | None") -> JobRow:
     """The row of a child once it has ended: when its record is final, or, for a child that runs here (`task`), when its task is
     done, whichever comes first. A row that is not final then is of a child that failed. Ending the wait never cancels the
     task."""
     if task is None:  # on a worker: only its record says
-        return await wait_for_job(db, job_id)
-    record = asyncio.ensure_future(wait_for_job(db, job_id))
+        return await wait_for_job(metadata_store, job_id)
+    record = asyncio.ensure_future(wait_for_job(metadata_store, job_id))
     try:
         await asyncio.wait([record, task], return_when=asyncio.FIRST_COMPLETED)
         if record.done() and record.exception() is None:
@@ -72,17 +72,19 @@ async def wait_for_child(db: Database, job_id: str, task: "asyncio.Task[Any] | N
     finally:
         record.cancel()
         await asyncio.gather(record, return_exceptions=True)
-    row = await db.get_job(job_id)
+    row = await metadata_store.get_job(job_id)
     if row is None:
         raise LookupError(f"No such job: {job_id}")
     return row
 
 
-async def background_result_message(db: Database, results: ResultStore | None, job_id: str) -> HumanMessage:
+async def background_result_message(
+    metadata_store: MetadataStore, results: ResultStore | None, job_id: str
+) -> HumanMessage:
     """The user message that tells a model how a background job ended: its status, the type of its error if it failed, and its output
     if it succeeded (read from the result store). A job that succeeded and whose result is gone says `output="missing"`. `LookupError`
     for a job that does not exist."""
-    row = await db.get_job(job_id)
+    row = await metadata_store.get_job(job_id)
     if row is None:
         raise LookupError(f"No such job: {job_id}")
     attributes = {"job_id": job_id, "agent": row.name, "status": row.status.value}
@@ -100,10 +102,10 @@ async def background_result_message(db: Database, results: ResultStore | None, j
 class BackgroundChildren:
     """The background children of one attempt of one agent: the jobs it started, and which of them it has been told about.
 
-    `db` and `results` are where the children live: the runner's, or those of the `JobClient` that submits them to workers."""
+    `metadata_store` and `results` are where the children live: the runner's, or those of the `JobClient` that submits them to workers."""
 
-    def __init__(self, db: Database, results: ResultStore | None):
-        self.db = db
+    def __init__(self, metadata_store: MetadataStore, results: ResultStore | None):
+        self.metadata_store = metadata_store
         self.results = results
         self.started: list[str] = []
         self.injected: set[str] = set()  # the children whose result was given to the model
@@ -120,7 +122,7 @@ class BackgroundChildren:
         """The row of a child, and whether the child has ended: its record is final, or its task is done."""
         task = self._tasks.get(job_id)
         done = task is not None and task.done()  # asked before the read: a task that is done writes nothing after it
-        row = await self.db.get_job(job_id)
+        row = await self.metadata_store.get_job(job_id)
         return row, row is not None and (done or row.status in FINAL)
 
     async def live(self) -> int:
@@ -153,7 +155,7 @@ class BackgroundChildren:
                 self._final.add(job_id)
                 self.injected.add(job_id)  # before it is built: a message is given once, whatever happens next
                 if row.status in FINAL:
-                    messages.append(await background_result_message(self.db, self.results, job_id))
+                    messages.append(await background_result_message(self.metadata_store, self.results, job_id))
                 else:  # its task is over and its record was never finished: a child that failed
                     logger.warning("background_child_unfinished job_id=%s status=%s", job_id, row.status.value)
                     failed = {"job_id": job_id, "agent": row.name, "status": Status.FAILED.value}
@@ -172,7 +174,7 @@ class BackgroundChildren:
             slot.leave()
         try:
             waiters = [
-                asyncio.ensure_future(wait_for_child(self.db, job_id, self._tasks.get(job_id)))
+                asyncio.ensure_future(wait_for_child(self.metadata_store, job_id, self._tasks.get(job_id)))
                 for job_id in self.outstanding()
             ]
             try:

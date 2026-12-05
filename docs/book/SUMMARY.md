@@ -51,7 +51,7 @@
 - [Postgres](06-bring-your-own-storage/01-postgres.md)
 - [A result store](06-bring-your-own-storage/02-a-result-store.md)
 - [A job queue](06-bring-your-own-storage/03-a-job-queue.md)
-- [A database](06-bring-your-own-storage/04-a-database.md)
+- [A metadata store](06-bring-your-own-storage/04-a-database.md)
 - [An observer](06-bring-your-own-storage/05-an-observer.md)
 
 # Part 7: Reference
