@@ -13,7 +13,7 @@ See docs/specs/submitted-jobs.md.
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
@@ -30,7 +30,17 @@ from featherweight.db import (
 )
 from featherweight.fingerprint import error_fields, json_input_hash
 from featherweight.identity import IdentitySpec
-from featherweight.jobs import JOB_NAME, Job, as_job, execute_job, write_final_status
+from featherweight.jobs import (
+    JOB_NAME,
+    Job,
+    JobLookupError,
+    JobsLookup,
+    UnknownJob,
+    execute_job,
+    jobs_by_name,
+    look_up,
+    write_final_status,
+)
 from featherweight.models import AgentBase, Status
 from featherweight.queue import Delivery, JobQueue
 from featherweight.results import ResultStore, SqliteResultStore
@@ -40,26 +50,13 @@ from featherweight.sqlite import SqliteMetadataStore
 logger = logging.getLogger(__name__)
 
 
-class UnknownJob(Exception):
-    """A message named a job that this worker was not given."""
-
-
 class InvalidJobInput(Exception):
     """The input of a message does not fit the input model of its job."""
-
-
-class JobLookupError(Exception):
-    """`jobs_lookup` raised, returned something that is not a job, returned a job with another name than the one asked for, or returned a
-    job whose hash is not the one recorded when the job was submitted (it changed while the job waited). The job is not run."""
 
 
 class InvalidJobIdentity(Exception):
     """The identity of a message is missing and the worker's `identity_type` requires one, or does not fit that type, or the worker
     declares no type. The job is not run."""
-
-
-# `async def jobs_lookup(name, job_hash, identity) -> Job class | agent class | None`: see `JobWorker`.
-JobsLookup = Callable[[str, "str | None", Any], Awaitable["type[Job] | type[AgentBase] | None"]]
 
 
 class JobWorker:
@@ -126,12 +123,7 @@ class JobWorker:
         self.worker_id = worker_id or f"worker-{new_id()}"
         self._identity = IdentitySpec(identity_type)  # what a message's identity is rebuilt as (docs/specs/identity.md)
         self._jobs_lookup = jobs_lookup
-        self._jobs: dict[str, type[Job]] = {}
-        for job in jobs:
-            declared = as_job(job)
-            if declared.name in self._jobs and self._jobs[declared.name] is not declared:
-                raise ValueError(f"Two jobs are called {declared.name!r}: a worker runs a job by its name")
-            self._jobs[declared.name] = declared
+        self._jobs = jobs_by_name(jobs, "a worker")
         self._tasks: dict[str, asyncio.Task[None]] = {}  # the jobs running now, by job id
         self._deliveries: dict[str, Delivery] = {}
         self._owners: dict[str, JobOwner] = {}  # who owns each job running here: this worker, and the execution
@@ -421,27 +413,7 @@ class JobWorker:
     async def _lookup(self, name: str, job_hash: str | None, identity: Any) -> "type[Job] | None":
         """Ask `jobs_lookup` for a job it was given nothing about, and check the answer before anything runs."""
         assert self._jobs_lookup is not None
-        limit = asyncio.timeout(self.jobs_lookup_timeout)
-        try:
-            async with limit:
-                found = await self._jobs_lookup(name, job_hash, identity)
-        except Exception as exc:
-            if limit.expired():  # the lookup was cancelled by the timeout, not by an error of its own
-                raise JobLookupError(f"jobs_lookup took longer than {self.jobs_lookup_timeout:g} seconds") from exc
-            raise JobLookupError(f"jobs_lookup raised {type(exc).__name__}: {exc}") from exc
-        if found is None:
-            return None
-        try:
-            declared = as_job(found)
-        except TypeError as exc:
-            raise JobLookupError(f"jobs_lookup returned something that is not a job: {exc}") from exc
-        if declared.name != name:
-            raise JobLookupError(f"jobs_lookup was asked for {name!r} and returned a job called {declared.name!r}")
-        if job_hash is not None and declared.job_hash() != job_hash:
-            raise JobLookupError(
-                f"the job {name!r} is not the one that was submitted: its hash is not the one recorded when it was"
-            )
-        return declared
+        return await look_up(self._jobs_lookup, name, job_hash, identity, self.jobs_lookup_timeout)
 
     def _ended(self, job_id: str) -> None:
         self._tasks.pop(job_id, None)

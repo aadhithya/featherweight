@@ -49,11 +49,10 @@ A setting that applies to a whole deployment is set where a deployment is config
 | `FTW_QUEUE_NACK_DELAY` | 30 s | none | How long before `SqliteQueue` delivers a `nack`ed message again ([submitted jobs](submitted-jobs.md#nack-gives-the-message-back)) |
 | `FTW_JOBS_LOOKUP_TIMEOUT` | 15 s | none | How long `jobs_lookup` may take ([submitted jobs](submitted-jobs.md#jobs-that-are-not-declared-in-code)) |
 | `FTW_SKILL_READ_TIMEOUT` | 15 s | none | How long a skill's `aread` may take ([skills](skills.md#reading-a-skill-from-somewhere-else)) |
-| `FTW_PG_POOL_SIZE` | 5 | `PostgresMetadataStore(pool_size=)` | Most connections of a `PostgresMetadataStore`'s pool ([persistence](persistence.md#the-connection-pool)) |
+| `FTW_SCHEDULER_INTERVAL` | 60 s | none | How long `Scheduler.run` waits between two ticks ([scheduler](scheduler.md#the-scheduler)) |
+| `FTW_PG_POOL_SIZE` | 5 | `PostgresMetadataStore(pool_size=)` | Most connections of a `PostgresMetadataStore`'s pool ([persistence](persistence.md#the-connection-pool)), and of a `PostgresScheduleStore`'s ([scheduler](scheduler.md#our-two-stores)) |
 | `FTW_DB_PATH` | `featherweight.db` | the path given to `SqliteMetadataStore` | The sqlite file |
 | `FTW_LOG_LEVEL` | `INFO` | the level given to `setup_logging()` | The log level |
-
-**Designed, not built:** `FTW_SCHEDULER_INTERVAL`, 60 seconds, how long `Scheduler.run` waits between two ticks ([scheduler](scheduler.md#the-scheduler)).
 
 `FTW_DB_PATH` and `FTW_LOG_LEVEL` are not numbers and are read where they were, by `SqliteMetadataStore` and `setup_logging()`: an argument wins there too.
 

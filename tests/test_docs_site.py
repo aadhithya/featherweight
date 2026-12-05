@@ -25,7 +25,8 @@ def test_the_reference_lists_the_modules_of_the_package_and_the_public_names_com
     assert {"runner", "models", "observers", "otel", "adapters.agui", "adapters.vercel", "sse"} <= set(modules)
     assert "adapters" not in modules and modules == sorted(modules)
     for module in modules:
-        assert (ROOT / "src" / "featherweight" / f"{module.replace('.', '/')}.py").exists(), module
+        path = ROOT / "src" / "featherweight" / module.replace(".", "/")
+        assert path.with_suffix(".py").exists() or (path / "__init__.py").exists(), module  # a module or a package
 
 
 def test_every_page_of_the_guides_the_specs_and_the_recipes_is_in_the_navigation():

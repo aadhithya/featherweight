@@ -473,6 +473,14 @@ wheels = [
 ]
 
 [[package]]
+name = "cronsim"
+version = "2.9"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/84/8e/954a8bfd82ce74157bbcf9f5510152f0f3d3927eed7923e016b97eee6099/cronsim-2.9-py3-none-any.whl", hash = "sha256:fcee664c9a206ac06913d8fc4b41b5fc1bd9c38b8242b0d5cb14d21f142b8bda", size = 14605, upload-time = "2026-11-23T08:30:36.143Z" },
+]
+
+[[package]]
 name = "cryptography"
 version = "50.0.2"
 source = { registry = "https://pypi.org/simple" }
@@ -597,6 +605,7 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "cronsim" },
     { name = "langchain-anthropic" },
     { name = "langchain-mcp-adapters" },
     { name = "langchain-openai" },
@@ -620,10 +629,14 @@ postgres = [
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
 ]
+scheduler = [
+    { name = "cronsim" },
+]
 
 [package.dev-dependencies]
 dev = [
     { name = "coverage" },
+    { name = "cronsim" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "langchain-anthropic" },
@@ -650,7 +663,8 @@ docs = [
 requires-dist = [
     { name = "ag-ui-protocol", specifier = ">=1.0" },
     { name = "aiosqlite" },
-    { name = "featherweight", extras = ["mcp", "anthropic", "openai", "postgres", "otel"], marker = "extra == 'all'" },
+    { name = "cronsim", marker = "extra == 'scheduler'", specifier = ">=2.9" },
+    { name = "featherweight", extras = ["mcp", "anthropic", "openai", "postgres", "otel", "scheduler"], marker = "extra == 'all'" },
     { name = "jsonschema" },
     { name = "langchain" },
     { name = "langchain-anthropic", marker = "extra == 'anthropic'", specifier = ">=1.7" },
@@ -664,11 +678,12 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2" },
     { name = "pyyaml" },
 ]
-provides-extras = ["mcp", "anthropic", "openai", "postgres", "otel", "all"]
+provides-extras = ["mcp", "anthropic", "openai", "postgres", "otel", "scheduler", "all"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "coverage", specifier = ">=7.10" },
+    { name = "cronsim", specifier = ">=2.9" },
     { name = "fastapi", specifier = ">=0.165.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "langchain-anthropic", specifier = ">=1.7" },

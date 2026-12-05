@@ -55,6 +55,7 @@ SUITES: dict[str, dict[str, str]] = {
     "jobs": {
         "Jobs and results": "jobs final_status job_class job_context job_decorator job_timeout job_observers results resume",
         "Workers and queues": "worker worker_failures takeover queue job_lease jobs_lookup trigger_worker",
+        "Scheduler": "scheduler scheduler_timing",
         "Client and events": "client events trigger stuck",
         "Background jobs": "background_jobs background_events background_results",
     },
@@ -82,7 +83,10 @@ SOURCES: dict[str, str] = {
         "observers otel log testing"
     ),
     "tools": "tools registry search discovery mcp mcp_connections mcp_tools skills",
-    "jobs": "jobs results queue worker client events sse background",
+    "jobs": (
+        "jobs results queue worker client events sse background scheduler/__init__ scheduler/core scheduler/timing "
+        "scheduler/stored scheduler/sqlite scheduler/postgres"
+    ),
     "chat": "streaming stream_events messages adapters/__init__ adapters/agui adapters/vercel adapters/errors",
 }
 

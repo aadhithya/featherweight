@@ -8,7 +8,9 @@ import inspect
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel
 
 from featherweight.db import (
     AttemptFinish,
@@ -21,6 +23,7 @@ from featherweight.db import (
     StuckReason,
 )
 from featherweight.fingerprint import json_input_hash
+from featherweight.jobs import Job, JobContext, as_job
 from featherweight.models import Status
 from featherweight.observers import (
     AttemptEnd,
@@ -38,6 +41,9 @@ from featherweight.observers import (
 )
 from featherweight.queue import Delivery, JobMessage, JobQueue
 from featherweight.results import ResultKey, ResultStore
+
+if TYPE_CHECKING:  # the scheduler is imported only by the kit that checks it
+    from featherweight.scheduler import DueSchedule, ScheduleStore
 
 
 def _hash(text: str) -> str:
@@ -1492,6 +1498,153 @@ async def check_queue(make_queue: Callable[[float], JobQueue | Awaitable[JobQueu
     assert sorted(seen) == sorted(f"job-{n}" for n in range(40)), (
         "many concurrent enqueues must each be delivered exactly once"
     )
+
+
+class _ScheduleKitInput(BaseModel):
+    text: str
+    number: int = 0
+
+
+class _ScheduleKitJob(Job):
+    name = "schedule_kit"
+    version = "1"
+    input_model = _ScheduleKitInput
+    output_model = _ScheduleKitInput
+
+    async def run(self, ctx: JobContext, input: _ScheduleKitInput) -> _ScheduleKitInput:
+        return input
+
+
+async def check_schedule_store(
+    make_store: "Callable[[list[DueSchedule]], ScheduleStore | Awaitable[ScheduleStore]]",
+    break_schedule: Callable[[Any, str], Any] | None = None,
+) -> None:
+    """Run the `ScheduleStore` contract against a store. `make_store(schedules)` (it may be async) returns a fresh store that is
+    **open** and holds exactly these `DueSchedule`s, none of them paused; the kit closes it. All have the same job, which has a
+    name for a store that keeps names, and no identity. `break_schedule(store, schedule_id)` (it may be async) spoils the stored
+    row of one, for example by giving it a job name that nothing knows: with it the kit checks that a broken row hides no other.
+    Raises `AssertionError` that says which rule a store breaks. Needs the `scheduler` extra.
+
+        async def test_my_store():
+            await check_schedule_store(make_store, break_schedule)
+    """
+    from featherweight.scheduler import DueSchedule, Every
+
+    start = datetime(2020, 1, 1, 8, 0, tzinfo=UTC)
+    now = start + timedelta(days=10)
+    later = start + timedelta(days=20)
+
+    def schedule(schedule_id: str, day: int, **changes: Any) -> DueSchedule:
+        values: dict[str, Any] = {
+            "id": schedule_id,
+            "job": _ScheduleKitJob,
+            "input": _ScheduleKitInput(text="héllo", number=day),
+            "timezone": "Europe/London",
+            "next_due": start + timedelta(days=day),
+            "cron": "0 8 * * *",
+            **changes,
+        }
+        return DueSchedule(**values)
+
+    # made in an order that is neither that of the ids nor that of the times
+    given = [
+        schedule(
+            "kit-b",
+            2,
+            cron=None,
+            every=Every(days=1),
+            start_at=start,
+            timezone="Asia/Kolkata",
+            last_job_id="job-before",
+            skip_if_running=False,
+            max_late=timedelta(minutes=30),
+        ),
+        schedule("kit-future", 15),
+        schedule("kit-c", 1),
+        schedule("kit-a", 3),
+    ]
+
+    @contextlib.asynccontextmanager
+    async def fresh() -> AsyncGenerator[Any]:
+        made = make_store(list(given))
+        store = await made if isinstance(made, Awaitable) else made
+        try:
+            yield store
+        finally:
+            await store.close()
+
+    def ids(found: "list[DueSchedule]") -> list[str]:
+        return [item.id for item in found]
+
+    def fields(item: "DueSchedule") -> dict[str, Any]:
+        values = {name: getattr(item, name) for name in type(item).model_fields}
+        values["job"] = as_job(item.job).name
+        values["input"] = item.input.model_dump(mode="json")
+        return values
+
+    async with fresh() as store:
+        found = await store.due(now, 10)
+        assert ids(found) == ["kit-c", "kit-b", "kit-a"], (
+            f"due returns the schedules with next_due <= now, the longest due first, and no other: got {ids(found)}"
+        )
+        assert ids(await store.due(now, 2)) == ["kit-c", "kit-b"], "due returns at most `limit`, the longest due"
+        assert await store.due(start, 10) == [], "a schedule whose next_due is after now is not due"
+        assert ids(await store.due(start + timedelta(days=1), 10)) == ["kit-c"], "next_due equal to now is due"
+        expected = {item.id: item for item in given}
+        for item in found:
+            assert fields(item) == fields(expected[item.id]), (
+                f"due returns a schedule as it was stored: got {fields(item)}, stored {fields(expected[item.id])}"
+            )
+
+        was, moved = expected["kit-c"].next_due, later
+        assert await store.advance("kit-c", was - timedelta(seconds=1), moved, "job-1") is False, (
+            "advance returns False when next_due is not the expected one"
+        )
+        assert ids(await store.due(now, 10)) == ["kit-c", "kit-b", "kit-a"], "a refused advance changes nothing"
+        assert await store.advance("kit-c", was, moved, "job-1") is True, "advance returns True when it moved it"
+        assert ids(await store.due(now, 10)) == ["kit-b", "kit-a"], "a schedule that was advanced is no longer due"
+        assert await store.advance("kit-c", was, moved + timedelta(days=1), "job-2") is False, (
+            "advance works once for one expected time"
+        )
+        after = {item.id: item for item in await store.due(later, 10)}
+        assert after["kit-c"].next_due == moved and after["kit-c"].last_job_id == "job-1", (
+            "advance sets next_due, and job_id becomes last_job_id"
+        )
+        assert await store.advance("kit-c", moved, moved + timedelta(days=1), None) is True
+        after = {item.id: item for item in await store.due(later + timedelta(days=1), 10)}
+        assert after["kit-c"].last_job_id == "job-1", "advance with job_id=None leaves last_job_id as it is"
+        assert await store.advance("kit-no-such", was, moved, None) is False, (
+            "advance returns False for a schedule that does not exist"
+        )
+
+    async with fresh() as store:
+        was = expected["kit-c"].next_due
+        results = await _together(
+            "advance is atomic", *(store.advance("kit-c", was, later, f"job-{n}") for n in range(8))
+        )
+        assert sorted(results) == [False] * 7 + [True], (
+            f"of calls made together with one expected time, exactly one advances: got {results}"
+        )
+        kept = {item.id: item for item in await store.due(later, 10)}["kit-c"].last_job_id
+        assert kept == f"job-{results.index(True)}", "last_job_id is that of the call that advanced"
+
+    if break_schedule is None:
+        return
+    for limit, wanted in ((10, ["kit-b", "kit-a"]), (1, ["kit-b"])):
+        async with fresh() as store:
+            spoiled = break_schedule(store, "kit-c")  # the one at the front
+            if isinstance(spoiled, Awaitable):
+                await spoiled
+            for _ in range(2):
+                try:
+                    found = await store.due(now, limit)
+                except Exception as exc:
+                    raise AssertionError(
+                        f"a broken schedule must not make due fail: {type(exc).__name__}: {exc}"
+                    ) from exc
+                assert ids(found) == wanted, (
+                    f"a broken schedule must not hide the others: due(limit={limit}) gave {ids(found)}"
+                )
 
 
 class _RecordingScope(Scope):
