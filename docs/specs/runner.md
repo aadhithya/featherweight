@@ -6,6 +6,7 @@ code is [runner.py](../../src/featherweight/runner.py).
 
 - [Goal](#goal)
 - [Running](#running)
+- [Groups](#groups) (designed, not built)
 - [The result](#the-result)
 - [Attempts and retries](#attempts-and-retries)
 - [Concurrency](#concurrency)
@@ -74,6 +75,65 @@ could also overlap with its next execution, and the same work would be paid for 
 
 Not taken: a `FAILED` result for the run that raised (a failing run log is not the agent's failure); waiting for the runs in progress to finish (they would go on
 spending while the database may be down); `asyncio.TaskGroup` (it raises an `ExceptionGroup`, so a caller would no longer see the database's own error).
+
+## Groups
+
+**Designed, not built** (decided 2026-12-05). Until it is built, the rest of this page and the other specs describe what the code does. It is a breaking change.
+
+**The problem.** `job_id` means two things. It is the id of a job: it has a status, events and resume (`submit`, `trigger`, `run_job`, a background job). It is also what a caller passes to `run`,
+`run_many` or `stream` to keep runs together, for which they make a row with `db.create_job`. That row is never run, has no `job_hash` and stays `INIT` for ever, so whatever reads the jobs has to
+tell the two apart ([stuck jobs](submitted-jobs.md#stuck-jobs) first). They are separated before more is built on the table.
+
+**One name, one meaning.** A `job_id` is a job's. A `group_id` is the application's.
+
+```python
+result = await runner.run(AgentClass, agent_input, group_id="incident-42")
+results = await runner.run_many(AgentClass, inputs, group_id="incident-42")
+run = runner.stream(Support, chat_input, group_id="support-17")
+```
+
+- `run`, `run_many` and `stream` take `group_id: str | None = None`. **They no longer take `job_id`.** A run made with them is in no job.
+- **A group is a label on runs:** a string the application chooses. It has no row and no status, and nothing is created first.
+- **A launched agent has its parent's group.** Tools read it ([the run context](tools.md#the-run-context)).
+- Every attempt of a grouped run records it, and the runs of a group are listed by it ([persistence](persistence.md#groups)).
+
+**A group gives nothing else.**
+
+- **No resume.** Nothing of a grouped run is kept, and nothing is reused. Resume is a job's: only a run of a job at depth 1 is looked up, as now. A function that needs it becomes a job (`@job`) and runs
+  with `run_job`, in the same process.
+- **No identity rule.** The runs of a group may be for different identities, and a group is not a permission boundary: who may use a group, and who may see its runs, is the application's check.
+- **Jobs are not in a group.** `run_job`, `submit` and `trigger` take no `group_id`, and the runs of a job have none. The background jobs that a group's runs started can still be listed
+  ([the jobs of a group](background-jobs.md#the-jobs-of-a-group)).
+
+**In a job,** the agents run through the [job's context](submitted-jobs.md#what-a-jobs-context-gives), which no longer gives the runner. Code in a job that calls `run` on a runner it got from somewhere
+else makes a run that is in no job, as a call without `job_id` does today. The guide says so; nothing checks it.
+
+**Decisions.**
+
+- **Not taken: keep `job_id` and mark what each row is.** The two meanings stay.
+- **Not taken: remove `job_id` and add nothing.** A plain pipeline could be grouped only by becoming a job, with its input and output models, which is too much for a prototype; and the sub-agents of a
+  plain run could no longer be listed through the `Database`.
+- **Not taken, for now: resume arguments on `run`.** The results would be kept under a group, and their key has no identity. It can be added later without breaking a caller.
+- **Not taken: a one-identity rule for groups.** `identity_hash` covers the class name and every field that is not excluded, so a long conversation would be refused after any change to its
+  identity, such as a release that adds a field.
+- **Accepted:** a plain function cannot be resumed.
+
+**Taken while writing this, to confirm.**
+
+- `group_id` is not filled from `ChatInput.thread_id` ([streaming](streaming.md#the-run-log)).
+- The guards of a job's context raise `RuntimeError`, and `stream` checks at the call and when its loop starts. The context has no forwarder for `cancel`, `aclose` or `background_message`
+  ([the job's context](submitted-jobs.md#what-a-jobs-context-gives)).
+- `JobRecord` holds the trigger's fields too, so both insert methods take it. `list_jobs` returns the oldest first and has no limit ([persistence](persistence.md#groups)).
+- `gen_ai.conversation.id` goes on all three kinds of span of a streamed turn ([observability](observability.md#groups-and-conversations)).
+
+**Open.**
+
+- **What a `group_id` may be:** whether it may be empty, and how long.
+- **A tool that starts a run inside a job.** Today it can pass `job_id=runtime.context.job_id`. After this it has no way to put that run in the job. (Outside a job it passes
+  `group_id=runtime.context.group_id`.)
+- **The one-identity check of a job.** `run_job` and `submit` give a job one identity by construction, so whether the check and `job_has_other_identity` are still needed.
+- **Rows made by hand before the change** stay `INIT` in a database, and [stuck jobs](submitted-jobs.md#stuck-jobs) would list them. Suggested: that list also requires a `job_hash`, which `submit`, `trigger`,
+  `run_job` and a background job record and a row made by hand does not have.
 
 ## The result
 

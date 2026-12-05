@@ -76,6 +76,34 @@ class Summarise(Job):
 - **`run_job`** runs a `Job` class in your process, with the same code as the worker ([running a job
   class](jobs.md#running-a-job-class)). A job whose task is cancelled is `CANCELLED`.
 
+### What a job's context gives
+
+**Designed, not built** (decided 2026-12-05). It replaces "`JobContext` gives `runner`" above. A breaking change.
+
+| `JobContext` | |
+|---|---|
+| `job_id`, `identity` | As now |
+| `run(...)`, `run_many(...)` | As now: a run in this job, with its identity |
+| `stream(agent, chat_input)` | New: a streaming run in this job, with its identity. As any streaming run, it is not reused by a resume |
+| `db` | New, read-only: the runner's `Database` |
+| `results` | New, read-only: the runner's `ResultStore`, or `None` |
+
+- **The runner is not given.** `run` takes no `job_id` any more ([groups](runner.md#groups)), so a run started through the runner from a job would look like part of the job and not be.
+- **No forwarders for `cancel`, `aclose` or `background_message`.** Code that needs them gets the runner from the application. A job's code can no longer call `run_job(ctx.runner, ...)`.
+- A context is still built with `JobContext(runner=..., job_id=..., identity=...)`, as a test does.
+- **Not taken: a runner bound to the job,** a shallow copy of the runner. It would keep everything without forwarders, but whatever the runner replaces after it is made would differ between the two
+  copies without anyone noticing. A forwarder that is missing is noticed at once.
+
+**A context that is kept and used later** would file runs under its old job, with that job's identity, and nothing would say so. This is true today. `run`, `run_many` and `stream` of a context raise
+`RuntimeError`:
+
+1. **once the execution it was made for is over** (success, failure or cancellation);
+2. **when the calling code runs in another job.** A "current job" context variable, set where a job is run (`execute_job`, so `run_job` and the worker alike), says which that is. A worker runs several
+   jobs at once, so the old job may still be going.
+
+`stream` checks at the call and again when its loop starts. `db` and `results` are not guarded: they are the application's own objects and carry no job. A run that is already in progress when the job
+ends carries on. A context that was built by hand has no execution, so only the second rule can apply to it, and only inside a running job.
+
 ## The queue
 
 `JobQueue` is an **abstract class** that connects a client to a worker:
