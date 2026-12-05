@@ -12,6 +12,7 @@ link here: [the runner](runner.md) (attempts and retries), [jobs](jobs.md), [sub
 - [The units](#the-units)
 - [How they nest](#how-they-nest)
 - [Cases](#cases)
+- [Groups](#groups) (designed, not built)
 - [Where each unit appears](#where-each-unit-appears)
 - [The rename](#the-rename)
 - [What does not change](#what-does-not-change)
@@ -62,6 +63,11 @@ job ── one or more executions (a takeover, or a requeue after a shutdown, ma
 - **A background job** is a job of its own, started by an attempt of the agent that listed it: its `parent_attempt_id` is that attempt. Its runs are those of any job.
 - **A takeover** is another execution of the same job. The runs of the earlier executions are looked up by it (`job_execution` below the current one), as before.
 - **A resume** is a new job that points to an old one (`resumed_from`) and reuses its steps, for the same agent, input and identity.
+
+## Groups
+
+**Designed, not built** (decided 2026-12-05). **A group is not a unit of work.** It is a label that the application puts on runs that are in no job, to list them together. Its word is "group" and its id is `group_id`. A `job_id`
+is only ever the id of a job. The rules are in [the runner](runner.md#groups).
 
 ## Where each unit appears
 

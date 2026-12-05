@@ -6,6 +6,7 @@ code is [runner.py](../../src/featherweight/runner.py).
 
 - [Goal](#goal)
 - [Running](#running)
+- [Groups](#groups) (designed, not built)
 - [The result](#the-result)
 - [Attempts and retries](#attempts-and-retries)
 - [Concurrency](#concurrency)
@@ -74,6 +75,57 @@ could also overlap with its next execution, and the same work would be paid for 
 
 Not taken: a `FAILED` result for the run that raised (a failing run log is not the agent's failure); waiting for the runs in progress to finish (they would go on
 spending while the database may be down); `asyncio.TaskGroup` (it raises an `ExceptionGroup`, so a caller would no longer see the database's own error).
+
+## Groups
+
+**Designed, not built** (decided 2026-12-05). Until it is built, the rest of this page and the other specs describe what the code does. It is a breaking change.
+
+**The problem.** `job_id` means two things. It is the id of a job: it has a status, events and resume (`submit`, `trigger`, `run_job`, a background job). It is also what a caller passes to `run`,
+`run_many` or `stream` to keep runs together, for which they make a row with `db.create_job`. That row is never run, has no `job_hash` and stays `INIT` for ever, so whatever reads the jobs has to
+tell the two apart ([stuck jobs](submitted-jobs.md#stuck-jobs) first). They are separated before more is built on the table.
+
+**One name, one meaning.** A `job_id` is a job's. A `group_id` is the application's.
+
+```python
+result = await runner.run(AgentClass, agent_input, group_id="incident-42")
+results = await runner.run_many(AgentClass, inputs, group_id="incident-42")
+run = runner.stream(Support, chat_input, group_id="support-17")
+```
+
+- `run`, `run_many` and `stream` take `group_id: str | None = None`. **They no longer take `job_id`.** A run made with them is in no job.
+- **A group is a label on runs:** a string the application chooses, at most 512 bytes (UTF-8), the limit of a trigger's `source` and `id`; an empty or longer string is refused (`ValueError`), and `None` is no group. It has no row and no status, and nothing is created first.
+- **A launched agent has its parent's group.** Tools read it ([the run context](tools.md#the-run-context)). A tool that starts a run itself, outside a job, passes
+  `group_id=runtime.context.group_id` to keep the group.
+- Every attempt of a grouped run records it, and the runs of a group are listed by it ([persistence](persistence.md#groups)).
+- **The [log lines](#logging) that carry `job_id` for a run carry `group_id` beside it,** so a pipeline can be followed. It is logged as given, so the guide says to put no personal data in it.
+
+**A group gives nothing else.**
+
+- **No resume.** Nothing of a grouped run is kept, and nothing is reused. Resume is a job's: only a run of a job at depth 1 is looked up, as now. A function that needs it becomes a job (`@job`) and runs
+  with `run_job`, in the same process. The guide says to use a job when work has to be kept and resumed; a call outside a job is not only for prototypes (a request handler and a chat are such calls).
+- **No identity rule.** The runs of a group may be for different identities, and a group is not a permission boundary: who may use a group, and who may see its runs, is the application's check.
+- **Jobs are not in a group,** for now. `run_job`, `submit` and `trigger` take no `group_id`, and the runs of a job have none (this may change: `job_id`, not the lack of a group, says that code is in a job). The background jobs that a group's runs started can still be listed
+  ([the jobs of a group](background-jobs.md#the-jobs-of-a-group)).
+
+**In a job,** the agents run through the [job's context](submitted-jobs.md#what-a-jobs-context-gives), which no longer gives the runner. Code in a job that calls `run` on a runner it got from somewhere
+else makes a run that is in no job, as a call without `job_id` does today. The guide says so; nothing checks it.
+
+**Decisions.**
+
+- **Not taken: keep `job_id` and mark what each row is.** The two meanings stay.
+- **Not taken: remove `job_id` and add nothing.** A plain pipeline could be grouped only by becoming a job, with its input and output models, which is too much for a prototype; and the sub-agents of a
+  plain run could no longer be listed through the `Database`.
+- **Not taken, for now: resume arguments on `run`.** The results would be kept under a group, and their key has no identity. It can be added later without breaking a caller.
+- **Not taken: a one-identity rule for groups.** `identity_hash` covers the class name and every field that is not excluded, so a long conversation would be refused after any change to its
+  identity, such as a release that adds a field.
+- **Accepted:** a plain function cannot be resumed.
+- **Accepted:** rows made by hand before the change stay `INIT`, and [stuck jobs](submitted-jobs.md#stuck-jobs) lists them.
+- **Accepted: a run that a tool starts itself is not part of the job.** A tool gets a `RunContext`, not the job's context, so it can only use a runner from the application's own code, and nothing files
+  that run under the job. `subagents` is the way to run an agent as part of the job, and there is one way, not two. Today such a run can pass `job_id=runtime.context.job_id`, and in a resumable job it
+  is then a step that a resume reuses; after the change it runs again. In traces it is under the calling attempt when the tool's runner has the `OTelObserver` (without `ftw.job.id`); the run log has no
+  link, so a tool that needs one keeps `result.run_id`.
+- **The one-identity check of a job stays.** A job's context gives every run the job's identity, but a [second message](submitted-jobs.md#a-second-message) can still take a job over with
+  another one.
 
 ## The result
 

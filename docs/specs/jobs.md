@@ -30,7 +30,8 @@ process or on a worker. `run_job(runner, job, input, *, job_id=None, resume_from
 
 1. creates the job (or uses `job_id`, which must exist), with the job's name, version, hash and the hash of the input, and starts it
    (`start_job`, the same compare-and-set step as a worker's), so it is `RUNNING`;
-2. runs `job.run(ctx, input)`, where the `JobContext` holds the runner and the job's id;
+2. runs `job.run(ctx, input)`, where the `JobContext` holds the runner and the job's id (designed to change:
+   [what a job's context gives](submitted-jobs.md#what-a-jobs-context-gives));
 3. writes the output through the runner's result store, if it has one, and marks the job `SUCCESS`, or `FAILED` with the error; it
    returns a `JobOutcome` (`job_id`, `status`, `result` (the output model) on success, `error` on failure).
 
@@ -102,6 +103,8 @@ cannot be fingerprinted in a way that means anything (closures, imports, everyth
 the version and the two models. The code release is the user's, as the OpenTelemetry resource attribute `service.version`.
 
 ## Resuming a job
+
+Designed, not built: resume stays a feature of jobs only, and a function that is not a job loses it ([groups](runner.md#groups)).
 
 A resume is the user running a job that **ended** again, as a **new** job. (A job that did not end, because its worker died, is taken over by another worker as the **same** job: [several workers](submitted-jobs.md#several-workers). Both reuse finished steps with the mechanism below.)
 

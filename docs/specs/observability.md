@@ -161,6 +161,15 @@ no release and no schema URL yet, so they will change.
 - The extra pins `opentelemetry-api` to a range. We use the attribute names as strings, so we do not depend on the package that
   carries the constants.
 
+## Groups and conversations
+
+**Designed, not built** (decided 2026-12-05).
+
+- The records of an attempt and of a reused step have **`group_id`** ([groups](runner.md#groups)), and `OTelObserver` puts it on their spans as **`ftw.group.id`**. It is our attribute, not
+  `gen_ai.conversation.id`, because a group is not always a conversation, and no convention that was found names a group of runs.
+- **A streaming run whose client named a `thread_id`** also gets **`gen_ai.conversation.id`**, on the spans of the turn (`invoke_agent`, `chat` and `execute_tool`), so `AttemptStart` carries the thread id.
+  The id the runner makes up for the protocol when none was named is never used: the conventions say not to fall back to a new one. This is missing today, and does not depend on groups.
+
 ## Your own spans
 
 A span around your own code is yours. You use the OpenTelemetry API directly:

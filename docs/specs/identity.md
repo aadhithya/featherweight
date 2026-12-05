@@ -91,6 +91,7 @@ result = await runner.run(Summarise, summarise_input, identity=teacher)
 - **A run refuses an identity that is not its job's.** When a run has a `job_id` and the job already has a run with another identity (or with none, and this one has one, or the reverse), the runner raises
   `ValueError` ("a job is for one identity") before anything is written, naming no identity value. `run` and `run_many` check at the call; `stream` is not `async`, so it checks when the loop starts, where it also
   raises for a `job_id` that does not exist. A run with no `job_id` is not checked. It is a guard against a mistake, not a security boundary: two first runs of one job with different identities at the same instant can both pass.
+  Designed, not built: `run`, `run_many` and `stream` will take no `job_id`, and a [group](runner.md#groups) has **no** identity rule.
 - **The worker's type must be one its runner accepts.** The worker rebuilds the identity from the message with its type and gives it to the run, so every model of the worker's type must be a model of
   the runner's (or a subclass of one), and if the worker allows no identity, so must the runner. `JobWorker` raises `TypeError` when it is built, naming both types, if not: otherwise every job that runs an
   agent would fail at its first `ctx.run`. The two types need not be equal: a worker for `Teacher` over a runner of `Teacher | None` is fine (the runner also serves runs in the process that have none),
