@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, ValidationError
 from featherweight import JobClient, Trigger
 from featherweight.jobs import Job, JobContext
 from featherweight.models import Status
+from featherweight.postgres import PostgresMetadataStore
 from featherweight.scheduler import (
     DueSchedule,
     Every,
@@ -29,6 +30,7 @@ from featherweight.scheduler import (
     next_run,
 )
 from featherweight.scheduler.core import BATCH
+from featherweight.sqlite import SqliteMetadataStore
 from featherweight.testing import MemoryQueue, check_schedule_store
 
 URL = os.environ.get("FTW_TEST_POSTGRES_URL")
@@ -302,6 +304,19 @@ async def test_a_database_in_memory():
     async with SqliteScheduleStore(":memory:", jobs=[Shout]) as store:
         await save(store)
         assert len(await store.list()) == 1
+
+
+async def test_a_store_can_share_the_place_of_the_run_log(stores, queue):
+    """The same sqlite file, or the same Postgres schema: each has tables and migrations of its own."""
+    if stores.kind == "sqlite":
+        run_log: Any = SqliteMetadataStore(stores.path)
+    else:
+        run_log = PostgresMetadataStore(URL, schema=stores.schema)
+    async with run_log:
+        store = await stores()
+        row = await save(store)
+        await Scheduler(store, JobClient(run_log, queue)).tick(now=row.next_due)
+        assert (await run_log.get_job(queue.sent[0].job_id)).trigger_id == "s"
 
 
 # the scheduler
