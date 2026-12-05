@@ -118,6 +118,10 @@ else makes a run that is in no job, as a call without `job_id` does today. The g
   identity, such as a release that adds a field.
 - **Accepted:** a plain function cannot be resumed.
 - **Accepted:** rows made by hand before the change stay `INIT`, and [stuck jobs](submitted-jobs.md#stuck-jobs) lists them.
+- **Accepted: a run that a tool starts itself is not part of the job.** A tool gets a `RunContext`, not the job's context, so it can only use a runner from the application's own code, and nothing files
+  that run under the job. `subagents` is the way to run an agent as part of the job, and there is one way, not two. Today such a run can pass `job_id=runtime.context.job_id`, and in a resumable job it
+  is then a step that a resume reuses; after the change it runs again. In traces it is under the calling attempt when the tool's runner has the `OTelObserver` (without `ftw.job.id`); the run log has no
+  link, so a tool that needs one keeps `result.run_id`.
 - **The one-identity check of a job stays.** A job's context gives every run the job's identity, but a [second message](submitted-jobs.md#a-second-message) can still take a job over with
   another one.
 
@@ -128,11 +132,6 @@ else makes a run that is in no job, as a call without `job_id` does today. The g
   ([the job's context](submitted-jobs.md#what-a-jobs-context-gives)).
 - `JobRecord` holds the trigger's fields too, so both insert methods take it. `list_jobs` returns the oldest first and has no limit ([persistence](persistence.md#groups)).
 - `gen_ai.conversation.id` goes on all three kinds of span of a streamed turn ([observability](observability.md#groups-and-conversations)).
-
-**Open.**
-
-- **A tool that starts a run inside a job.** Today it can pass `job_id=runtime.context.job_id`. After this it has no way to put that run in the job. (Outside a job it passes
-  `group_id=runtime.context.group_id`.)
 
 ## The result
 
