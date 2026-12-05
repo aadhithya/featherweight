@@ -65,7 +65,7 @@ In `featherweight.tools`. All return text, never raise, and the model can read w
 
 A tool that needs the job declares `runtime: ToolRuntime[RunContext]`. Langchain fills it in and hides it from
 the model, so the model never passes a job id. `RunContext` has `job_id`, `run_id` (the run it is called in), `attempt_id` (the attempt that is
-running) and `identity`: who the run is for, if the application gave one. (Designed, not built: also `group_id`, the [group](runner.md#groups) of a run that is in no job, `None` inside a job.) `RunContext` is generic in the identity,
+running) and `identity`: who the run is for, if the application gave one. (Designed, not built: also `group_id`, the [group](runner.md#groups) of a run that is in no job. It is `None` inside a job today, which may change: `job_id` is what says that code is in a job.) `RunContext` is generic in the identity,
 so a tool declares `ToolRuntime[RunContext[Teacher]]` and reads `runtime.context.identity`. The [identity spec](identity.md#how-tools-read-it) owns it.
 
 The shared MCP tools cannot take a `RunContext`, because one tool object serves many attempts. They read

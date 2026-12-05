@@ -85,8 +85,8 @@ class Summarise(Job):
 | `job_id`, `identity` | As now |
 | `run(...)`, `run_many(...)` | As now: a run in this job, with its identity |
 | `stream(agent, chat_input)` | New: a streaming run in this job, with its identity. As any streaming run, it is not reused by a resume |
-| `db` | New, read-only: the runner's `Database` |
-| `results` | New, read-only: the runner's `ResultStore`, or `None` |
+| `db` | New: the runner's `Database`. A property: it cannot be replaced |
+| `results` | New: the runner's `ResultStore`, or `None`. A property too |
 | `cancel(run_id)` | New: `runner.cancel`, as it is: it stops any streaming run of the runner with that id, of this job or not |
 | `background_message(job_id)` | New: `runner.background_message`, as it is |
 
@@ -100,8 +100,8 @@ class Summarise(Job):
 `RuntimeError`:
 
 1. **once the execution it was made for is over** (success, failure or cancellation);
-2. **when the calling code runs in another job.** A "current job" context variable, set where a job is run (`execute_job`, so `run_job` and the worker alike), says which that is. A worker runs several
-   jobs at once, so the old job may still be going.
+2. **when the calling code runs in another job.** The context variable that `execute_job` already sets for the job it runs (`CURRENT_JOB_EXECUTION`, so for `run_job` and the worker alike) says which that
+   is. A worker runs several jobs at once, so the old job may still be going.
 
 `stream` checks at the call and again when its loop starts. `db`, `results`, `cancel` and `background_message` are not guarded: they start no run, so nothing is filed under a job. A run that is already in progress when the job
 ends carries on. A context that was built by hand has no execution, so only the second rule can apply to it, and only inside a running job.

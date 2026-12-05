@@ -144,7 +144,7 @@ created at once; jobs started while they are asked to cancel; and a call that fa
 
 - **`attempts.group_id`** (`text`, null), with an index. `AttemptRecord` and `AttemptRow` have `group_id`.
 - **`list_attempts(group_id=...)`**: the attempts that carry the group, in the order they were made.
-- **`list_jobs(group_id=...)`**: the `JobRow`s of [the jobs of a group](background-jobs.md#the-jobs-of-a-group), oldest first. It needs an index on `jobs.parent_attempt_id`.
+- **`list_jobs(group_id=...)`**: the `JobRow`s of [the jobs of a group](background-jobs.md#the-jobs-of-a-group), all of them, oldest first. No paging: a limit can be added later. It needs an index on `jobs.parent_attempt_id`.
 - **`insert_job` and `insert_or_find_job` take one `JobRecord`**, a frozen model, as `create_attempt` takes an `AttemptRecord`, in place of separate arguments. It holds what the two take now
   (`job_id`, `name`, `resumed_from`, `resumable`, `job_version`, `job_hash`, `input_hash`, `parent_attempt_id`, `trigger_source`, `trigger_id`, `scheduled_for`; those that do not apply are `None`).
   `create_job` and `create_or_find_job`, which callers use, do not change. The reason: a field added later changes no signature of a database someone wrote.

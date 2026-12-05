@@ -93,16 +93,17 @@ run = runner.stream(Support, chat_input, group_id="support-17")
 ```
 
 - `run`, `run_many` and `stream` take `group_id: str | None = None`. **They no longer take `job_id`.** A run made with them is in no job.
-- **A group is a label on runs:** a string the application chooses, at most 512 bytes (UTF-8), the limit of a trigger's `source` and `id`; an empty string is refused (`ValueError`), and `None` is no group. It has no row and no status, and nothing is created first.
-- **A launched agent has its parent's group.** Tools read it ([the run context](tools.md#the-run-context)).
+- **A group is a label on runs:** a string the application chooses, at most 512 bytes (UTF-8), the limit of a trigger's `source` and `id`; an empty or longer string is refused (`ValueError`), and `None` is no group. It has no row and no status, and nothing is created first.
+- **A launched agent has its parent's group.** Tools read it ([the run context](tools.md#the-run-context)). A tool that starts a run itself, outside a job, passes
+  `group_id=runtime.context.group_id` to keep the group.
 - Every attempt of a grouped run records it, and the runs of a group are listed by it ([persistence](persistence.md#groups)).
 
 **A group gives nothing else.**
 
 - **No resume.** Nothing of a grouped run is kept, and nothing is reused. Resume is a job's: only a run of a job at depth 1 is looked up, as now. A function that needs it becomes a job (`@job`) and runs
-  with `run_job`, in the same process.
+  with `run_job`, in the same process. The guide says to use a job when work has to be kept and resumed; a call outside a job is not only for prototypes (a request handler and a chat are such calls).
 - **No identity rule.** The runs of a group may be for different identities, and a group is not a permission boundary: who may use a group, and who may see its runs, is the application's check.
-- **Jobs are not in a group.** `run_job`, `submit` and `trigger` take no `group_id`, and the runs of a job have none. The background jobs that a group's runs started can still be listed
+- **Jobs are not in a group,** for now. `run_job`, `submit` and `trigger` take no `group_id`, and the runs of a job have none (this may change: `job_id`, not the lack of a group, says that code is in a job). The background jobs that a group's runs started can still be listed
   ([the jobs of a group](background-jobs.md#the-jobs-of-a-group)).
 
 **In a job,** the agents run through the [job's context](submitted-jobs.md#what-a-jobs-context-gives), which no longer gives the runner. Code in a job that calls `run` on a runner it got from somewhere
