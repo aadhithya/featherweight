@@ -93,7 +93,7 @@ run = runner.stream(Support, chat_input, group_id="support-17")
 ```
 
 - `run`, `run_many` and `stream` take `group_id: str | None = None`. **They no longer take `job_id`.** A run made with them is in no job.
-- **A group is a label on runs:** a string the application chooses, at most 512 bytes (UTF-8), the limit of a trigger's `source` and `id`. It has no row and no status, and nothing is created first.
+- **A group is a label on runs:** a string the application chooses, at most 512 bytes (UTF-8), the limit of a trigger's `source` and `id`; an empty string is refused (`ValueError`), and `None` is no group. It has no row and no status, and nothing is created first.
 - **A launched agent has its parent's group.** Tools read it ([the run context](tools.md#the-run-context)).
 - Every attempt of a grouped run records it, and the runs of a group are listed by it ([persistence](persistence.md#groups)).
 
@@ -131,7 +131,6 @@ else makes a run that is in no job, as a call without `job_id` does today. The g
 
 **Open.**
 
-- **An empty `group_id`:** whether `""` is allowed. Suggested: no (`ValueError`), and `None` for no group.
 - **A tool that starts a run inside a job.** Today it can pass `job_id=runtime.context.job_id`. After this it has no way to put that run in the job. (Outside a job it passes
   `group_id=runtime.context.group_id`.)
 
