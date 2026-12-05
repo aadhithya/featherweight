@@ -20,6 +20,7 @@ Spec: [Submitted jobs](https://github.com/aadhithya/featherweight/blob/main/docs
 - [Events and SSE](#events-and-sse)
 - [Running a worker](#running-a-worker)
 - [Several workers](#several-workers)
+- [Stuck jobs](#stuck-jobs)
 - [Your own queue](#your-own-queue)
 - [What is not here](#what-is-not-here)
 
@@ -130,7 +131,7 @@ job_id = await client.trigger(
 | `queued_at` empty, not `CANCELLED` | queues **this** job (same id), with the latest input, identity, job definition, `resumable` and `resume_from` |
 | `CANCELLED`, or `queued_at` set (any status) | raises `JobAlreadyExists`, which has the `job_id`; nothing is sent |
 
-- **A failed send leaves the job `INIT` with no `queued_at`,** where `submit` would make it `FAILED`. It stays so until you call again: nothing sends it for you.
+- **A failed send leaves the job `INIT` with no `queued_at`,** where `submit` would make it `FAILED`. It stays so until you call again: nothing sends it for you. [Stuck jobs](#stuck-jobs) finds it.
 - **A failed job is not run again by calling `trigger`.** Resume it with `submit(job, input, resume_from=old_job_id)` (it must have been `resumable`), or submit it again.
 - **Observers hear `submitted` before each send,** so they can hear one job id more than once.
 - **Upgrade every worker before you call `trigger`:** an older one does not check which message it received ([migrating](migration.md#after-02)).
@@ -275,6 +276,58 @@ several, share one database (`PostgresDatabase` ships in the package) and use a 
 
 `examples/jobs/takeover.py` does it: it kills a worker with SIGKILL in the middle of a job, and another one takes the job over (`make example-takeover`).
 
+A takeover needs the message to come back. If it never does, the job stays `RUNNING`: [stuck jobs](#stuck-jobs).
+
+## Stuck jobs
+
+**This is for jobs on a queue, with a client and workers.** A job that runs in your own process (`run_job`, a background job that runs here) needs no client, and one that is left
+`RUNNING` is not looked for.
+
+A job can be left unfinished with nothing that will finish it: its worker died and its message never came back, or it was never put on the queue. The client **finds** such jobs and **fails**
+the ones you pick. Nothing does it by itself: call it on a schedule of your own.
+
+```python
+from datetime import timedelta
+
+stuck = await client.list_stuck(older_than=timedelta(minutes=10))  # the oldest first, at most limit=100
+failed = await client.fail_stuck([found for found in stuck if not found.can_trigger_again])  # the ids that were failed
+```
+
+| `reason` | The job | `older_than` is counted from |
+|---|---|---|
+| `WORKER_LOST` | `RUNNING`, with a lease that has expired | when the lease ended |
+| `NOT_CONFIRMED_QUEUED` | `INIT`, with no `queued_at`, never started | when it was created |
+
+- **`older_than` is required** and more than zero: only age tells a job that is being sent right now from one that never was. Choose it well above the time that a send can take.
+- **A job that waits on the queue is not stuck,** however long it waits.
+
+Each `StuckJob` says which job it is (`job_id`, `name`, `trigger`, `reason`) and what you can do with it:
+
+| | It means | What to do |
+|---|---|---|
+| `can_trigger_again` | A [`trigger`](#one-job-for-one-event-trigger) job that was never confirmed to be queued | Get the input again and call `client.trigger` with `found.trigger`: it queues **this** job. Do not fail it, unless you give the event up: a failed job ends its trigger |
+| `can_resume` | A `WORKER_LOST` job that was `resumable` | `fail_stuck` it, then `submit(job, input, resume_from=found.job_id)`: a new job that reuses its finished steps |
+| neither | | `fail_stuck` it, and `submit` it again if it should still run |
+
+featherweight keeps no input, so sending a job again needs the input from you, and a resume needs the kept results in your result store too. The flags are as of the listing.
+
+**`fail_stuck` takes the jobs that `list_stuck` returned,** and checks each one, in the same step that writes `FAILED`, to be still stuck for that reason. One that moved on since (it was queued, taken over,
+put back or finished) is left alone: its id is not in what comes back, and there is no error. A failed job has the error type `Stuck`, a `failed` event and `queued_at` set, and its unfinished attempts are
+`CANCELLED`. A message of it that arrives later is acknowledged and not run, and a worker that was only stalled has its writes refused. A job that is listed and left alone is listed again, so more than
+`limit` of them hide newer ones.
+
+The whole sweep, running: [finding and failing stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/finding-and-failing-stuck-jobs.md).
+
+### Known limits of finding stuck jobs
+
+- **`NOT_CONFIRMED_QUEUED` does not mean that no message exists.** If `submit` sent and then could not write `queued_at`, or a job was queued by 0.2, a job that is waiting on the queue is listed, and failing it drops its message.
+- **A job that you created in the database and never submitted or started is listed too** (`db.create_job`, or a process that died before `run_job` started it): nothing sets it apart.
+- **A send that is slower than your limit** counts as stuck.
+- **Do not call `trigger` for a job while you fail it:** the fail can win while the message is on its way, and the message is then dropped.
+- **A queued job whose message was lost is not found.** End it with `client.fail` if you know of it.
+
+The [spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#stuck-jobs) has the rules and why.
+
 ## Your own queue
 
 `SqliteQueue` is the only queue that featherweight ships, for local work. For production, subclass `JobQueue`
@@ -306,5 +359,6 @@ What your dead-letter handler does: [dead letters of your own queue](https://git
 
 ## What is not here
 
-- A worker registry, a scheduler, priorities, and a sweeper for a job whose message never comes back.
+- A worker registry, a scheduler and priorities.
+- A loop that fails stuck jobs by itself (you call [`list_stuck` and `fail_stuck`](#stuck-jobs)), and finding a queued job whose message was lost.
 - An event channel such as pub/sub: events are read from the database for now.

@@ -18,6 +18,7 @@ retries and limits, and jobs run in your process or on workers. Pydantic is the 
 - Import what you use: `from featherweight import AgentBase, AgentRunner`. Do not write `import featherweight as ftw`.
 - An agent is a class: `input_model`, `output_model`, a `prompt`. Pass the class to the runner, not an instance: `runner.run(MyAgent, input)`.
 - A failed run is a value. Check `result.status` (`Status.SUCCESS` or `FAILED`); do not wrap `run` in `try`.
+- A `job_id` is a job's. To keep other runs together pass `group_id=` (no resume, not a permission boundary, no personal data). Inside a job, run agents with the context (`ctx.run`), not with a runner of your own ([guide](docs/jobs.md#what-a-jobs-context-gives)).
 - Rules a schema cannot say go in `check_output`: raise to reject, and the runner retries.
 - On a worker, `client.submit` makes a new job each time; for an event or a scheduled run that must make only one, use `client.trigger` ([guide](docs/submitted-jobs.md#one-job-for-one-event-trigger)). A job can run again by itself, so it must be safe to run twice.
 - Capabilities are allow-lists: `tools`, `mcp_servers`, `skills`, `subagents` and `background_jobs` are what the developer gave the agent.

@@ -72,6 +72,7 @@ If a webhook, an inbox or a schedule starts the job, call `client.trigger` in pl
 
 - **Check what you wrote.** Each piece you implement has a conformance kit in `featherweight.testing`: `check_queue`, `check_result_store`
   (and `check_database` and `check_observer`). Run them in your own tests.
+- **Sweep for stuck jobs.** A job whose message was never sent, or whose dead worker's message never came back, stays unfinished until you fail it: run [`list_stuck` and `fail_stuck`](submitted-jobs.md#stuck-jobs) on a schedule.
 - **A job must be safe to run twice.** A queue delivers at least once, and a worker can be lost mid-job: see
   [several workers](submitted-jobs.md#several-workers).
 - **Where your data lives is your decision.** featherweight stores metadata and nothing else: status, tokens, timing, hashes. Inputs, outputs

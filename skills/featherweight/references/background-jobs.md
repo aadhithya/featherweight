@@ -88,6 +88,18 @@ history = [*history, await runner.background_message(job_id)]  # then start a tu
   `sse.encode`, as for any job ([submitted jobs](submitted-jobs.md#events-and-sse)). The chat events are shortcuts for the chat connection,
   derived from them. After a chat stream has ended, follow the job's events yourself: the job id is in `background_started`.
 
+## The jobs a chat or a pipeline started
+
+Give the runs a [group](agents.md#groups-runs-that-belong-together), and the database lists the background jobs that they started, those of their sub-agents too:
+
+```python
+runner.stream(Support, chat_input, group_id=thread_id)  # after checking that the thread is the user's
+
+jobs = await db.list_jobs(group_id=thread_id)  # their rows, the oldest first, also while the turn goes on
+```
+
+It is the same for a job that runs here and on a worker. The runs inside such a job are the job's, and have no group (`list_attempts(job_id=...)`). A job that your own code submits or runs is not listed: keep its id.
+
 ## A chat in the browser
 
 The AG-UI adapter passes the events through. The Vercel adapter sends them as **transient data parts**, `data-background_started` and

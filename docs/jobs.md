@@ -5,6 +5,7 @@
 A job is a pipeline with a name, an id, a status and events. How to declare one, run it in your process, follow it, and resume it after a failure. To run a job on a worker from a queue, see [submitted jobs](submitted-jobs.md); what the run log keeps, and where results are stored, is in [persistence](persistence.md); an agent that starts a job and goes on is in [background jobs](background-jobs.md); traces are in [observability](observability.md). Agents are in [agents.md](agents.md).
 
 - [Declaring a job](#declaring-a-job)
+- [What a job's context gives](#what-a-jobs-context-gives)
 - [Running a job](#running-a-job)
 - [Following a job: events and SSE](#following-a-job-events-and-sse)
 - [Resuming a job](#resuming-a-job)
@@ -26,7 +27,7 @@ class Shout(Job):
 ```
 
 The name, the version and both models are checked when the class is defined, and `Shout.job_hash()` changes when any of them (or
-either schema) does. `ctx.run` and `ctx.run_many` run agents **in the job**, so they share its trace and its resume. A plain
+either schema) does. `ctx.run` and `ctx.run_many` run agents **in the job** ([what the context gives](#what-a-jobs-context-gives)), so they share its trace and its resume. A plain
 agent can be a job too (`as_job(Shouter)`: its name, its models, and its `agent_hash`); a streaming agent cannot.
 
 For a job that is just a function, `@job` builds the class from it, reading the models from the annotations:
@@ -38,6 +39,33 @@ async def shout(ctx: JobContext, input: ShoutInput) -> ShoutOutput: ...
 
 The name is the function's, the version `"1"` (the version of the job is the version of the pipeline: change it when its
 behaviour changes), the timeout 600 seconds (a job that runs longer fails with `JobTimeout`; `timeout=None` for no limit), and the result is a `Job` class, usable wherever one is (the function is `shout.function`).
+
+## What a job's context gives
+
+`ctx` is how a job runs its agents. Every run that it starts is in the job, with the job's identity.
+
+| `ctx.` | |
+|---|---|
+| `job_id`, `identity` | The job's id, and [who it is for](agents.md#who-is-asking-the-identity-of-a-run) |
+| `run(Agent, input)`, `run_many(Agent, inputs)` | As the runner's, in this job: a [resume](#resuming-a-job) reuses them |
+| `stream(Agent, chat_input)` | A [streaming](streaming.md) run in this job. A resume does not reuse it |
+| `db`, `results` | The runner's `Database`, and its `ResultStore` or `None` |
+| `cancel(run_id)`, `background_message(job_id)` | The runner's own. `cancel` stops any stream of the runner, of this job or not |
+
+A pipeline of more than one function takes the context:
+
+```python
+async def summarise_each(ctx: JobContext, reports: list[Report]) -> list[Summary]:
+    return [result.output for result in await ctx.run_many(Summariser, reports) if result.output]
+```
+
+**The context does not give the runner.** A run that your code starts on a runner it got from somewhere else (one of your module, or one built inside the job) **is not in the job**: it is not listed under the
+job, a resume does not reuse it, and nothing says so. Run an agent of the job with `ctx`. For an agent that runs another, declare it in [`subagents`](launching-agents.md): a tool gets a `RunContext`, not the
+job's context, so a run that a tool starts itself is not part of the job either.
+
+**A context starts runs only from code that runs inside its job.** `run`, `run_many` and `stream` raise `RuntimeError` once the job's execution is over, and from code that does not run inside it: another job,
+or a request handler that was handed the context. So a context that is kept and used later cannot file a run under its old job, with that job's identity. The tasks that the job starts are inside it, and so is
+`asyncio.to_thread`; a thread that you start yourself is not. A run that is already going on when the job ends carries on.
 
 ## Running a job
 
@@ -101,6 +129,9 @@ async def events(job_id: str, request: Request):
 ```
 
 ## Resuming a job
+
+**Only a job can be resumed.** A call of the runner outside a job keeps nothing and reuses nothing, with a [`group_id`](agents.md#groups-runs-that-belong-together) or without: when work has to be kept or resumed,
+make it a job (`@job`) and run it with `run_job`, in the same process. Plain calls are not only for prototypes (a request handler and a chat are such calls); they are for work that is simply run again if it fails.
 
 A pipeline fails at step 2. Run it again with `resume_from`, and step 1 is not paid for twice. **The first job has to opt in
 before it runs**, because featherweight keeps no outputs unless you ask:

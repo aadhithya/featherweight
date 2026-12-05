@@ -116,6 +116,7 @@ The researcher says: something like the cause named in the note.
 **Also possible**
 
 - A chat that starts background work: [the guide](../../background-jobs.md#a-chat-in-the-browser).
+- [List the jobs that a conversation started](../../background-jobs.md#the-jobs-a-chat-or-a-pipeline-started), by its group.
 - [An agent that starts another and goes on](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/an-agent-that-starts-another-and-goes-on.md), as a recipe.
 - Give the job what the parent knows: [a `context` field in its input](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/giving-a-sub-agent-context.md).
 

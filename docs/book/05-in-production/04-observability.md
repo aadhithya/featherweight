@@ -93,6 +93,7 @@ invoke_workflow summarise_file
 **Also possible**
 
 - [Traces for jobs and agents](../../recipes/traces-for-jobs-and-agents.md), as a recipe.
+- Filter traces by [group or conversation](../../observability.md#groups-and-conversations).
 
 Next: bring your own storage.
 

@@ -70,8 +70,14 @@ the platforms read them as they are.
   find the original run.
 - The conventions' attributes are used for what they cover (the operation, the agent and its version, the model, the tokens, the finish
   reasons, the tool name and call id). **Ours are in the `ftw.` namespace:** the job's id, name, version and hash, the agent's hash, the
-  attempt number and how many are allowed, an attempt's token totals, and the ids that link a reused step. The full list is in the
+  attempt number and how many are allowed, an attempt's token totals, the group, and the ids that link a reused step. The full list is in the
   [spec](specs/observability.md#opentelemetry).
+
+### Groups and conversations
+
+- **`ftw.group.id`** is on the span of every attempt that has a [group](agents.md#groups-runs-that-belong-together), those of sub-agents too: filter or group by it in your platform.
+- **`gen_ai.conversation.id`** is on the spans of a [streamed](streaming.md) turn (the attempt, its model calls and its tool calls) whose client named a `thread_id`, so that a platform can show the conversation. It is never
+  the id that is made up when the client named none, and a group is not used for it.
 
 ## Content
 
@@ -138,6 +144,8 @@ class Tokens(Observer):
     async def model_call_finished(self, call: ModelCallEnd) -> None:
         self.total += (call.input_tokens or 0) + (call.output_tokens or 0)
 ```
+
+An `AttemptStart` has the `group_id` of the run and, for a streamed turn, the `thread_id` that the client named.
 
 The job and attempt hooks (`job`, `attempt`) wrap the work, so an observer can keep a context (a span) open while it runs. Set
 `capture_content = True` on the class to receive the content fields. Check yours with the kit:

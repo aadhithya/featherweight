@@ -11,7 +11,7 @@ This is an outline, and the biggest of the four. The databases are `SqliteDataba
 1. **Read the schema.** The tables, their columns and constraints are written down in [the schema](../../specs/persistence.md#the-schema).
 2. **Subclass `Database`** and write its methods. They come in groups: connect and close; create, get and change a job; the compare-and-set steps
    that take, cancel, renew or take over a job; the steps for the one job of a trigger (create or find it, update it while it is not queued, mark it
-   queued, and start, take over or fail it only for its current message); the events of a job; and the runs (create, mark running, finish, get, list, find one to reuse).
+   queued, and start, take over or fail it only for its current message); finding and failing stuck jobs; the events of a job; the jobs of a group; and the runs (create, mark running, finish, get, list, find one to reuse).
    Records go in and rows come out as Pydantic models, so a wrong type fails when the row is built.
 3. **Mind the three hard rules.** An event is written in the same transaction as the status change; a compare-and-set step is one atomic statement, so
    that of a worker and a client exactly one wins; and calls can be concurrent, so they must not share a transaction.

@@ -73,7 +73,8 @@ SUCCESS ['Checkout was down', 'Sign-in trouble', 'Search was slow', 'Batch was l
 
 - **A job is a function with a typed input and a typed output.** `@job` turns it into a class with a name, a version and the two models, and `run_job` runs it
   and returns an outcome: `status`, `result` (the output model) and `error`. A job that fails is an outcome, not an exception, as for a run.
-- **`ctx.run` and `ctx.run_many` run agents in the job.** They share the job's id, so the runs are recorded under it (the next chapter).
+- **`ctx.run` and `ctx.run_many` run agents in the job.** They share the job's id, so the runs are recorded under it (the next chapter). The context is not the runner: a run made on a runner of your own is in no job
+  ([what the context gives](../../jobs.md#what-a-jobs-context-gives)).
 - **The pipeline is plain Python.** `summarise_all` reads files and collects results with a list comprehension: no graph, no special syntax.
 - **`SqliteDatabase(":memory:")`** keeps the run log in memory: a quick try with no file, gone when the program ends.
 - **When to use a job.** Use one when the work is something you want to name, follow, run again or hand to someone else: it spans several runs, an API
