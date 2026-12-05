@@ -97,6 +97,7 @@ run = runner.stream(Support, chat_input, group_id="support-17")
 - **A launched agent has its parent's group.** Tools read it ([the run context](tools.md#the-run-context)). A tool that starts a run itself, outside a job, passes
   `group_id=runtime.context.group_id` to keep the group.
 - Every attempt of a grouped run records it, and the runs of a group are listed by it ([persistence](persistence.md#groups)).
+- **The [log lines](#logging) that carry `job_id` for a run carry `group_id` beside it,** so a pipeline can be followed. It is logged as given, so the guide says to put no personal data in it.
 
 **A group gives nothing else.**
 

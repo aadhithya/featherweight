@@ -96,15 +96,18 @@ class Summarise(Job):
 - **Not taken: a runner bound to the job,** a shallow copy of the runner. It would keep everything without forwarders, but whatever the runner replaces after it is made would differ between the two
   copies without anyone noticing. A forwarder that is missing is noticed at once.
 
-**A context that is kept and used later** would file runs under its old job, with that job's identity, and nothing would say so. This is true today. `run`, `run_many` and `stream` of a context raise
-`RuntimeError`:
+**A context that is kept and used later** would file runs under its old job, with that job's identity, and nothing would say so. This is true today. **A job's context starts runs only from code that runs
+inside its job.** `run`, `run_many` and `stream` of a context raise `RuntimeError`:
 
 1. **once the execution it was made for is over** (success, failure or cancellation);
-2. **when the calling code runs in another job.** The context variable that `execute_job` already sets for the job it runs (`CURRENT_JOB_EXECUTION`, so for `run_job` and the worker alike) says which that
-   is. A worker runs several jobs at once, so the old job may still be going.
+2. **when the calling code does not run in that execution of the job:** in another job, or in none, as a request handler that was handed the context while the job is still going. The context variable
+   that `execute_job` already sets for the job it runs (`CURRENT_JOB_EXECUTION`, so for `run_job` and the worker alike) says where the calling code runs.
 
-`stream` checks at the call and again when its loop starts. `db`, `results`, `cancel` and `background_message` are not guarded: they start no run, so nothing is filed under a job. A run that is already in progress when the job
-ends carries on. A context that was built by hand has no execution, so only the second rule can apply to it, and only inside a running job.
+What the job starts is inside it: its tasks (`asyncio.create_task`, `gather`) and `asyncio.to_thread` carry the variable. Code that does not carry it is refused, such as a thread the application starts
+itself, or a long-lived task made before the job that calls `ctx.run` on its behalf. Accepted: the other mistake is silent, and can act as the wrong user.
+
+`stream` checks at the call and again when its loop starts. `db`, `results`, `cancel` and `background_message` are not guarded: they start no run, so nothing is filed under a job. A run that is already
+in progress when the job ends carries on. A context that was built by hand, as in a test, was made for no execution: it works, and is refused only inside a running job that is not its own.
 
 ## The queue
 
