@@ -45,6 +45,7 @@ _EXPORTS = {
     "JobRow": "db",
     "JobOwner": "db",
     "JobLost": "db",
+    "StuckReason": "db",
     "AttemptRow": "db",
     "JobEvent": "db",
     "job_events": "events",
@@ -70,6 +71,7 @@ _EXPORTS = {
     "Job": "jobs",
     "JobClient": "client",
     "Trigger": "client",
+    "StuckJob": "client",
     "job": "jobs",
     "JobContext": "jobs",
     "JobTimeout": "jobs",
@@ -132,6 +134,7 @@ if TYPE_CHECKING:  # for editors and type checkers: the same names, imported
     from featherweight.adapters import agui as agui
     from featherweight.adapters import vercel as vercel
     from featherweight.client import JobClient as JobClient
+    from featherweight.client import StuckJob as StuckJob
     from featherweight.client import Trigger as Trigger
     from featherweight.context import RunContext as RunContext
     from featherweight.db import AttemptFinish as AttemptFinish
@@ -142,6 +145,7 @@ if TYPE_CHECKING:  # for editors and type checkers: the same names, imported
     from featherweight.db import JobLost as JobLost
     from featherweight.db import JobOwner as JobOwner
     from featherweight.db import JobRow as JobRow
+    from featherweight.db import StuckReason as StuckReason
     from featherweight.db import default_db_path as default_db_path
     from featherweight.errors import AttachmentLimitError as AttachmentLimitError
     from featherweight.errors import BadRequest as BadRequest

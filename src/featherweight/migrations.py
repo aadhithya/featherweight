@@ -275,6 +275,10 @@ ALTER TABLE jobs ADD COLUMN queued_at timestamptz;
 CREATE UNIQUE INDEX idx_jobs_trigger ON jobs(name, trigger_source, trigger_id, (COALESCE(scheduled_for, '-infinity'::timestamptz)));
 """
 
+# The jobs that are not final, for the search for stuck jobs (docs/specs/submitted-jobs.md#stuck-jobs): the table keeps every job,
+# and few of them are unfinished. `lease_expires_at` is not in it, so that a heartbeat stays an in-place update. The same SQL.
+UNFINISHED_INDEX = "CREATE INDEX idx_jobs_unfinished ON jobs(status) WHERE status IN ('INIT', 'RUNNING');"
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="baseline", sql={"sqlite": SQLITE_BASELINE, "postgres": POSTGRES_BASELINE}),
     Migration(
@@ -295,4 +299,5 @@ MIGRATIONS: list[Migration] = [
         sql={"sqlite": POSTGRES_NOTHING, "postgres": POSTGRES_ATTEMPT_CONSTRAINTS},
     ),
     Migration(version=7, name="triggers", sql={"sqlite": SQLITE_TRIGGERS, "postgres": POSTGRES_TRIGGERS}),
+    Migration(version=8, name="unfinished_jobs", sql={"sqlite": UNFINISHED_INDEX, "postgres": UNFINISHED_INDEX}),
 ]

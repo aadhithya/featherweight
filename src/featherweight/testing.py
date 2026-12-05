@@ -10,7 +10,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
-from featherweight.db import AttemptFinish, AttemptRecord, Database, JobLost, JobOwner
+from featherweight.db import AttemptFinish, AttemptRecord, Database, JobLost, JobOwner, JobRow, StuckReason
 from featherweight.fingerprint import json_input_hash
 from featherweight.models import Status
 from featherweight.observers import (
@@ -677,6 +677,181 @@ async def _check_queued_at(db: Database) -> None:
         assert (row.queued_at is None) is updated
 
 
+async def _check_stuck_jobs(db: Database) -> None:
+    """Finding the jobs that nothing will finish, and failing one only if it is still stuck (docs/specs/submitted-jobs.md#stuck-jobs)."""
+    short = 0.05  # seconds: a lease that is about to end
+    age = timedelta(seconds=short)
+    error = ("Stuck", _hash("Stuck"))
+    lost_, unsent_ = StuckReason.WORKER_LOST, StuckReason.NOT_CONFIRMED_QUEUED
+
+    async def listed(older_than: timedelta = age) -> dict[str, tuple[JobRow, StuckReason, datetime]]:
+        found = await db.list_stuck_jobs(older_than, 100_000)
+        return {row.job_id: (row, reason, before) for row, reason, before in found}
+
+    async def new() -> str:
+        return await db.create_job("stuck", input_hash=_hash("in"))
+
+    async def lost(job_id: str | None = None) -> str:
+        job_id = job_id or await new()
+        assert await db.start_job(job_id, worker_id="w1", lease=short) is True
+        return job_id
+
+    # the two kinds of stuck job, and those that are not stuck
+    unsent = await new()
+    triggered, _ = await db.create_or_find_job(
+        "stuck",
+        trigger_source="mail:stuck",
+        trigger_id="m-1",
+        scheduled_for=datetime(2026, 11, 27, 9, tzinfo=UTC),
+        input_hash=_hash("in"),
+    )
+    gone = await lost()
+    resumable = await lost(await db.create_job("stuck", resumable=True))
+    waiting = await new()
+    assert await db.mark_job_queued(waiting, _hash("in")) is True
+    live = await new()
+    assert await db.start_job(live, worker_id="w1", lease=30) is True
+    here = await new()  # run in the process that started it: no lease
+    assert await db.start_job(here, worker_id="process-1") is True
+    returned = await lost()
+    await db.set_job_status(returned, Status.INIT)  # put back: it has started, so it was queued
+    done = await lost()
+    await db.set_job_status(done, Status.SUCCESS)
+    cancelled = await new()
+    assert await db.cancel_queued_job(cancelled) is True
+    await asyncio.sleep(short * 4)
+
+    found = await listed()
+    expected = {unsent: unsent_, triggered.job_id: unsent_, gone: lost_, resumable: lost_}
+    for job_id, reason in expected.items():
+        assert job_id in found and found[job_id][1] is reason, f"a stuck job is listed, with the reason {reason.value}"
+        row, _, before = found[job_id]
+        assert row == await db.get_job(job_id), "with the job's row"
+        assert before.tzinfo is not None, "stuck_before is timezone-aware"
+        since = row.lease_expires_at if reason is lost_ else row.created_at
+        assert since is not None and since < before, "the age is measured against stuck_before"
+    for job_id, what in (
+        (waiting, "a job that waits on the queue"),
+        (live, "a job whose lease is alive"),
+        (here, "a running job without a lease"),
+        (returned, "a job that was started and put back"),
+        (done, "a finished job"),
+        (cancelled, "a cancelled job"),
+    ):
+        assert job_id not in found, f"{what} is not stuck"
+    assert not set(expected) & set(await listed(timedelta(hours=1))), (
+        "a job that is younger than the limit is not stuck"
+    )
+
+    # the oldest first, at most `limit`
+    everything = await db.list_stuck_jobs(age, 100_000)
+    since = [row.lease_expires_at if reason is lost_ else row.created_at for row, reason, _ in everything]
+    assert all(a is not None and b is not None and a <= b for a, b in zip(since, since[1:], strict=False)), (
+        "the oldest first, by when the lease ended or the job was created"
+    )
+    first = [row.job_id for row, _, _ in await db.list_stuck_jobs(age, 2)]
+    assert first == [row.job_id for row, _, _ in everything[:2]], "at most `limit` jobs, the oldest"
+    assert await db.list_stuck_jobs(age, 0) == []
+
+    # the age of a lost job is counted from when its lease ended, not from when it was created
+    old = await new()
+    await asyncio.sleep(0.5)
+    await lost(old)
+    await asyncio.sleep(short * 2)
+    assert old not in await listed(timedelta(seconds=0.4)), "counted from when the lease ended"
+    assert old in await listed()
+
+    async def left_alone(job_id: str, reason: StuckReason, before: datetime, why: str) -> None:
+        row, events = await db.get_job(job_id), await db.list_job_events(job_id)
+        assert await db.fail_stuck_job(job_id, reason, before, *error) is False, why
+        assert await db.get_job(job_id) == row, f"{why}, and nothing is written"
+        assert await db.list_job_events(job_id) == events, f"{why}, and no event is written"
+
+    found = await listed()
+    before = found[unsent][2]
+    later = before + timedelta(hours=1)
+    await left_alone(unsent, lost_, before, "a job that is not stuck for that reason is not failed")
+    await left_alone(gone, unsent_, before, "a job that is not stuck for that reason is not failed")
+    await left_alone(unsent, unsent_, before - timedelta(hours=1), "a job that is younger than stuck_before is not")
+    await left_alone(gone, lost_, before - timedelta(hours=1), "a lease that ended after stuck_before is not")
+    await left_alone(live, lost_, later, "a job whose lease is alive is never failed, whatever stuck_before says")
+    await left_alone(waiting, unsent_, later, "a job that was queued is not failed")
+    await left_alone(here, lost_, later, "a job without a lease is not failed")
+    await left_alone(returned, unsent_, later, "a job that has started is not NOT_CONFIRMED_QUEUED")
+    await left_alone(done, lost_, later, "a finished job is not failed")
+    await left_alone(cancelled, unsent_, later, "a cancelled job is not failed")
+    assert await db.fail_stuck_job("no-such-job", unsent_, before, *error) is False
+    assert await db.fail_stuck_job("no-such-job", lost_, before, *error) is False
+
+    # what happened to a job after it was listed
+    queued, started = await new(), await new()
+    taken, renewed, back, finished = [await lost() for _ in range(4)]
+    await asyncio.sleep(short * 4)
+    found = await listed()
+    assert {queued, started, taken, renewed, back, finished} <= set(found)
+    assert await db.mark_job_queued(queued, _hash("in")) is True
+    await left_alone(queued, unsent_, found[queued][2], "a job that was queued after the listing is not failed")
+    assert await db.start_job(started, worker_id="w2", lease=30) is True
+    await left_alone(started, unsent_, found[started][2], "a job that was started after the listing is not failed")
+    assert await db.take_over_job(taken, "w2", 30) is True
+    await left_alone(taken, lost_, found[taken][2], "a job that was taken over after the listing is not failed")
+    assert await db.renew_job_leases("w1", {renewed: 1}, 30) == {renewed}
+    await left_alone(renewed, lost_, found[renewed][2], "a job whose worker renewed its lease is not failed")
+    await db.set_job_status(back, Status.INIT)
+    await left_alone(back, lost_, found[back][2], "a job that was put back after the listing is not failed")
+    await left_alone(back, unsent_, found[back][2] + timedelta(hours=1), "and it is not NOT_CONFIRMED_QUEUED")
+    await db.set_job_status(finished, Status.SUCCESS, owner=JobOwner(worker_id="w1", executions=1))
+    await left_alone(finished, lost_, found[finished][2], "a job that finished after the listing is not failed")
+
+    # failing one
+    kept = await new()
+    assert await db.mark_job_queued(kept, _hash("in")) is True
+    await lost(kept)
+    await asyncio.sleep(short * 4)
+    found = await listed()
+    first_queued = found[kept][0].queued_at
+    for job_id, reason in ((unsent, unsent_), (triggered.job_id, unsent_), (gone, lost_), (kept, lost_)):
+        assert await db.fail_stuck_job(job_id, reason, found[job_id][2], *error) is True, "a stuck job is failed"
+        row = await db.get_job(job_id)
+        assert row is not None and row.status is Status.FAILED and row.completed_at is not None
+        assert (row.error_type, row.error_hash, row.lease_expires_at) == (*error, None)
+        assert row.queued_at is not None, "fail_stuck_job sets queued_at"
+        last = (await db.list_job_events(job_id))[-1]
+        assert (last.type, last.status, last.error_type) == ("failed", Status.FAILED, "Stuck"), "with its event"
+        assert await db.fail_stuck_job(job_id, reason, found[job_id][2], *error) is False, "and only once"
+        assert job_id not in await listed()
+    row = await db.get_job(kept)
+    assert row is not None and row.queued_at == first_queued, "and keeps the queued_at it had"
+    assert await db.update_unqueued_job(triggered.job_id, input_hash=_hash("in")) is False
+    assert await db.take_over_job(gone, "w2", 30) is False, "a failed job is not taken over"
+    assert await db.renew_job_leases("w1", {gone: 1}, 30) == set()
+    try:
+        await db.set_job_status(gone, Status.SUCCESS, owner=JobOwner(worker_id="w1", executions=1))
+    except JobLost:
+        pass
+    else:
+        raise AssertionError("the worker of a job that was failed as stuck must not be able to write to it")
+
+    # a takeover at the same time as a fail: exactly one of them wins
+    racing = [await lost() for _ in range(20)]
+    await asyncio.sleep(short * 4)
+    found = await listed()
+    for n, job_id in enumerate(racing):
+        take = db.take_over_job(job_id, "w2", 30)
+        fail = db.fail_stuck_job(job_id, lost_, found[job_id][2], *error)
+        if n % 2:
+            failed, took = await asyncio.gather(fail, take)
+        else:
+            took, failed = await asyncio.gather(take, fail)
+        assert took != failed, "take_over_job and fail_stuck_job must not both win, or both lose"
+        row = await db.get_job(job_id)
+        assert row is not None and row.status is (Status.RUNNING if took else Status.FAILED)
+        types = [e.type for e in await db.list_job_events(job_id)]
+        assert types == ["queued", "running", *(["lost", "running"] if took else ["failed"])], (
+            "only the winner writes events"
+        )
+
+
 async def _together(rule: str, *calls: Awaitable[Any]) -> list[Any]:
     """Make calls at the same time. A call that raises breaks the rule, and the others are waited for first."""
     results = await asyncio.gather(*calls, return_exceptions=True)
@@ -919,6 +1094,8 @@ async def check_database(make_db: Callable[[], Database]) -> None:
         await _check_trigger_jobs(db)
 
         await _check_queued_at(db)
+
+        await _check_stuck_jobs(db)
 
         await _check_creates_together(db)
 

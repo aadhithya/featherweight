@@ -7,12 +7,13 @@ keeps no results of its own. See docs/specs/submitted-jobs.md.
 
 import logging
 from collections.abc import AsyncGenerator, Sequence
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
 
 from featherweight import config
-from featherweight.db import Database, JobEvent, JobRow, cancel_unfinished_attempts
+from featherweight.db import Database, JobEvent, JobRow, StuckReason, cancel_unfinished_attempts
 from featherweight.errors import JobAlreadyExists
 from featherweight.events import job_events, wait_for_job
 from featherweight.fingerprint import error_fields, json_input_hash, text_hash
@@ -27,6 +28,7 @@ from featherweight.sqlite import SqliteDatabase
 logger = logging.getLogger(__name__)
 
 TRIGGER_TEXT_BYTES = 512  # the longest `source` or `id` of a trigger: an index entry of a database has a limit
+STUCK = "Stuck"  # the error type of a job that `fail_stuck` ended
 
 
 class Trigger(BaseModel):
@@ -54,6 +56,43 @@ class Trigger(BaseModel):
         if size > TRIGGER_TEXT_BYTES:
             raise ValueError(f"is {size} bytes, and the limit is {TRIGGER_TEXT_BYTES}: shorten it, or hash it")
         return value
+
+
+class StuckJob(BaseModel):
+    """A job that is stuck, as `JobClient.list_stuck` found it, for `JobClient.fail_stuck`. The flags are as of the listing: a
+    call, a queue or a worker can change the job at any moment. They say nothing about the input, which `trigger` and `submit`
+    need from you, as a resume needs the kept results in your result store."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    name: str
+    reason: StuckReason
+    trigger: Trigger | None  # None for a job without one
+    can_trigger_again: bool  # made by `trigger` and `NOT_CONFIRMED_QUEUED`: calling `trigger` again queues this job
+    can_resume: (
+        bool  # `WORKER_LOST` and resumable: once failed, `submit(..., resume_from=job_id)` reuses its finished steps
+    )
+    stuck_before: (
+        AwareDatetime  # the time that the job's age was measured against; `fail_stuck` measures against it again
+    )
+
+
+def _stuck_job(row: JobRow, reason: StuckReason, stuck_before: datetime) -> StuckJob:
+    trigger = (
+        None
+        if row.trigger_source is None or row.trigger_id is None
+        else Trigger(source=row.trigger_source, id=row.trigger_id, scheduled_for=row.scheduled_for)
+    )
+    return StuckJob(
+        job_id=row.job_id,
+        name=row.name,
+        reason=reason,
+        trigger=trigger,
+        can_trigger_again=trigger is not None and reason is StuckReason.NOT_CONFIRMED_QUEUED,
+        can_resume=row.resumable and reason is StuckReason.WORKER_LOST,
+        stuck_before=stuck_before,
+    )
 
 
 class JobClient:
@@ -284,6 +323,42 @@ class JobClient:
         failed = await self.db.fail_queued_job(job_id, error_type, text_hash(error_type))
         if failed:
             await cancel_unfinished_attempts(self.db, job_id)
+        return failed
+
+    async def list_stuck(self, *, older_than: timedelta, limit: int = 100) -> list[StuckJob]:
+        """The submitted jobs that nothing will finish, the oldest first, at most `limit` of them. Nothing is changed.
+
+        - `WORKER_LOST`: `RUNNING`, with a lease that ended more than `older_than` ago. A job that runs in your own process
+          has no lease, and is not looked for.
+        - `NOT_CONFIRMED_QUEUED`: `INIT`, with no `queued_at`, never started, created more than `older_than` ago.
+
+        `older_than` is required and more than zero (`ValueError`): only age tells a job that is being sent right now from one
+        that never was, so choose it well above the time a send can take. A job that waits on the queue is not stuck, however
+        long it waits. `NOT_CONFIRMED_QUEUED` does not mean that no message exists: if `submit` sent and then could not write
+        `queued_at`, or 0.2 queued the job, it is listed, and failing it drops its message. So is a job that you created in the
+        database and never submitted or started. A job that is listed and left alone is listed again, so more than `limit` such
+        jobs hide newer ones. See docs/specs/submitted-jobs.md#stuck-jobs."""
+        if older_than <= timedelta(0):
+            raise ValueError(f"older_than must be more than zero, got {older_than}")
+        if limit < 0:
+            raise ValueError(f"limit must not be negative, got {limit}")
+        return [_stuck_job(*found) for found in await self.db.list_stuck_jobs(older_than, limit)]
+
+    async def fail_stuck(self, jobs: Sequence[StuckJob]) -> list[str]:
+        """End the jobs that you pick of `list_stuck`; returns the ids that were failed. Each one is checked, in the same step
+        that writes `FAILED`, to be still stuck for that reason as of its `stuck_before`: one that was queued, taken over, put
+        back, that finished or does not exist is left alone, with no error.
+
+        A job that is failed gets a `failed` event, the error type `Stuck`, `queued_at` if it was empty (so `trigger` raises
+        `JobAlreadyExists` for it from then on: to keep a trigger job, call `trigger` again instead), and its unfinished
+        attempts are `CANCELLED`. A message of it that arrives later is acknowledged and not run, and a worker that was only
+        stalled has its writes refused. Do not call `trigger` for a job while you fail it: the fail can win while the message
+        is on its way, and the message is then dropped."""
+        failed = []
+        for job in jobs:
+            if await self.db.fail_stuck_job(job.job_id, job.reason, job.stuck_before, STUCK, text_hash(STUCK)):
+                await cancel_unfinished_attempts(self.db, job.job_id)
+                failed.append(job.job_id)
         return failed
 
     async def result(self, job: type[Job] | type[AgentBase], job_id: str) -> BaseModel | None:

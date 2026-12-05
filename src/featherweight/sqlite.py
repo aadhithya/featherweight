@@ -6,7 +6,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import AsyncGenerator, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,7 @@ from featherweight.db import (
     JobLost,
     JobOwner,
     JobRow,
+    StuckReason,
     now,
 )
 from featherweight.errors import SetupError
@@ -51,6 +52,19 @@ def statements(script: str) -> list[str]:
 
 
 DIALECT = "sqlite"
+
+
+# What makes a job stuck, for each reason (docs/specs/submitted-jobs.md#what-is-stuck). The parameter is the time that its age is
+# measured against. The statuses are written out, as in the index of the unfinished jobs, so that sqlite can use that index.
+_STUCK = {
+    StuckReason.WORKER_LOST: "status = 'RUNNING' AND lease_expires_at < ?",  # NULL, no lease, is never less
+    StuckReason.NOT_CONFIRMED_QUEUED: "status = 'INIT' AND queued_at IS NULL AND executions = 0 AND created_at < ?",
+}
+_LIST_STUCK = (
+    "SELECT *, CASE status WHEN 'RUNNING' THEN lease_expires_at ELSE created_at END AS since FROM jobs "
+    f"WHERE status IN ('INIT', 'RUNNING') AND (({_STUCK[StuckReason.WORKER_LOST]}) "
+    f"OR ({_STUCK[StuckReason.NOT_CONFIRMED_QUEUED]})) ORDER BY since, job_id LIMIT ?"
+)
 
 
 def _stamp(moment: datetime | None) -> str | None:
@@ -450,6 +464,41 @@ class SqliteDatabase(Database):
                 Status.INIT.value,
                 Status.RUNNING.value,
                 now().isoformat(),
+            ),
+            "failed",
+            Status.FAILED,
+            error_type,
+            error_hash,
+        )
+
+    async def list_stuck_jobs(self, older_than: timedelta, limit: int) -> list[tuple[JobRow, StuckReason, datetime]]:
+        stuck_before = now() - older_than
+        before = stuck_before.isoformat()
+        async with self.conn.execute(_LIST_STUCK, (before, before, limit)) as cur:
+            rows = await cur.fetchall()
+        reasons = {Status.RUNNING: StuckReason.WORKER_LOST, Status.INIT: StuckReason.NOT_CONFIRMED_QUEUED}
+        return [(job, reasons[job.status], stuck_before) for job in map(self._job, rows)]
+
+    async def fail_stuck_job(
+        self, job_id: str, reason: StuckReason, stuck_before: datetime, error_type: str, error_hash: str
+    ) -> bool:
+        moment = now().isoformat()
+        # A `stuck_before` that is later than now must not end a job whose lease is alive.
+        expired = [moment] if reason == StuckReason.WORKER_LOST else []
+        return await self._take(
+            job_id,
+            "UPDATE jobs SET status = ?, completed_at = ?, error_type = ?, error_hash = ?, lease_expires_at = NULL, "
+            f"queued_at = COALESCE(queued_at, ?) WHERE job_id = ? AND {_STUCK[reason]}"
+            f"{' AND lease_expires_at < ?' if expired else ''}",
+            (
+                Status.FAILED.value,
+                moment,
+                error_type,
+                error_hash,
+                moment,
+                job_id,
+                stuck_before.astimezone(UTC).isoformat(),
+                *expired,
             ),
             "failed",
             Status.FAILED,
