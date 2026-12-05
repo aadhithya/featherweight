@@ -45,6 +45,7 @@
 - [Observability](05-in-production/04-observability.md)
 - [Who is asking](05-in-production/05-who-is-asking.md)
 - [Approvals](05-in-production/06-approvals.md)
+- [Events and schedules](05-in-production/07-events-and-schedules.md)
 
 # Part 6: Bring your own storage
 

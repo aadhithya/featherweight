@@ -14,6 +14,9 @@ Short, complete patterns to adapt, for building with featherweight. Each one say
 | [A result store of your own](a-result-store-of-your-own.md) | Keep job results where you decide, and check the store with the kit |
 | [A job that a worker runs](a-job-that-a-worker-runs.md) | Submit a job, run it on a worker, and follow it |
 | [One job for one event](one-job-for-one-event.md) | An email or a scheduled run that is reported twice makes one job |
+| [A schedule store over your own table](a-schedule-store-over-your-own-table.md) | Your users' schedules stay in your table, and it passes the kit |
+| [Another clock for your schedules](another-clock-for-your-schedules.md) | cron or a Kubernetes CronJob with `tick()`, or a scheduling service that calls `trigger` |
+| [A schedule that an agent proposes](a-schedule-that-an-agent-proposes.md) | A wish in words becomes a typed schedule that a person approves |
 | [Dead letters of your own queue](dead-letters-of-your-own-queue.md) | End the job of a message that your queue gave up on |
 | [Finding and failing stuck jobs](finding-and-failing-stuck-jobs.md) | A sweep of yours for jobs that nothing will finish: send again, fail, resume |
 | [Traces for jobs and agents](traces-for-jobs-and-agents.md) | OpenTelemetry spans for jobs, attempts, model calls and tool calls |

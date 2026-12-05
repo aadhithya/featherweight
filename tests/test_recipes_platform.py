@@ -6,6 +6,7 @@ import base64
 import inspect
 import logging
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -671,3 +672,94 @@ def test_the_input_of_the_job_and_of_the_agent_hold_a_reference_and_no_bytes():
         for field in model.model_fields.values():
             assert field.annotation is str  # a reference or a url: never bytes, never a list of files
     assert ns["summarise_a_download"].input_model is ns["Download"]
+
+
+# a schedule store over your own table
+
+
+async def test_a_schedule_store_over_your_own_table_runs_the_job_for_its_user(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FTW_DB_PATH", str(tmp_path / "recipe.db"))
+    program, kit = blocks("a-schedule-store-over-your-own-table.md")
+    ns: dict[str, Any] = {}
+    await run_block(program, ns)
+    await ns["main"]()
+    out = capsys.readouterr().out
+    assert "Daily incidents SUCCESS" in out and "incidents for u1" in out  # the identity of the row reached the job
+
+
+async def test_the_recipes_own_schedule_store_passes_the_kit_and_the_kit_would_catch_it_hiding_rows():
+    program, kit = blocks("a-schedule-store-over-your-own-table.md")
+    ns: dict[str, Any] = {}
+    await run_block(program, ns)
+    await run_block(kit, ns)
+    await ns["test_my_schedules"]()
+
+    async def hides(self, row, now):  # a bad row is left at the front, and now takes the place of a good one
+        raise RuntimeError("not set aside")
+
+    ns["DigestSchedules"].set_aside = hides
+    with pytest.raises(AssertionError, match="must not make due fail"):
+        await ns["test_my_schedules"]()
+
+
+# another clock for your schedules
+
+
+async def test_one_tick_triggers_what_is_due_and_a_firing_delivered_twice_makes_one_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("FTW_DB_PATH", str(tmp_path / "recipe.db"))
+    clock, theirs = blocks("another-clock-for-your-schedules.md")
+    ns: dict[str, Any] = {}
+    await run_block(clock, ns)
+    await run_block(theirs, ns)
+
+    store_class, database = ns["SqliteScheduleStore"], str(tmp_path / "recipe.db")
+    async with store_class(database, jobs=[ns["write_report"]]) as store:
+        await store.save("s", ns["write_report"], ns["Report"](team="ops"), cron="0 8 * * *", timezone="UTC")
+        row = await store.get("s")
+        assert await store.advance("s", row.next_due, row.next_due - timedelta(days=1), None)  # it is due
+    await ns["tick"]()
+    await ns["tick"]()
+    async with ns["SqliteMetadataStore"](database) as metadata_store, store_class(database) as store:
+        job_id = (await store.get("s")).last_job_id
+        assert (await metadata_store.get_job(job_id)).trigger_source == "schedule"
+        client = ns["JobClient"](metadata_store, ns["SqliteQueue"](metadata_store))
+        headers = {"X-CloudScheduler-ScheduleTime": "2026-12-07T08:00:00Z"}
+        assert await ns["google_cloud_scheduler"](client, headers, "ops") == 200
+        assert await ns["google_cloud_scheduler"](client, headers, "ops") == 200
+        due = datetime.fromisoformat("2026-12-07T08:00:00+00:00")
+        first = await ns["fire"](client, "ops", "morning-report", due)  # the same firing: the job that was made
+        await ns["eventbridge_scheduler"](client, {"team": "ops", "due": "2026-12-07T08:00:00Z"})
+        assert await ns["fire"](client, "ops", "morning-report", due) == first
+        assert await ns["fire"](client, "dev", "morning-report", due) != first
+        queue = ns["SqliteQueue"](metadata_store)
+        sent = []
+        while delivery := await queue.receive(0.05):
+            sent.append(delivery.message.job_id)
+        assert len(sent) == len(set(sent)) == 3  # the tick's, ops's and dev's
+
+
+# a schedule that an agent proposes
+
+
+async def test_an_agent_proposes_a_schedule_and_only_its_user_saves_it(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FTW_DB_PATH", str(tmp_path / "recipe.db"))
+    too_often = structured_reply("Proposal", {"topic": "incidents", "cron": "* * * * *"})
+    wanted = structured_reply("Proposal", {"topic": "incidents", "cron": "0 8 * * 1-5"})
+    fake = fake_model(monkeypatch, [too_often, wanted])
+    ns: dict[str, Any] = {}
+    await run_block("\n".join(blocks("a-schedule-that-an-agent-proposes.md")), ns)
+    await ns["main"]()
+
+    out = capsys.readouterr().out
+    assert "proposed 0 8 * * 1-5" in out and "schedules: 1" in out  # approved twice, saved once
+    assert len(fake.bound) == 2  # every minute was refused by check_output, and the agent was asked again
+    assert ns["Planner"]().tools == []  # it cannot create a schedule
+
+    async with ns["SqliteScheduleStore"](str(tmp_path / "recipe.db"), identity_type=ns["User"]) as store:
+        [row] = await store.list()
+        assert (row.identity, row.timezone, row.job) == ({"user_id": "u1"}, "Europe/London", "write_digest")
+        proposal = ns["Proposal"](topic="x", cron="0 9 * * *")
+        proposal_id = ns["propose"](ns["User"](user_id="u1"), proposal, "UTC")
+        with pytest.raises(PermissionError):
+            await ns["approve"](store, proposal_id, ns["User"](user_id="mallory"))
+        assert len(await store.list()) == 1

@@ -93,7 +93,7 @@ Read [resuming a job](jobs.md#resuming-a-job) before you turn it on.
 ## One job for one event: `trigger`
 
 An email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and a call can stop halfway. `client.trigger` takes a `Trigger`, which says
-what caused the job, and makes **at most one job** for it. featherweight receives no events and watches no clock: your handler, or your scheduler, calls it.
+what caused the job, and makes **at most one job** for it. featherweight receives no events: your handler calls it, and for what comes due, [the scheduler](scheduler.md) or yours.
 
 ```python
 from featherweight import JobAlreadyExists, Trigger
@@ -112,7 +112,7 @@ job_id = await client.trigger(
 )
 ```
 
-[One job for one event](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/one-job-for-one-event.md) is the same as a program that runs.
+[One job for one event](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/one-job-for-one-event.md) is the same as a program that runs. For jobs that run on a schedule, [`featherweight.scheduler`](scheduler.md) calls `trigger` for you.
 
 `trigger(job, input, *, trigger, identity=None, resumable=False, resume_from=None)` returns the job id.
 
@@ -366,6 +366,6 @@ What your dead-letter handler does: [dead letters of your own queue](https://git
 
 ## What is not here
 
-- A worker registry, a scheduler and priorities.
+- A worker registry and priorities. (Jobs on a schedule: [scheduled jobs](scheduler.md).)
 - A loop that fails stuck jobs by itself (you call [`list_stuck` and `fail_stuck`](#stuck-jobs)), and finding a queued job whose message was lost.
 - An event channel such as pub/sub: events are read from the database for now.

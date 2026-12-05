@@ -14,12 +14,13 @@ comes out, retries what fails, and records what happened. You write the part tha
 - **Jobs.** A pipeline is a job: a declared class that runs in your process or on a worker, with a status, events and a result.
 - **Chat.** A streaming agent, for a browser or a terminal.
 - **Background jobs.** An agent starts another agent and goes on.
+- **Proactive work.** Jobs started by an event, once for each, or on a schedule.
 - **Traces.** OpenTelemetry spans for jobs, attempts, model calls and tool calls.
 
 ## What it is not
 
 - **Not a workflow engine.** A pipeline is plain Python: `if` and `for`, no graph to draw.
-- **Not a store for your data.** The framework stores metadata and nothing else. You bring the storage.
+- **Not a store for your data.** The framework stores metadata and nothing else. You bring the storage (a schedule's input is kept too, in a schedule store that you choose).
 - **Not a server or a UI.** It runs no server. You send its events wherever you like.
 
 Want durable execution or built-in evals? Look at Pydantic AI. Want a graph that pauses and resumes? Look at LangGraph.

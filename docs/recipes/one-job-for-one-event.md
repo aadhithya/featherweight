@@ -82,5 +82,5 @@ if __name__ == "__main__":
 ```
 
 If `trigger` raises anything but `JobAlreadyExists`, let the sender of the event try again (an error status for a webhook): the next call finishes what is left. Nothing
-retries it for you, and it is yours to receive events and to watch the clock. Read [the guide](../submitted-jobs.md#one-job-for-one-event-trigger) for the rules
+retries it for you, and it is yours to receive events. For what comes due, [the scheduler](../scheduler.md) calls `trigger`. Read [the guide](../submitted-jobs.md#one-job-for-one-event-trigger) for the rules
 and the known limits.

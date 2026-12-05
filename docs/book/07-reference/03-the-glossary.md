@@ -20,18 +20,18 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **catalog** | The list your application keeps of the tools, models or skills that users may pick from when they define an agent. featherweight has none: the builder is yours. [Agents built from JSON](../../recipes/agents-built-from-json.md) |
 | **check_output** | A method of an agent that rejects an output that a schema cannot, by raising. [Failures](../01-your-first-agent/05-failures-and-check-output.md) |
 | **content** | Inputs, outputs, messages, tool arguments and results, and error text. Never stored: it goes only to an observer that asks. [An observer](../06-bring-your-own-storage/05-an-observer.md) |
-| **conformance kit** | `testing.check_metadata_store`, `check_result_store`, `check_queue`, `check_observer`: they run the contract against your own implementation. [A result store](../06-bring-your-own-storage/02-a-result-store.md) |
+| **conformance kit** | `testing.check_metadata_store`, `check_result_store`, `check_queue`, `check_observer`, `check_schedule_store`: they run the contract against your own implementation. [A result store](../06-bring-your-own-storage/02-a-result-store.md) |
 | **delivery count** | How many times a queue has delivered a message. Higher than one means it came back. [A job queue](../06-bring-your-own-storage/03-a-job-queue.md) |
 | **depth** | How far down a chain of launches an agent is: 1 at the top. `max_depth` limits it. [Sub-agents](../02-abilities/04-sub-agents.md) |
 | **event** | One record for each change of a job's status (`queued`, `running`, `succeeded`...), streamed as SSE. [Status and events](../03-jobs-and-pipelines/02-status-and-events.md) |
 | **execution** | One start of a job by a worker. A job has a new one each time it is started again: after a takeover, or after it was given back to the queue. Not an attempt. [Several workers](../05-in-production/02-several-workers.md) |
-| **extra** | An optional install: `featherweight[mcp]`, `[anthropic]`, `[openai]`, `[postgres]`, `[otel]`, or `[all]`. [Install](../01-your-first-agent/01-install-and-set-up.md) |
+| **extra** | An optional install: `featherweight[mcp]`, `[anthropic]`, `[openai]`, `[postgres]`, `[otel]`, `[scheduler]`, or `[all]`. [Install](../01-your-first-agent/01-install-and-set-up.md) |
 | **group** | A label (`group_id`) that your application puts on runs that are in no job, to list them together. It has no status, no resume and no identity rule, and it is not a job. [Groups](../../agents.md#groups-runs-that-belong-together) |
 | **hash** | A fingerprint, stored instead of the content: `agent_hash` (the whole declaration), `job_hash`, `input_hash`, `output_hash` and `identity_hash`. [What happened](../01-your-first-agent/04-what-happened.md) |
 | **history** | The messages of a chat. It is yours: featherweight keeps none. [Stopping and the conversation](../04-chat/03-stopping-and-the-conversation.md) |
 | **identity** | Who a run is for: a small Pydantic model that your application defines and passes as `identity=`. Tools read it from their `RunContext`, a launched agent inherits it, and it crosses the queue to a worker. A job is for one identity. It is never shown to the model, stored or logged, and it is not a credential. Declared with `identity_type`. [Who is asking](../05-in-production/05-who-is-asking.md) |
 | **job** | A declared class, or a function with `@job`, that runs in your process or on a worker. It has a name, an id, a status, events and a result. [What a job is](../03-jobs-and-pipelines/01-what-a-job-is.md) |
-| **job context** | The `JobContext` that a job gets: it runs the job's agents (`run`, `run_many`, `stream`) and gives its database and result store, not the runner. [What a job's context gives](../../jobs.md#what-a-jobs-context-gives) |
+| **job context** | The `JobContext` that a job gets: it runs the job's agents (`run`, `run_many`, `stream`) and gives its metadata store and result store, not the runner. [What a job's context gives](../../jobs.md#what-a-jobs-context-gives) |
 | **job name** | The string a worker runs a job by. It is yours to choose, unique in what the worker looks in, stable, and it matches `[A-Za-z][A-Za-z0-9_.-]*`. [Identity spec](../../specs/identity.md#the-developers-responsibilities) |
 | **jobs_lookup** | The worker's fallback for jobs that are not declared in code: it is called only for a name that `jobs` does not have, and what it returns is checked. [Jobs that are not declared in code](../../submitted-jobs.md#jobs-that-are-not-declared-in-code) |
 | **launch** | An agent starts a sub-agent with `launch_agent` and waits for its result. [Sub-agents](../02-abilities/04-sub-agents.md) |
@@ -52,6 +52,9 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **result store** | Where job results are kept: `SqliteResultStore` or yours. [Results and the result store](../03-jobs-and-pipelines/03-results-and-the-result-store.md) |
 | **run log** | The rows of every job and every attempt, metadata only. [What happened](../01-your-first-agent/04-what-happened.md) |
 | **runner** | `AgentRunner`: it runs agents with retries, limits and a log. [Running it](../01-your-first-agent/03-running-it.md) |
+| **schedule** | A job, its input, and when it runs: a cron expression or an interval, in a time zone, for an identity if there is one. Saved in a schedule store. [Events and schedules](../05-in-production/07-events-and-schedules.md) |
+| **schedule store** | Where schedules are: `SqliteScheduleStore`, `PostgresScheduleStore`, or yours (a `ScheduleStore`), such as your own table of users' schedules. [Scheduled jobs](../../scheduler.md) |
+| **scheduler** | `Scheduler`: asks the store what is due and calls `client.trigger`. It runs no job; a worker does. [Scheduled jobs](../../scheduler.md#when-a-run-is-due) |
 | **seam** | Where your code meets featherweight: a typed argument, an abstract class or a hook, checked at the boundary and closed when misused. [Philosophy](../00-start-here/03-philosophy.md) |
 | **skill** | Instructions an agent reads when it needs them, in the Agent Skills format. [Skills](../02-abilities/03-skills.md) |
 | **span** | A unit of an OpenTelemetry trace: a job, an attempt, a model call or a tool call. [Observability](../05-in-production/04-observability.md) |
@@ -61,7 +64,7 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **stuck job** | A job on a queue that nothing will finish: its worker was lost, or it was never confirmed to be queued. `client.list_stuck` finds it, `client.fail_stuck` ends it. [Stuck jobs](../../submitted-jobs.md#stuck-jobs) |
 | **sub-agent** | An agent that another agent launches and waits for. Written `sub-agent` in prose, and `subagents` for the field that lists them. [Sub-agents](../02-abilities/04-sub-agents.md) |
 | **takeover** | Another worker taking a job whose worker died, as the same job with a higher execution. [Several workers](../05-in-production/02-several-workers.md) |
-| **trigger** | What caused a job (`Trigger(source, id, scheduled_for)`): `client.trigger` makes one job for it, however often it is called. Not a scheduler, and not an event of a job. [One job for one event](../../submitted-jobs.md#one-job-for-one-event-trigger) |
+| **trigger** | What caused a job (`Trigger(source, id, scheduled_for)`): `client.trigger` makes one job for it, however often it is called. Not a schedule, and not an event of a job. [One job for one event](../../submitted-jobs.md#one-job-for-one-event-trigger) |
 | **tool** | A function an agent may call. [Tools](../02-abilities/01-tools.md) |
 | **trace context** | The W3C carrier of a trace (`traceparent`) that travels in a queue message, so that a worker's span joins the trace of the client. [Observability](../05-in-production/04-observability.md) |
 | **worker** | `JobWorker`: the process that takes jobs from a queue and runs them. [Submit and a worker](../05-in-production/01-submit-and-a-worker.md) |

@@ -46,10 +46,11 @@ We test the providers and tools featherweight ships with. Other LangChain integr
 | **Acts for someone** | A typed identity reaches your tools, in your process and on workers, and never the model. What it may do is your tools' decision: you bring authentication and authorization. |
 | **Resume instead of rerun** | A pipeline that dies halfway picks up where it stopped, without paying for the steps that worked. |
 | **Workers, and a lost worker is fine** | Submit a job from your API, run it on workers, follow it live, cancel it. Lose a worker mid-job and another takes over. An email or a scheduled run that is reported twice can make just one job (`client.trigger`). A job that nothing will finish can be found and failed. |
+| **Runs on its own** | Jobs start when something happens or when the time comes: cron or intervals, from a schedule table of ours or your own. Or keep the scheduler you have. |
 | **Streams to your UI** | Chat answers and job status stream over standard protocols (AG-UI, the Vercel AI SDK, SSE), so a browser can listen as is. |
 | **See what it did** | OpenTelemetry traces of jobs, attempts, model calls and tool calls, in the format observability and evaluation platforms already read. Content stays off unless you turn it on. |
 | **Any model, any tool** | Gemini, Gemma, Claude, OpenAI or your own. MCP servers and skills plug in and stay out of the context until needed. |
-| **Your data, your storage** | The framework stores metadata and nothing else. Metadata stores, result stores, queues and observers are interfaces: implement one, run the kit that checks it. `SqliteMetadataStore` for local work and `PostgresMetadataStore` for deployment both ship, to get you going. |
+| **Your data, your storage** | The framework stores metadata and nothing else. Metadata stores, result stores, queues, schedule stores and observers are interfaces: implement one, run the kit that checks it. `SqliteMetadataStore` for local work and `PostgresMetadataStore` for deployment both ship, to get you going. |
 
 ## What you don't get
 
@@ -57,7 +58,7 @@ We test the providers and tools featherweight ships with. Other LangChain integr
 |---|---|
 | **A workflow engine** | No graph to draw, no nodes and edges. Order is `if` and `for`, and you already know those. |
 | **A server or a UI** | We stream, you serve. Bring your own API and frontend: it speaks AG-UI, the Vercel AI SDK and SSE. |
-| **Your data** | No stored conversations, no stored outputs. Metadata only. What happens to the rest is your call, and your problem. |
+| **Your data** | No stored conversations, no stored outputs. Metadata only, and the input of a schedule in a schedule store you choose. What happens to the rest is your call, and your problem. |
 | **An evaluation platform** | We don't score anything. We emit traces your platform already reads, and it does the judging. |
 | **A way around the rules** | An agent that doesn't declare itself properly doesn't run. These are opinions. Take them, or fork off. |
 
@@ -94,7 +95,7 @@ assistant that grows from a first agent to workers, chapter by chapter, with cod
 
 ```
 pip install featherweight
-pip install 'featherweight[all]'    # or just: mcp, anthropic, openai, postgres, otel
+pip install 'featherweight[all]'    # or just: mcp, anthropic, openai, postgres, otel, scheduler
 ```
 
 Python 3.12 or later. Import what you use: `from featherweight import AgentBase, AgentRunner`. (`import featherweight as ftw` works too.)

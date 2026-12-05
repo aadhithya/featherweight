@@ -100,4 +100,4 @@ ana -> rolled payment-form back to 4.1
 - [Approving what an agent proposes](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/approving-what-an-agent-proposes.md): a flight search agent, a typed proposal, an executor, and a tool that proposes.
 - [Asking the user in the middle of a job](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/asking-the-user-in-the-middle-of-a-job.md): two stages and `resume_from`.
 
-Next: Part 6 shows how to plug in your own storage.
+Next: jobs that nobody asked for, started by events and schedules.

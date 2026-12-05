@@ -199,8 +199,9 @@ These stay the application's, on purpose, and the guides, the book and the recip
 - **An identity says who, not what.** A file or a record that a run works on is a **reference** in the input, and the tool checks that the identity may read it
   ([files for agents and jobs](attachments.md#files-for-agents-and-jobs)). A resource in the identity would make "a job for this identity" differ per file.
 - **Keep it small,** and keep secrets out of it. Do not change an identity after a run has it.
-- **Do not let users declare stdio MCP servers.** A `StdioMCPServer` runs a command on your server. An application that builds agents from what users write allows only
-  `HttpMCPServer`, or servers from a list it controls.
+- **Do not let users declare MCP servers.** A `StdioMCPServer` runs a command on your server, and whoever declares an `HttpMCPServer` chooses the URL and which
+  environment variable is sent to it (`bearer_from`, `headers_from`), so any secret of the worker can be sent anywhere. An application that builds agents from what
+  users write lets them pick servers from a list that it controls.
 - **The name of an identity class is a name in the queue.** The kind is the class name, so a rename of an identity class between `submit` and the worker running the job fails that job (`InvalidJobIdentity`),
   as a renamed job fails a queued job, and changes the `identity_hash` of the runs after it, so a resume reruns their steps once. Rename when the queue is empty, or keep the old name.
 - **Names are the application's.** A job's name is a plain string it chooses, unique in what its [`jobs_lookup`](submitted-jobs.md#jobs-that-are-not-declared-in-code)
