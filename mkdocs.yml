@@ -155,6 +155,7 @@ nav:
       - specs/persistence.md
       - specs/jobs.md
       - specs/submitted-jobs.md
+      - specs/scheduler.md
       - specs/background-jobs.md
       - specs/observability.md
       - specs/configuration.md
