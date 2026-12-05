@@ -11,7 +11,7 @@ result in your store), [the runner](runner.md#launching-agents) (launching agent
 - [The principle](#the-principle)
 - [The tool](#the-tool)
 - [Where it runs](#where-it-runs)
-- [The jobs of a group](#the-jobs-of-a-group) (designed, not built)
+- [The jobs of a group](#the-jobs-of-a-group)
 - [Getting the result back](#getting-the-result-back)
 - [Events](#events)
 - [How long a child lives](#how-long-a-child-lives)
@@ -150,7 +150,7 @@ A failed child has `status="FAILED"` and its `error_type`, and a cancelled one `
 
 ## The jobs of a group
 
-**Designed, not built** (decided 2026-12-05). An application wants to see which jobs a chat, or a pipeline, started.
+Decided on 2026-12-05, built in [#322](https://github.com/aadhithya/featherweight/issues/322). An application wants to see which jobs a chat, or a pipeline, started.
 
 **A job belongs to a [group](runner.md#groups) when one of the group's runs started it.** Today's one way is a background job started by a grouped run or by one of its sub-agents. It is worked out from
 what is recorded already, `jobs.parent_attempt_id` and the `group_id` of that attempt: nothing is added to the job or to the queue's message, and it is the same for a job run here and on a worker. One

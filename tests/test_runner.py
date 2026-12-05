@@ -8,6 +8,7 @@ from langchain_core.tools import BaseTool, tool
 
 from featherweight import runner as runner_module
 from featherweight.fingerprint import error_fields, input_hash, output_hash, text_hash, tools_hash
+from featherweight.jobs import JobContext
 from featherweight.model_settings import Gemini, ModelSettings
 from featherweight.models import AgentInput, Status
 from featherweight.runner import AgentRunner, ModelSetupError, is_non_retryable
@@ -35,7 +36,7 @@ OK = lambda text="hi", **kw: structured_reply("EchoOutput", {"echoed": text}, **
 async def test_success(db):
     job_id = await db.create_job("learn")
     model = Scripted(script=[OK(model="gemini-3.5-flash-lite")])
-    result = await runner_with(db, model).run(Echo, EchoInput(text="hello"), job_id=job_id)
+    result = await JobContext(runner=runner_with(db, model), job_id=job_id).run(Echo, EchoInput(text="hello"))
 
     assert result.status == Status.SUCCESS
     assert isinstance(result.output, EchoOutput)

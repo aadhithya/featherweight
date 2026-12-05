@@ -109,8 +109,8 @@ problems are returned in the result.
 
 ## What it shows about the harness
 
-- A pipeline is an ordinary async function, `learn_document_tree(runner, store, documents, category, job_id=...)`. It
-  calls `runner.run` and `runner.run_many`, runs code between the calls, and runs inside a job (`run_job`, with a typed input and output).
+- A pipeline is an ordinary async function, `learn_document_tree(ctx, store, documents, category)`, where `ctx` is the
+  context of the job it runs in (`run_job`, with a typed input and output). It calls `ctx.run` and `ctx.run_many`, and runs code between the calls.
 - Typed agents make hand-offs cheap: the output model of one agent is the input of a function, which builds the input
   model of the next.
 - Retries and `check_output` absorb an occasional bad reply; pipeline code decides what is fatal (one section failing)
@@ -118,7 +118,7 @@ problems are returned in the result.
 - The trace is what makes development bearable: the prompts were improved by reading the `attempts` rows of failed
   attempts, not by guessing.
 
-To build your own: define the agents, write the pipeline as an async function of `(runner, ..., job_id)`, run it with
+To build your own: define the agents, write the pipeline as an async function of `(ctx, ...)`, run it from a job with
 `run_job`, and test it with a mocked model. [The recipes](recipes/testing-with-a-fake-model.md) have a scripted fake
 chat model and a whole test file. Add a few real-model tests on small fixtures for what mocks cannot show.
 

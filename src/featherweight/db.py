@@ -77,6 +77,24 @@ class AttemptRecord(_Model):
         None  # the execution of the job that makes it; None: the job's `executions` when the run is created
     )
     thread_id: str | None = None  # a streaming run: the conversation the client named
+    group_id: str | None = None  # the application's label on a run that is in no job (docs/specs/runner.md#groups)
+
+
+class JobRecord(_Model):
+    """What a new job is written from (`insert_job`, `insert_or_find_job`). A field that does not apply is `None`. A field that is
+    added later has a default, so that it changes no signature of a `Database` (docs/specs/persistence.md#groups)."""
+
+    job_id: str
+    name: str
+    resumed_from: str | None = None
+    resumable: bool = False
+    job_version: str | None = None
+    job_hash: str | None = None
+    input_hash: str | None = None
+    parent_attempt_id: str | None = None  # a background job: the attempt that starts it
+    trigger_source: str | None = None  # a job made for a trigger, and which one
+    trigger_id: str | None = None
+    scheduled_for: datetime | None = None  # in UTC
 
 
 class AttemptFinish(_Model):
@@ -254,6 +272,7 @@ class AttemptRow(_Row):
     reused_from_attempt_id: str | None
     job_execution: int | None  # the execution of the job that made the run (its `executions` then); None without a job
     thread_id: str | None
+    group_id: str | None = None  # the group of a run that is in no job
     status: Status
     error_type: str | None
     error_hash: str | None
@@ -320,7 +339,16 @@ class Database(ABC):
         """
         resumable = await self._resumable(resume_from, resumable)
         return await self.insert_job(
-            job_id or new_id(), name, resume_from, resumable, job_version, job_hash, input_hash, parent_attempt_id
+            JobRecord(
+                job_id=job_id or new_id(),
+                name=name,
+                resumed_from=resume_from,
+                resumable=resumable,
+                job_version=job_version,
+                job_hash=job_hash,
+                input_hash=input_hash,
+                parent_attempt_id=parent_attempt_id,
+            )
         )
 
     async def _resumable(self, resume_from: str | None, resumable: bool) -> bool:
@@ -339,17 +367,7 @@ class Database(ABC):
         return True
 
     @abstractmethod
-    async def insert_job(
-        self,
-        job_id: str,
-        name: str,
-        resumed_from: str | None,
-        resumable: bool,
-        job_version: str | None,
-        job_hash: str | None,
-        input_hash: str | None,
-        parent_attempt_id: str | None = None,
-    ) -> str:
+    async def insert_job(self, job: JobRecord) -> str:
         """Write a new job in status `INIT`, and return its id. The rules are checked in `create_job`."""
 
     # jobs made for a trigger (docs/specs/submitted-jobs.md#triggers)
@@ -379,32 +397,22 @@ class Database(ABC):
             scheduled_for = scheduled_for.astimezone(UTC)
         resumable = await self._resumable(resume_from, resumable)
         return await self.insert_or_find_job(
-            new_id(),
-            name,
-            trigger_source,
-            trigger_id,
-            scheduled_for,
-            resume_from,
-            resumable,
-            job_version,
-            job_hash,
-            input_hash,
+            JobRecord(
+                job_id=new_id(),
+                name=name,
+                resumed_from=resume_from,
+                resumable=resumable,
+                job_version=job_version,
+                job_hash=job_hash,
+                input_hash=input_hash,
+                trigger_source=trigger_source,
+                trigger_id=trigger_id,
+                scheduled_for=scheduled_for,
+            )
         )
 
     @abstractmethod
-    async def insert_or_find_job(
-        self,
-        job_id: str,
-        name: str,
-        trigger_source: str,
-        trigger_id: str,
-        scheduled_for: datetime | None,
-        resumed_from: str | None,
-        resumable: bool,
-        job_version: str | None,
-        job_hash: str | None,
-        input_hash: str,
-    ) -> tuple[JobRow, bool]:
+    async def insert_or_find_job(self, job: JobRecord) -> tuple[JobRow, bool]:
         """Write a new job in status `INIT`, with no `queued_at`, and its `queued` event, in one atomic step, **unless a job with
         this `name`, `trigger_source`, `trigger_id` and `scheduled_for` exists** (two that have no `scheduled_for` are equal in
         it). Return that job, new or old, and whether it was written. A unique constraint of the database must decide, so that
@@ -612,5 +620,12 @@ class Database(ABC):
         how a job stays for one identity (docs/specs/identity.md)."""
 
     @abstractmethod
-    async def list_attempts(self, *, job_id: str | None = None, run_id: str | None = None) -> list[AttemptRow]:
-        """Runs in the order they were made, optionally of one job and/or one run."""
+    async def list_attempts(
+        self, *, job_id: str | None = None, run_id: str | None = None, group_id: str | None = None
+    ) -> list[AttemptRow]:
+        """Attempts in the order they were made, optionally of one job, one run and/or one group."""
+
+    @abstractmethod
+    async def list_jobs(self, *, group_id: str) -> list[JobRow]:
+        """The jobs that belong to a group, oldest first: those that one of the group's runs started, as a background job
+        (`parent_attempt_id` is an attempt that has the `group_id`). All of them (docs/specs/background-jobs.md#the-jobs-of-a-group)."""

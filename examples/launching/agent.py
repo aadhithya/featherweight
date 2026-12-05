@@ -5,7 +5,7 @@
 
 Needs GOOGLE_API_KEY. The `Editor` may launch two agents, and only those: it is told their names and descriptions, asks
 for the input one expects with `get_agent_schema`, and launches it with `launch_agent`. After each request the script
-prints the runs of the job as a tree, which is how launches are recorded: every row knows the attempt that launched it.
+prints the runs of the group as a tree, which is how launches are recorded: every row knows the attempt that launched it.
 
 Set FTW_LOG_LEVEL=INFO (`FTW_LOG_LEVEL=INFO make example-launching`) to see the log lines: each attempt, each launch and each token count.
 """
@@ -15,6 +15,7 @@ import os
 import sys
 from pathlib import Path
 from typing import ClassVar
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))  # so that this runs without installing anything
 
@@ -105,7 +106,7 @@ SAMPLES = [
 
 
 def print_tree(rows) -> None:
-    """The runs of one job, each under the attempt that launched it."""
+    """The runs of one group, each under the attempt that launched it."""
     children: dict[str | None, list] = {}
     for row in rows:
         children.setdefault(row.parent_attempt_id, []).append(row)
@@ -128,14 +129,14 @@ async def main(requests: list[str]) -> int:
         runner = AgentRunner(db)
         for request in requests:
             print(f"\n> {request}")
-            job_id = await db.create_job("launching-demo")
-            result = await runner.run(Editor, EditorInput(request=request), job_id=job_id)
+            group_id = f"launching-demo-{uuid4()}"  # a label of ours, to list these runs together
+            result = await runner.run(Editor, EditorInput(request=request), group_id=group_id)
             if result.status == Status.SUCCESS and result.output is not None:
-                print(f"\n{result.output.headline}\n{result.output.summary}\n\nruns of this job:")
+                print(f"\n{result.output.headline}\n{result.output.summary}\n\nruns of this group:")
             else:
                 failed += 1
-                print(f"\nfailed: {result.error}\n\nruns of this job:")
-            print_tree(await db.list_attempts(job_id=job_id))
+                print(f"\nfailed: {result.error}\n\nruns of this group:")
+            print_tree(await db.list_attempts(group_id=group_id))
     return 1 if failed else 0
 
 

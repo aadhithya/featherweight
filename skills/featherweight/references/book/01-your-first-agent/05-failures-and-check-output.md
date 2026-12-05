@@ -47,11 +47,10 @@ class IncidentSummariser(AgentBase):
 async def main() -> None:
     report = Report(text=Path("reports/02-sign-in-trouble.txt").read_text())  # this report names no service
     async with SqliteDatabase(default_db_path()) as db:
-        job_id = await db.create_job("incident-report")  # a job id groups the runs of one piece of work
         # the class, not an instance: the runner builds the agent
-        result = await AgentRunner(db).run(IncidentSummariser, report, job_id=job_id)
+        result = await AgentRunner(db).run(IncidentSummariser, report)
         print(result.status.value, f"attempts={result.attempts}", result.output if result.output else result.error)
-        for row in await db.list_attempts(job_id=job_id):
+        for row in await db.list_attempts(run_id=result.run_id):
             print(f"attempt {row.attempt}: {row.status.value} {row.error_type or ''}")
 
 

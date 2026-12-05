@@ -94,9 +94,9 @@ from featherweight import AgentRunner, Status, SqliteDatabase
 
 async def main():
     async with SqliteDatabase("featherweight.db") as db:
-        job_id = await db.create_job("demo")  # runs of one pipeline share a job
+        group = "demo"  # your own label: runs of one piece of work can be listed together
         runner = AgentRunner(db)
-        result = await runner.run(PeopleExtractor, ExtractInput(text="Anna Berger met Tom Okafor."), job_id=job_id)
+        result = await runner.run(PeopleExtractor, ExtractInput(text="Anna Berger met Tom Okafor."), group_id=group)
         if result.status == Status.SUCCESS:
             print(result.output.people)
         else:
@@ -106,12 +106,14 @@ async def main():
 asyncio.run(main())
 ```
 
-`runner.run_many(Agent, inputs, job_id=...)` runs one agent over many inputs at once and returns results in input order.
+`runner.run_many(Agent, inputs, group_id=...)` runs one agent over many inputs at once and returns results in input order.
 
 ## Rules that save you a round trip
 
 - **Import what you use:** `from featherweight import AgentBase, AgentRunner`, not `import featherweight as ftw`.
-- **A `job_id` is the job a run belongs to, not the run's id.** A job has many runs; a run has a `run_id`, and each of its attempts an `attempt_id`.
+- **`job_id` is a job's, `group_id` is yours.** A run has a `run_id`, and each of its attempts an `attempt_id`. To list runs together, pass
+  `group_id=` (any string you choose) to `run`, `run_many` or `stream`. `job_id` is only the id of a job; `run` does not take it. Inside a job, run agents
+  with the job's context (`ctx.run`, `ctx.run_many`, `ctx.stream`), which does not give you the runner.
 - **featherweight keeps metadata only** (status, tokens, timing, hashes). Inputs, outputs and results go to stores you provide
   (`ResultStore`, `Database`, `JobQueue` are interfaces you can implement), so never expect it to hold them.
 - **Pass the class to the runner, not an instance.** `runner.run(PeopleExtractor, input)`. The runner builds it.

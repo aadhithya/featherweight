@@ -8,7 +8,7 @@ Read the run log: what featherweight recorded about a run.
 
 <!-- code: code/1-4/app.py -->
 ```python
-"""Chapter 1-4: the same run, grouped by a job id, and what the run log recorded."""
+"""Chapter 1-4: the same run, and what the run log recorded about it."""
 
 import asyncio
 from pathlib import Path
@@ -45,12 +45,11 @@ class IncidentSummariser(AgentBase):
 async def main() -> None:
     report = Report(text=Path("reports/01-checkout-outage.txt").read_text())
     async with SqliteDatabase(default_db_path()) as db:
-        job_id = await db.create_job("incident-report")  # a job id groups the runs of one piece of work
         # the class, not an instance: the runner builds the agent
-        result = await AgentRunner(db).run(IncidentSummariser, report, job_id=job_id)
+        result = await AgentRunner(db).run(IncidentSummariser, report)
         print(result.status.value, result.output)
         for row in await db.list_attempts(
-            job_id=job_id
+            run_id=result.run_id
         ):  # one row for each attempt: metadata, never the report or the summary
             print(
                 f"attempt {row.attempt}: {row.status.value}, {row.model_name}, tokens={row.input_tokens}+{row.output_tokens}, "
@@ -72,7 +71,8 @@ attempt 1: SUCCESS, gemini-3.5-flash-lite, tokens=312+96, 2210 ms, input_hash=2d
 - **One row for each attempt:** its status, the model, the tokens, the time and the hashes. A retry is its own row (the next chapter).
 - **Metadata and nothing else.** The row has the hash of the report, never the report, and not the summary either. The framework stores
   metadata and you bring the storage: where the report and the summary live is your decision.
-- **`create_job` gives a job id**, which groups the runs of one piece of work. Jobs get their own part, [Part 3](../03-jobs-and-pipelines/01-what-a-job-is.md).
+- **`result.run_id` names the run**, and `list_attempts(run_id=...)` lists its attempts. To list several runs together, pass `group_id=`, a label you
+  choose, to `run`. A job lists its runs by its own id: [Part 3](../03-jobs-and-pipelines/01-what-a-job-is.md).
 - **The run log is a `Database`:** `SqliteDatabase` here, `PostgresDatabase` for a deployment, or your own ([Part 6](../06-bring-your-own-storage/01-postgres.md)).
 - The file is `/data/book.db`. `make clean` in `docs/book/code` resets it.
 

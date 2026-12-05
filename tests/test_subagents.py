@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
 from featherweight.context import RunContext
 from featherweight.fingerprint import input_hash, tools_hash
+from featherweight.jobs import JobContext
 from featherweight.model_settings import ModelSettings
 from featherweight.models import AgentBase, AgentInput, AgentOutput, Status
 from featherweight.runner import _Slot
@@ -150,7 +151,7 @@ async def test_a_launch_runs_the_child_in_the_same_job_and_returns_its_output_to
     model = Scripted(script=[launch_child(), child_done("the summary"), parent_done()])
     job_id = await db.create_job("launch")
 
-    result = await runner_with(db, model).run(Parent, PARENT_INPUT, job_id=job_id)
+    result = await JobContext(runner=runner_with(db, model), job_id=job_id).run(Parent, PARENT_INPUT)
 
     assert result.status == Status.SUCCESS and result.output.answer == "done"
     parent_row, child_row = await db.list_attempts(job_id=job_id)

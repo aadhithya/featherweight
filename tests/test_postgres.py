@@ -22,6 +22,7 @@ from psycopg_pool import PoolTimeout
 from featherweight import testing
 from featherweight.db import AttemptRecord
 from featherweight.errors import SetupError
+from featherweight.jobs import JobContext
 from featherweight.migrations import MIGRATIONS, Migration
 from featherweight.models import Status
 from featherweight.postgres import PostgresDatabase
@@ -337,10 +338,10 @@ async def test_a_runner_on_postgres_runs_resumes_and_keeps_no_content(schema):
         runner = runner_with(db, fake, max_attempts=1, results=store)
         assert runner.results is store
         job = await db.create_job("p", resumable=True)
-        result = await runner.run(Echo, EchoInput(text="secret question"), job_id=job)
+        result = await JobContext(runner=runner, job_id=job).run(Echo, EchoInput(text="secret question"))
         assert result.status is Status.SUCCESS
         retry = await db.create_job("p", resume_from=job)
-        again = await runner.run(Echo, EchoInput(text="secret question"), job_id=retry)
+        again = await JobContext(runner=runner, job_id=retry).run(Echo, EchoInput(text="secret question"))
         assert again.reused and sum(fake.counts.values()) == 1  # the second run called no model
         (first, second) = await db.list_attempts()
         assert first.output_hash == second.output_hash and second.reused_from_attempt_id == first.attempt_id
@@ -364,7 +365,7 @@ async def test_postgres_has_no_default_result_store(schema):
             db, Reactive(respond=lambda *_: structured_reply("EchoOutput", {"echoed": "a"}), delay_s=0), results=None
         )
         with pytest.raises(SetupError, match="no result store"):
-            await runner.run(Echo, EchoInput(text="a"), job_id=retry)
+            await JobContext(runner=runner, job_id=retry).run(Echo, EchoInput(text="a"))
 
 
 # no server needed
@@ -708,3 +709,27 @@ async def test_a_missing_psycopg_pool_says_which_extra_to_install(monkeypatch):
     monkeypatch.setitem(sys.modules, "psycopg_pool", None)
     with pytest.raises(SetupError, match=r"psycopg_pool is not installed.*featherweight\[postgres\]"):
         await PostgresDatabase("postgresql://x").connect()
+
+
+@needs_postgres
+async def test_a_database_from_before_groups_keeps_its_runs_and_they_have_no_group(schema, monkeypatch):
+    monkeypatch.setattr("featherweight.postgres.MIGRATIONS", MIGRATIONS[:8])  # the schema before groups
+    async with PostgresDatabase(URL, schema=schema) as db:
+        job_id = await db.create_job("p")
+    await execute(
+        schema,
+        "INSERT INTO attempts (attempt_id, run_id, attempt, job_id, depth, agent_name, agent_version, agent_hash, "
+        "system_prompt_hash, tools_hash, provider, model_name, reasoning, settings, input_hash, status, created_at) "
+        "VALUES ('old', 'r', 1, %s, 1, 'a', '1', %s, %s, %s, 'fake', 'm', 'low', '{}', %s, 'SUCCESS', now())",
+        job_id,
+        *(sha(x) for x in "apti"),
+    )
+    monkeypatch.undo()
+
+    async with PostgresDatabase(URL, schema=schema) as db:
+        old = await db.get_attempt("old")
+        assert old is not None and (old.job_id, old.group_id) == (job_id, None)  # nothing is filled in
+    indexes = {
+        r["indexname"] for r in await query(schema, "SELECT indexname FROM pg_indexes WHERE schemaname = %s", schema)
+    }
+    assert {"idx_attempts_group", "idx_jobs_parent"} <= indexes

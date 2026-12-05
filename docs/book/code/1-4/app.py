@@ -1,4 +1,4 @@
-"""Chapter 1-4: the same run, grouped by a job id, and what the run log recorded."""
+"""Chapter 1-4: the same run, and what the run log recorded about it."""
 
 import asyncio
 from pathlib import Path
@@ -35,12 +35,11 @@ class IncidentSummariser(AgentBase):
 async def main() -> None:
     report = Report(text=Path("reports/01-checkout-outage.txt").read_text())
     async with SqliteDatabase(default_db_path()) as db:
-        job_id = await db.create_job("incident-report")  # a job id groups the runs of one piece of work
         # the class, not an instance: the runner builds the agent
-        result = await AgentRunner(db).run(IncidentSummariser, report, job_id=job_id)
+        result = await AgentRunner(db).run(IncidentSummariser, report)
         print(result.status.value, result.output)
         for row in await db.list_attempts(
-            job_id=job_id
+            run_id=result.run_id
         ):  # one row for each attempt: metadata, never the report or the summary
             print(
                 f"attempt {row.attempt}: {row.status.value}, {row.model_name}, tokens={row.input_tokens}+{row.output_tokens}, "

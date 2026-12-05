@@ -5,7 +5,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from ag_ui.core import (
@@ -255,6 +255,19 @@ def _as_job(entry: Any) -> Any:
     return as_job(entry)
 
 
+GROUP_ID_BYTES = 512  # the longest `group_id`, as for the `source` and `id` of a trigger: an index entry has a limit
+
+
+def _check_group(group_id: str | None) -> None:
+    """A `group_id` is `None` (no group) or a string of 1 to `GROUP_ID_BYTES` bytes. The text of the error does not quote it."""
+    if group_id is None:
+        return
+    if not isinstance(group_id, str):
+        raise TypeError(f"group_id must be a string or None, got {type(group_id).__name__}")
+    if not group_id or len(group_id.encode()) > GROUP_ID_BYTES:
+        raise ValueError(f"group_id must be 1 to {GROUP_ID_BYTES} bytes (UTF-8); pass None for no group")
+
+
 class AgentRunner:
     def __init__(
         self,
@@ -362,20 +375,37 @@ class AgentRunner:
         return self._mcp
 
     async def run(
-        self, agent_cls: type[AgentBase], agent_input: AgentInput, *, job_id: str | None = None, identity: Any = None
+        self, agent_cls: type[AgentBase], agent_input: AgentInput, *, group_id: str | None = None, identity: Any = None
     ) -> AgentResult[Any]:
-        """Run an agent. Runtime failures come back as a FAILED result; they are not raised.
+        """Run an agent, in no job. Runtime failures come back as a FAILED result; they are not raised.
 
         A run log (`Database`) that fails is not a failure of the run: its error is raised, as it is.
-        Programming errors still raise: an input that is not the agent's `input_model`, a `job_id` that does not exist, an
-        `identity` that is missing, of the wrong type, or given when no `identity_type` is declared, and an identity that is not
-        the one of the job (`ValueError`: a job is for one identity). A streaming agent is run with `stream()`.
+        Programming errors still raise: an input that is not the agent's `input_model`, a `group_id` that is empty or longer
+        than 512 bytes, an `identity` that is missing, of the wrong type, or given when no `identity_type` is declared. A
+        streaming agent is run with `stream()`.
+
+        `group_id` is the application's own label, to list runs together (`list_attempts(group_id=...)`). A launched agent has
+        it too. It gives nothing else: no resume, and no rule about who the runs of a group are for. To run an agent as part of
+        a job, use the job's context (`ctx.run`).
 
         `identity` is who the run is for. The tools read it from their `RunContext`, a launched agent inherits it, and it is never
         shown to the model.
         """
+        _check_group(group_id)
+        return await self._run_call(agent_cls, agent_input, job_id=None, group_id=group_id, identity=identity)
+
+    async def _run_call(
+        self,
+        agent_cls: type[AgentBase],
+        agent_input: AgentInput,
+        *,
+        job_id: str | None,
+        group_id: str | None,
+        identity: Any,
+    ) -> AgentResult[Any]:
+        """`run`, with the job: for `run` (no job) and for a job's context (no group)."""
         await self._check_call(agent_cls, identity, job_id)
-        return await self._run_for(agent_cls, agent_input, job_id, identity)
+        return await self._run_for(agent_cls, agent_input, job_id, group_id, identity)
 
     async def _check_call(self, agent_cls: type[AgentBase], identity: Any, job_id: str | None) -> None:
         """What `run` and `run_many` check once, at the call, before anything runs or is written: a streaming agent, the identity
@@ -399,26 +429,54 @@ class AgentRunner:
             )
 
     async def _run_for(
-        self, agent_cls: type[AgentBase], agent_input: AgentInput, job_id: str | None, identity: Any
+        self,
+        agent_cls: type[AgentBase],
+        agent_input: AgentInput,
+        job_id: str | None,
+        group_id: str | None,
+        identity: Any,
     ) -> AgentResult[Any]:
         """Run with `identity` as the identity of the run, for the tools and for what the run launches."""
         token = CURRENT_IDENTITY.set(identity)
         try:
-            return await self._run(agent_cls, agent_input, job_id=job_id)
+            return await self._run(agent_cls, agent_input, job_id=job_id, group_id=group_id)
         finally:
             CURRENT_IDENTITY.reset(token)
 
     def stream(
-        self, agent_cls: type[StreamingAgent], chat_input: ChatInput, *, job_id: str | None = None, identity: Any = None
+        self,
+        agent_cls: type[StreamingAgent],
+        chat_input: ChatInput,
+        *,
+        group_id: str | None = None,
+        identity: Any = None,
     ) -> StreamingRun:
-        """Run a streaming agent. Returns at once; the run starts when you loop over it, and its events (AG-UI's) come as
-        the model writes. A failure is an `RUN_ERROR` event and a FAILED row, not an exception; and nothing is retried.
+        """Run a streaming agent, in no job. Returns at once; the run starts when you loop over it, and its events (AG-UI's)
+        come as the model writes. A failure is an `RUN_ERROR` event and a FAILED row, not an exception; and nothing is retried.
 
         A conversation with more attachments or bytes than the agent allows raises `AttachmentLimitError` (a `BadRequest`:
         the client's request, not a mistake of the application). Programming errors raise, as for `run()`: an agent that is not
-        a streaming agent, an input that is not a `ChatInput`, an `identity` that is missing or of the wrong type, or a `job_id`
-        that does not exist or a job that is for another identity (raised when the loop starts).
+        a streaming agent, an input that is not a `ChatInput`, a `group_id` that is empty or too long, or an `identity` that is
+        missing or of the wrong type.
+
+        `group_id` is as for `run()`. It is not taken from `chat_input.thread_id`: pass that if you want them to be the same,
+        after checking that the thread is the user's.
         """
+        _check_group(group_id)
+        return self._new_stream(agent_cls, chat_input, job_id=None, group_id=group_id, identity=identity)
+
+    def _new_stream(
+        self,
+        agent_cls: type[StreamingAgent],
+        chat_input: ChatInput,
+        *,
+        job_id: str | None,
+        group_id: str | None,
+        identity: Any,
+        on_start: Callable[[], None] | None = None,
+    ) -> StreamingRun:
+        """`stream`, with the job: for `stream` (no job) and for a job's context (no group). `on_start` is called when the
+        loop starts, before anything is written: it may raise."""
         if not (isinstance(agent_cls, type) and issubclass(agent_cls, StreamingAgent)):
             raise TypeError(
                 f"{getattr(agent_cls, '__name__', agent_cls)} is not a streaming agent: run it with runner.run()"
@@ -428,9 +486,13 @@ class AgentRunner:
         agent_cls.check_attachments(chat_input)  # before any run or row exists
         self.identity.check(identity)
         self._check_background_setup(agent_cls())  # ty: ignore[missing-argument]  # a subclass supplies the defaults
-        return StreamingRun(
-            new_id(), lambda run, emit: self._stream(agent_cls, chat_input, run, emit, job_id=job_id, identity=identity)
-        )
+
+        def start(run: StreamingRun, emit: Callable[[BaseEvent], None]) -> Awaitable[None]:
+            if on_start is not None:
+                on_start()
+            return self._stream(agent_cls, chat_input, run, emit, job_id=job_id, group_id=group_id, identity=identity)
+
+        return StreamingRun(new_id(), start)
 
     def cancel(self, run_id: str) -> bool:
         """Stop a streaming run of this runner by its id (the `run_id` of its `RUN_STARTED` event). It ends as `run.cancel()`
@@ -449,6 +511,7 @@ class AgentRunner:
         emit: Callable[[BaseEvent], None],
         *,
         job_id: str | None,
+        group_id: str | None = None,
         identity: Any = None,
     ) -> None:
         """The whole of a streamed turn, in the task of the run: the row, the MCP servers, the events, and the end.
@@ -467,7 +530,8 @@ class AgentRunner:
             job_id, identity
         )  # a stream is not async: the job is checked when the loop starts
         logger.info(
-            "stream_started run_id=%s attempt_id=%s agent=%s version=%s model=%s reasoning=%s job_id=%s thread_id=%s",
+            "stream_started run_id=%s attempt_id=%s agent=%s version=%s model=%s reasoning=%s job_id=%s group_id=%s "
+            "thread_id=%s",
             run.run_id,
             run.attempt_id,
             agent.name,
@@ -475,6 +539,7 @@ class AgentRunner:
             agent.model.model,
             agent.model.label(),
             job_id,
+            group_id,
             chat_input.thread_id,
         )
         lease = Lease(self._connections)
@@ -509,6 +574,7 @@ class AgentRunner:
                         input_hash=input_hash(chat_input),  # the words stay with the application
                         identity_hash=identity_hash(CURRENT_IDENTITY.get()),
                         thread_id=chat_input.thread_id,
+                        group_id=group_id,
                     )
                 )
             self._streams[run.run_id] = run
@@ -522,6 +588,8 @@ class AgentRunner:
                         attempt=1,
                         max_attempts=1,
                         job_id=job_id,
+                        group_id=group_id,
+                        thread_id=chat_input.thread_id,
                         agent_name=agent.name,
                         agent_version=agent.version,
                         agent_description=agent.description,
@@ -539,7 +607,17 @@ class AgentRunner:
             emit(RunStartedEvent(thread_id=thread_id, run_id=run.run_id))
             consumer = asyncio.create_task(
                 self._consume(
-                    agent, chat_input, system_prompt, can_launch, registry, setup_error, job_id, run, turn, emit
+                    agent,
+                    chat_input,
+                    system_prompt,
+                    can_launch,
+                    registry,
+                    setup_error,
+                    job_id,
+                    group_id,
+                    run,
+                    turn,
+                    emit,
                 )
             )
             run._interrupt = consumer.cancel
@@ -583,6 +661,7 @@ class AgentRunner:
         registry: ToolRegistry,
         setup_error: Exception | None,
         job_id: str | None,
+        group_id: str | None,
         run: StreamingRun,
         turn: "_Turn",
         emit: Callable[[BaseEvent], None],
@@ -597,7 +676,11 @@ class AgentRunner:
             if setup_error is not None:
                 raise setup_error
             context = RunContext(
-                job_id=job_id, run_id=run.run_id, attempt_id=run.attempt_id, identity=CURRENT_IDENTITY.get()
+                job_id=job_id,
+                run_id=run.run_id,
+                attempt_id=run.attempt_id,
+                identity=CURRENT_IDENTITY.get(),
+                group_id=group_id,
             )
             async for event in self._stream_events(
                 agent, chat_input, system_prompt, context, slot, can_launch, registry, turn.mapper, run._new_messages
@@ -783,12 +866,13 @@ class AgentRunner:
         agent_input: AgentInput,
         *,
         job_id: str | None,
+        group_id: str | None = None,
         parent_attempt_id: str | None = None,
         parent_tool_call_id: str | None = None,
         depth: int = 1,
     ) -> AgentResult[Any]:
         """`run`, for the agents launched by other agents too: `depth` is 1 for a top-level run, and the child shares
-        the job and records the attempt that launched it. The run holds a lease on its MCP servers from its first
+        the job and the group, and records the attempt that launched it. The run holds a lease on its MCP servers from its first
         attempt to its last, so that a retry does not start them again, and lets go of them when it is done."""
         lease = Lease(self._connections)
         try:
@@ -797,6 +881,7 @@ class AgentRunner:
                 agent_input,
                 lease,
                 job_id=job_id,
+                group_id=group_id,
                 parent_attempt_id=parent_attempt_id,
                 parent_tool_call_id=parent_tool_call_id,
                 depth=depth,
@@ -811,6 +896,7 @@ class AgentRunner:
         lease: Lease,
         *,
         job_id: str | None,
+        group_id: str | None,
         parent_attempt_id: str | None,
         parent_tool_call_id: str | None,
         depth: int,
@@ -831,13 +917,14 @@ class AgentRunner:
         started = time.perf_counter()
 
         logger.info(
-            "run_started run_id=%s agent=%s version=%s model=%s reasoning=%s job_id=%s max_attempts=%d",
+            "run_started run_id=%s agent=%s version=%s model=%s reasoning=%s job_id=%s group_id=%s max_attempts=%d",
             run_id,
             agent.name,
             agent.version,
             agent.model.model,
             agent.model.label(),
             job_id,
+            group_id,
             self.max_attempts,
         )
 
@@ -886,6 +973,7 @@ class AgentRunner:
                         settings=agent.model.model_dump(mode="json"),
                         input_hash=input_hash(agent_input),
                         identity_hash=identity_hash(CURRENT_IDENTITY.get()),
+                        group_id=group_id,
                     )
                 )
             scope: Entered | None = None  # the observers' scope of this attempt, once it runs
@@ -926,6 +1014,7 @@ class AgentRunner:
                             attempt=attempt,
                             max_attempts=self.max_attempts,
                             job_id=job_id,
+                            group_id=group_id,
                             parent_attempt_id=parent_attempt_id,
                             parent_tool_call_id=parent_tool_call_id,
                             depth=depth,
@@ -944,7 +1033,11 @@ class AgentRunner:
                     if setup_error is not None:
                         raise setup_error
                     context = RunContext(
-                        job_id=job_id, run_id=run_id, attempt_id=attempt_id, identity=CURRENT_IDENTITY.get()
+                        job_id=job_id,
+                        run_id=run_id,
+                        attempt_id=attempt_id,
+                        identity=CURRENT_IDENTITY.get(),
+                        group_id=group_id,
                     )
                     output, input_tokens, output_tokens, reported_model = await self._attempt(
                         agent, agent_input, system_prompt, message, context, slot, depth, can_launch, registry
@@ -1243,10 +1336,10 @@ class AgentRunner:
         agent_cls: type[AgentBase],
         agent_inputs: Sequence[AgentInput],
         *,
-        job_id: str | None = None,
+        group_id: str | None = None,
         identity: Any = None,
     ) -> list[AgentResult[Any]]:
-        """Run one agent over many inputs concurrently (fan-out), all for the same `identity`.
+        """Run one agent over many inputs concurrently (fan-out), all for the same `identity` and in the same group.
 
         Results come back in input order. As with `run`, runtime failures are FAILED results, not
         exceptions, so the caller decides what a failure means. There is no limit of its own: the
@@ -1255,15 +1348,37 @@ class AgentRunner:
         A run that raises (a run log that fails, an input of the wrong type) ends the call: the runs that have not finished are
         cancelled, and once they have stopped its error is raised, as it is. Cancelling the caller cancels them too.
         """
+        _check_group(group_id)
+        return await self._run_many_call(agent_cls, agent_inputs, job_id=None, group_id=group_id, identity=identity)
+
+    async def _run_many_call(
+        self,
+        agent_cls: type[AgentBase],
+        agent_inputs: Sequence[AgentInput],
+        *,
+        job_id: str | None,
+        group_id: str | None,
+        identity: Any,
+    ) -> list[AgentResult[Any]]:
+        """`run_many`, with the job, as `_run_call`."""
         await self._check_call(agent_cls, identity, job_id)  # once, and also for no inputs
         name = agent_cls().name  # ty: ignore[missing-argument]  # a subclass supplies the defaults
-        logger.info("fan_out_started agent=%s count=%d job_id=%s", name, len(agent_inputs), job_id)
+        logger.info(
+            "fan_out_started agent=%s count=%d job_id=%s group_id=%s", name, len(agent_inputs), job_id, group_id
+        )
         results = await _all_or_cancel(
-            [self._run_for(agent_cls, agent_input, job_id, identity) for agent_input in agent_inputs]
+            [self._run_for(agent_cls, agent_input, job_id, group_id, identity) for agent_input in agent_inputs]
         )
         failed = sum(result.status == Status.FAILED for result in results)
         log = logger.warning if failed else logger.info
-        log("fan_out_finished agent=%s count=%d failed=%d job_id=%s", name, len(results), failed, job_id)
+        log(
+            "fan_out_finished agent=%s count=%d failed=%d job_id=%s group_id=%s",
+            name,
+            len(results),
+            failed,
+            job_id,
+            group_id,
+        )
         return results
 
     def _launch_tools(
@@ -1339,13 +1454,14 @@ class AgentRunner:
                 return f"The input for '{agent_name}' is not valid: {exc}. Check `get_agent_schema` and try again."
             launches += 1
             logger.info(
-                "agent_launch parent_attempt_id=%s child=%s depth=%d launch=%d/%d job_id=%s",
+                "agent_launch parent_attempt_id=%s child=%s depth=%d launch=%d/%d job_id=%s group_id=%s",
                 context.attempt_id,
                 agent_name,
                 depth + 1,
                 launches,
                 self.max_launches,
                 context.job_id,
+                context.group_id,
             )
             slot.leave()  # the child needs a slot of its own
             try:
@@ -1353,6 +1469,7 @@ class AgentRunner:
                     type(child),
                     child_input,
                     job_id=context.job_id,
+                    group_id=context.group_id,
                     parent_attempt_id=context.attempt_id,
                     parent_tool_call_id=CURRENT_TOOL_CALL_ID.get(),  # set by the observers' callback; None without one
                     depth=depth + 1,

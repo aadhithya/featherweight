@@ -19,6 +19,7 @@ class RunContext(Generic[IdentityT]):
     run_id: str  # the run that the tool is called in
     attempt_id: str  # the attempt that is running now
     identity: IdentityT | None = None  # who the run is for, if the application gave one (docs/specs/identity.md)
+    group_id: str | None = None  # the group of a run that is in no job (docs/specs/runner.md#groups)
 
 
 # Who the run in this task is for: the identity the application passed to `run`, `run_many`, `stream` or `run_job`. A launched agent and an

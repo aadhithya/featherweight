@@ -10,7 +10,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
-from featherweight.db import AttemptFinish, AttemptRecord, Database, JobLost, JobOwner, JobRow, StuckReason
+from featherweight.db import AttemptFinish, AttemptRecord, Database, JobLost, JobOwner, JobRecord, JobRow, StuckReason
 from featherweight.fingerprint import json_input_hash
 from featherweight.models import Status
 from featherweight.observers import (
@@ -861,6 +861,72 @@ async def _together(rule: str, *calls: Awaitable[Any]) -> list[Any]:
     return results
 
 
+async def _check_groups(db: Database) -> None:
+    """A group is a label on attempts, and the jobs that the attempts of a group started are listed by it. A new job is written
+    from one `JobRecord`, every field of it."""
+    for attempt_id, group in (
+        ("group-b", "a-group"),
+        ("group-a", "a-group"),
+        ("other-group", "other"),
+        ("no-group", None),
+    ):
+        await db.create_attempt(_attempt_record(None, attempt_id, group_id=group))
+        row = await db.get_attempt(attempt_id)
+        assert row is not None and row.group_id == group, "an attempt keeps its group_id, and none is None"
+    listed = [row.attempt_id for row in await db.list_attempts(group_id="a-group")]
+    assert listed == ["group-b", "group-a"], (
+        "list_attempts(group_id=) gives the group's attempts only, in the order made"
+    )
+    assert await db.list_attempts(group_id="no-such-group") == []
+
+    assert await db.list_jobs(group_id="a-group") == [], "a group whose runs started no job has none"
+    started = (("group-job-z", "group-b"), ("group-job-m", "other-group"), ("group-job-a", "group-a"))
+    for job_id, parent in (*started, ("group-job-none", None), ("group-job-quiet", "no-group")):
+        await db.create_job("grouped", job_id=job_id, parent_attempt_id=parent)
+        await asyncio.sleep(0.01)  # so that "oldest" does not depend on a tie
+    jobs = await db.list_jobs(group_id="a-group")
+    assert [job.job_id for job in jobs] == ["group-job-z", "group-job-a"], (
+        "list_jobs gives the jobs that the group's attempts started, oldest first, and no others"
+    )
+    assert jobs[0] == await db.get_job("group-job-z"), "list_jobs returns the jobs' rows"
+    assert [job.job_id for job in await db.list_jobs(group_id="other")] == ["group-job-m"]
+    assert await db.list_jobs(group_id="no-such-group") == []
+
+    record = JobRecord(
+        job_id="from-a-record",
+        name="recorded",
+        resumed_from="group-job-z",
+        resumable=True,
+        job_version="7",
+        job_hash=_hash("job"),
+        input_hash=_hash("in"),
+        parent_attempt_id="group-a",
+    )
+    assert await db.insert_job(record) == "from-a-record", "insert_job returns the record's job_id"
+    row = await db.get_job("from-a-record")
+    assert row is not None
+    written = {name: getattr(row, name) for name in JobRecord.model_fields}
+    assert written == record.model_dump(), "insert_job writes every field of the record"
+
+    when = datetime(2026, 12, 5, 7, 0, tzinfo=UTC)
+    record = JobRecord(
+        job_id="from-a-trigger",
+        name="recorded",
+        job_version="7",
+        job_hash=_hash("job"),
+        input_hash=_hash("in"),
+        trigger_source="clock",
+        trigger_id="nightly",
+        scheduled_for=when,
+    )
+    row, created = await db.insert_or_find_job(record)
+    assert created is True, "insert_or_find_job inserts the job of a new trigger"
+    written = {name: getattr(row, name) for name in JobRecord.model_fields}
+    assert written == record.model_dump(), "insert_or_find_job writes every field of the record"
+    again = await db.insert_or_find_job(record.model_copy(update={"job_id": "from-a-second-call"}))
+    assert again == (row, False), "insert_or_find_job finds the job of a trigger that has one"
+
+
 async def _check_creates_together(db: Database) -> None:
     """Many jobs created at once: each is written, with its one event."""
     rule = "calls made together must each work: create_job"
@@ -1096,6 +1162,8 @@ async def check_database(make_db: Callable[[], Database]) -> None:
         await _check_queued_at(db)
 
         await _check_stuck_jobs(db)
+
+        await _check_groups(db)
 
         await _check_creates_together(db)
 

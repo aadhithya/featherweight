@@ -5,6 +5,7 @@ schema, launch it with the input as a JSON string and use what comes back. About
 
 from typing import ClassVar
 
+from featherweight.jobs import JobContext
 from featherweight.models import AgentBase, AgentInput, AgentOutput, Status
 
 ARTICLE = (
@@ -57,7 +58,7 @@ async def test_an_agent_launches_another_agent_with_the_real_model(db, runner, p
     job_id = await db.create_job("e2e-subagents")
 
     reporter = provider.on(Reporter, subagents=[provider.on(Summariser)])  # the child is on the same provider
-    result = await runner.run(reporter, ReporterInput(article=ARTICLE), job_id=job_id)
+    result = await JobContext(runner=runner, job_id=job_id).run(reporter, ReporterInput(article=ARTICLE))
 
     assert result.status == Status.SUCCESS, result.error
     print(f"\n[reporter] {result.output.headline!r}\n[summary] {result.output.summary!r}")

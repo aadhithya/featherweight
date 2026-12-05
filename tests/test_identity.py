@@ -488,9 +488,11 @@ async def test_a_streamed_run_has_the_identity_too_and_checks_it_when_it_is_aske
 
 async def run_in(runner, db, job_id, identity, *, many=False):
     use_model(asks(), "asker")
+    if job_id is None:  # a run in no job
+        return await runner.run(Asker, AskInput(), identity=identity)
     if many:
-        return await runner.run_many(Asker, [AskInput()], job_id=job_id, identity=identity)
-    return await runner.run(Asker, AskInput(), job_id=job_id, identity=identity)
+        return await JobContext(runner=runner, job_id=job_id, identity=identity).run_many(Asker, [AskInput()])
+    return await JobContext(runner=runner, job_id=job_id, identity=identity).run(Asker, AskInput())
 
 
 async def test_a_run_for_another_identity_is_refused_before_anything_is_written(db):
@@ -548,9 +550,9 @@ async def test_run_many_checks_the_identity_and_the_job_once_at_the_call_also_fo
         with pytest.raises(TypeError, match="identity must be a Teacher"):
             await runner.run_many(Asker, [AskInput(), AskInput()], identity=Student(user_id="a"))
         with pytest.raises(ValueError, match="a job is for one identity"):
-            await runner.run_many(Asker, [], job_id=job_id, identity=Teacher(user_id="b"))
+            await JobContext(runner=runner, job_id=job_id, identity=Teacher(user_id="b")).run_many(Asker, [])
         with pytest.raises(ValueError, match="a job is for one identity"):
-            await runner.run_many(Asker, [AskInput()], job_id=job_id, identity=Teacher(user_id="b"))
+            await JobContext(runner=runner, job_id=job_id, identity=Teacher(user_id="b")).run_many(Asker, [AskInput()])
 
     assert "fan_out_started" not in caplog.text  # refused before the first log line
     assert await runner.run_many(Asker, [], identity=Teacher(user_id="a")) == []  # a good call with no inputs is fine
@@ -562,7 +564,9 @@ async def test_a_streamed_run_for_another_identity_is_refused_when_the_loop_star
     await run_in(runner, db, job_id, Teacher(user_id="a"))
     written = len(await db.list_attempts())
 
-    run = runner.stream(Chat, say("hi"), job_id=job_id, identity=Teacher(user_id="b"))  # nothing is raised at the call
+    run = JobContext(runner=runner, job_id=job_id, identity=Teacher(user_id="b")).stream(
+        Chat, say("hi")
+    )  # nothing is raised at the call
     with pytest.raises(ValueError, match="a job is for one identity"):
         _ = [event async for event in run]
 

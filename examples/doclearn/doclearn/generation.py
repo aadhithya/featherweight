@@ -25,7 +25,7 @@ from doclearn.assembly import LEADING_NUMBER, conditions_hold
 from doclearn.facts import SPAN_RE, find_spans, walk
 from doclearn.models import ElementType, FieldValue, InputField, LearnedNode, LearnedTree
 from doclearn.store import LearnedDocument
-from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, Gemini, ModelSettings, RunContext, Status
+from featherweight import AgentBase, AgentInput, AgentOutput, Gemini, JobContext, ModelSettings, RunContext, Status
 from featherweight.tools import add_to_date, calculate, current_datetime, days_between
 
 logger = logging.getLogger(__name__)
@@ -276,19 +276,18 @@ def _clean(facts: Mapping[str, str]) -> dict[str, str]:
 
 
 async def generate_document(
-    runner: AgentRunner,
+    ctx: JobContext,
     learned: LearnedDocument,
     facts: Mapping[str, str],
     guidance: str = "",
     *,
-    job_id: str | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> GeneratedDocument:
     """Generate a document from a learned tree and the facts of a new case.
 
     Raises `GenerationError` before any model call if a fact is not a field of the tree, or a required input is
     missing, and if the Generator fails. The agent checks its own document with `check_document` and reports in
-    `notes` what it could not fix. Run it through `featherweight.jobs.run_job` like the learning pipeline. Optional inputs
+    `notes` what it could not fix. `ctx` is the context of the job it runs in, as for the learning pipeline. Optional inputs
     without a value are listed in `not_provided`. `progress`, if given, is called with a line before the agent runs.
     """
     schema = learned.facts_schema
@@ -318,11 +317,10 @@ async def generate_document(
         tree.category,
         len(given),
         len(not_provided),
-        job_id,
+        ctx.job_id,
     )
 
-    job_id = job_id or await runner.db.create_job("generate")  # the check tool keeps its state per job
-    GENERATION[job_id] = {
+    GENERATION[ctx.job_id] = {  # the check tool keeps its state per job
         "tree": tree.model_dump(mode="json"),
         "facts": given,
         "failed_checks": 0,
@@ -332,9 +330,9 @@ async def generate_document(
     if progress:
         progress("Writing the document")
     try:
-        result = await runner.run(GeneratorAgent, agent_input, job_id=job_id)
+        result = await ctx.run(GeneratorAgent, agent_input)
     finally:
-        state = GENERATION.pop(job_id, None)  # the state of this job is not kept
+        state = GENERATION.pop(ctx.job_id, None)  # the state of this job is not kept
     if result.status != Status.SUCCESS:
         raise GenerationError(f"The Generator failed: {result.error}")
     if state is None or state["document"] is None:
@@ -344,13 +342,13 @@ async def generate_document(
     markdown = state["document"]
     unused = unused_inputs(tree, given, markdown)
     if unused:
-        logger.warning("generation_unused_inputs inputs=%s job_id=%s", unused, job_id)
+        logger.warning("generation_unused_inputs inputs=%s job_id=%s", unused, ctx.job_id)
     logger.info(
         "generation_finished learned_id=%s failed_checks=%d problems=%d job_id=%s",
         learned.learned_id,
         state["failed_checks"],
         len(state["problems"]),
-        job_id,
+        ctx.job_id,
     )
     return GeneratedDocument(
         markdown=markdown,

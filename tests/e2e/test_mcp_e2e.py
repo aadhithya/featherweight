@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import ClassVar
 
+from featherweight.jobs import JobContext
 from featherweight.mcp import StdioMCPServer
 from featherweight.models import AgentBase, AgentInput, AgentOutput, Status
 
@@ -59,7 +60,7 @@ async def test_an_agent_finds_mcp_tools_by_search_and_calls_them(db, runner, pro
     caplog.set_level(logging.INFO, logger="featherweight")
     task = "Add 17 and 25. Read the document from the access note tool and report the access code."
     job_id = await db.create_job("mcp-discovery-e2e")
-    result = await runner.run(provider.on(Seeker), TaskInput(task=task), job_id=job_id)
+    result = await JobContext(runner=runner, job_id=job_id).run(provider.on(Seeker), TaskInput(task=task))
 
     assert result.status == Status.SUCCESS, result.error
     out = result.output
@@ -76,7 +77,7 @@ async def test_an_agent_uses_mcp_tools_and_reads_what_they_return(db, runner, pr
     )
     job_id = await db.create_job("mcp-e2e")
     # no `async with`: it is optional
-    result = await runner.run(provider.on(Helper), TaskInput(task=task), job_id=job_id)
+    result = await JobContext(runner=runner, job_id=job_id).run(provider.on(Helper), TaskInput(task=task))
 
     assert result.status == Status.SUCCESS, result.error
     out = result.output

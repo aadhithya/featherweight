@@ -99,6 +99,7 @@ A retry gets the same input as the try before it, so it cannot learn from the er
 
 ```python
 import asyncio
+from uuid import uuid4
 from typing import ClassVar
 
 from featherweight import (
@@ -144,12 +145,12 @@ async def main() -> None:
         SqliteDatabase(default_db_path()) as db,
         AgentRunner(db, max_attempts=1) as runner,
     ):  # one try: the loop is the retry
-        job_id = await db.create_job("fill-in")  # a job id groups the runs of one piece of work
-        result = await runner.run(Filler, FillInput(form=form), job_id=job_id)
+        group = f"fill-in-{uuid4()}"  # a label of ours: the runs of one piece of work
+        result = await runner.run(Filler, FillInput(form=form), group_id=group)
         for _ in range(2):
             if result.status == Status.SUCCESS:
                 break
-            result = await runner.run(Filler, FillInput(form=form, problems=[result.error or ""]), job_id=job_id)
+            result = await runner.run(Filler, FillInput(form=form, problems=[result.error or ""]), group_id=group)
         print(result.status.value, result.output or result.error)
 
 
@@ -896,8 +897,7 @@ class Researcher(AgentBase):
 
 async def main() -> None:
     async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:  # here, in this process
-        job_id = await db.create_job("research")
-        result = await runner.run(Researcher, Question(question="Who built the first lighthouse?"), job_id=job_id)
+        result = await runner.run(Researcher, Question(question="Who built the first lighthouse?"))
         print(result.output)
 
 

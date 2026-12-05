@@ -23,6 +23,7 @@ from featherweight.db import (
     JobEvent,
     JobLost,
     JobOwner,
+    JobRecord,
     JobRow,
     StuckReason,
     now,
@@ -187,17 +188,10 @@ class SqliteDatabase(Database):
             at=at,
         )
 
-    async def insert_job(
-        self,
-        job_id: str,
-        name: str,
-        resumed_from: str | None,
-        resumable: bool,
-        job_version: str | None,
-        job_hash: str | None,
-        input_hash: str | None,
-        parent_attempt_id: str | None = None,
-    ) -> str:
+    async def insert_job(self, job: JobRecord) -> str:
+        job_id, name, resumed_from, resumable = job.job_id, job.name, job.resumed_from, job.resumable
+        job_version, job_hash, input_hash = job.job_version, job.job_hash, job.input_hash
+        parent_attempt_id = job.parent_attempt_id
         async with self.transaction():
             await self.conn.execute(
                 "INSERT INTO jobs (job_id, name, status, resumable, resumed_from, job_version, job_hash, input_hash, "
@@ -220,19 +214,10 @@ class SqliteDatabase(Database):
         logger.info("job_created job_id=%s name=%s resumed_from=%s resumable=%s", job_id, name, resumed_from, resumable)
         return job_id
 
-    async def insert_or_find_job(
-        self,
-        job_id: str,
-        name: str,
-        trigger_source: str,
-        trigger_id: str,
-        scheduled_for: datetime | None,
-        resumed_from: str | None,
-        resumable: bool,
-        job_version: str | None,
-        job_hash: str | None,
-        input_hash: str,
-    ) -> tuple[JobRow, bool]:
+    async def insert_or_find_job(self, job: JobRecord) -> tuple[JobRow, bool]:
+        job_id, name, resumed_from, resumable = job.job_id, job.name, job.resumed_from, job.resumable
+        job_version, job_hash, input_hash = job.job_version, job.job_hash, job.input_hash
+        trigger_source, trigger_id, scheduled_for = job.trigger_source, job.trigger_id, job.scheduled_for
         scheduled = _stamp(scheduled_for)
         event = None
         async with self.transaction():
@@ -264,13 +249,13 @@ class SqliteDatabase(Database):
             ) as found:
                 row = await found.fetchone()
         assert row is not None  # it was there, or this call wrote it, and jobs are not deleted
-        job = self._job(row)
+        found_job = self._job(row)
         if event is not None:
             self._publish(event)
             logger.info(
                 "job_created job_id=%s name=%s resumed_from=%s resumable=%s", job_id, name, resumed_from, resumable
             )
-        return job, event is not None
+        return found_job, event is not None
 
     async def rewrite_unqueued_job(
         self,
@@ -617,9 +602,9 @@ class SqliteDatabase(Database):
                 """INSERT INTO attempts (
                        attempt_id, run_id, attempt, job_id, parent_attempt_id, depth, agent_name, agent_version,
                        agent_hash, system_prompt_hash, tools_hash, provider, model_name, reasoning, settings, input_hash,
-                       identity_hash, reused_from_attempt_id, job_execution, thread_id, status, created_at
+                       identity_hash, reused_from_attempt_id, job_execution, thread_id, group_id, status, created_at
                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                             COALESCE(?, (SELECT executions FROM jobs WHERE job_id = ?)), ?, ?, ?)""",
+                             COALESCE(?, (SELECT executions FROM jobs WHERE job_id = ?)), ?, ?, ?, ?)""",
                 (
                     run.attempt_id,
                     run.run_id,
@@ -642,17 +627,19 @@ class SqliteDatabase(Database):
                     run.job_execution,
                     run.job_id,  # no execution given: the job's `executions` now
                     run.thread_id,
+                    run.group_id,
                     Status.INIT.value,
                     now().isoformat(),
                 ),
             )
         logger.info(
-            "attempt_created attempt_id=%s run_id=%s attempt=%d job_id=%s agent=%s version=%s model=%s "
+            "attempt_created attempt_id=%s run_id=%s attempt=%d job_id=%s group_id=%s agent=%s version=%s model=%s "
             "parent_attempt_id=%s depth=%d",
             run.attempt_id,
             run.run_id,
             run.attempt,
             run.job_id,
+            run.group_id,
             run.agent_name,
             run.agent_version,
             run.model_name,
@@ -724,7 +711,18 @@ class SqliteDatabase(Database):
             row = await cur.fetchone()
         return self._attempt(row) if row else None
 
-    async def list_attempts(self, *, job_id: str | None = None, run_id: str | None = None) -> list[AttemptRow]:
+    async def list_jobs(self, *, group_id: str) -> list[JobRow]:
+        sql = (
+            "SELECT * FROM jobs WHERE parent_attempt_id IN (SELECT attempt_id FROM attempts WHERE group_id = ?) "
+            "ORDER BY created_at, job_id"
+        )
+        async with self.conn.execute(sql, (group_id,)) as cur:
+            rows = await cur.fetchall()
+        return [self._job(r) for r in rows]
+
+    async def list_attempts(
+        self, *, job_id: str | None = None, run_id: str | None = None, group_id: str | None = None
+    ) -> list[AttemptRow]:
         where, params = [], []
         if job_id is not None:
             where.append("job_id = ?")
@@ -732,6 +730,9 @@ class SqliteDatabase(Database):
         if run_id is not None:
             where.append("run_id = ?")
             params.append(run_id)
+        if group_id is not None:
+            where.append("group_id = ?")
+            params.append(group_id)
         sql = "SELECT * FROM attempts"
         if where:
             sql += " WHERE " + " AND ".join(where)

@@ -126,7 +126,7 @@ application.
 - **Attributes from the conventions:** `gen_ai.operation.name` (`invoke_workflow`, `invoke_agent`, `chat`, `execute_tool`),
   `gen_ai.agent.name` (an agent's name, and a job's name: the conventions call it the name of "the GenAI agent or workflow"),
   `gen_ai.agent.version`, `gen_ai.agent.description`, `gen_ai.request.model`, `gen_ai.tool.name`, `gen_ai.tool.call.id`,
-  `gen_ai.tool.type` (always `function`), and `error.type` (the error type, never the text). On a model call also
+  `gen_ai.tool.type` (always `function`), `gen_ai.conversation.id` ([conversations](#groups-and-conversations)), and `error.type` (the error type, never the text). On a model call also
   `gen_ai.provider.name` (required there, and only there: `gcp.gen_ai` for Google, and `anthropic` and `openai` as they are),
   `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` and `gen_ai.response.finish_reasons`. An
   attempt does not repeat the token counts as `gen_ai.usage.*`, so that a platform that sums them over a trace counts each token
@@ -139,7 +139,7 @@ application.
   conventions' own switch, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT`: `NO_CONTENT` (the default) or `SPAN_ONLY` are
   supported; the values that send content as events are not, and are logged and treated as `NO_CONTENT`.
 - **Ours, in the `ftw.` namespace:** `ftw.job.id`, `ftw.job.name`, `ftw.job.version`, `ftw.job.hash`, `ftw.job.execution` (1 for the first execution of the job, one more for each takeover: [several workers](submitted-jobs.md#several-workers)), `ftw.agent.hash`,
-  `ftw.attempt.id` (the `attempt_id`), `ftw.run.id`, `ftw.attempt` and `ftw.attempts` (the number, and how many are
+  `ftw.attempt.id` (the `attempt_id`), `ftw.run.id`, `ftw.group.id` ([groups](#groups-and-conversations)), `ftw.attempt` and `ftw.attempts` (the number, and how many are
   allowed), `ftw.attempt.final`, `ftw.tokens.input` and `ftw.tokens.output` (the attempt's totals), `ftw.reused`,
   `ftw.reused_from_attempt_id`, `ftw.resumed_from`.
 - **A rejected attempt** ends its span with an error status and `error.type` (the exception type, for example the type
@@ -163,12 +163,13 @@ no release and no schema URL yet, so they will change.
 
 ## Groups and conversations
 
-**Designed, not built** (decided 2026-12-05).
+Decided on 2026-12-05, built in [#322](https://github.com/aadhithya/featherweight/issues/322).
 
-- The records of an attempt and of a reused step have **`group_id`** ([groups](runner.md#groups)), and `OTelObserver` puts it on their spans as **`ftw.group.id`**. It is our attribute, not
+- The record of an attempt (`AttemptStart`) has **`group_id`** ([groups](runner.md#groups)), and `OTelObserver` puts it on the attempt's span as **`ftw.group.id`**. (A reused step
+  has none: only the steps of a job are reused, and a job has no group.) It is our attribute, not
   `gen_ai.conversation.id`, because a group is not always a conversation, and no convention that was found names a group of runs.
 - **A streaming run whose client named a `thread_id`** also gets **`gen_ai.conversation.id`**, on the spans of the turn (`invoke_agent`, `chat` and `execute_tool`), so `AttemptStart` carries the thread id.
-  The id the runner makes up for the protocol when none was named is never used: the conventions say not to fall back to a new one. This is missing today, and does not depend on groups.
+  The id the runner makes up for the protocol when none was named is never used: the conventions say not to fall back to a new one. It does not depend on groups.
 
 ## Your own spans
 

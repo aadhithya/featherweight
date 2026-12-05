@@ -32,7 +32,7 @@ from doclearn.models import (
     UnitDocument,
 )
 from doclearn.reconciler import ReconcilerInput, ReconciliationAgent
-from featherweight import AgentRunner, Status
+from featherweight import JobContext, Status
 
 logger = logging.getLogger(__name__)
 
@@ -52,9 +52,7 @@ class AnalysisResult(BaseModel):
     failed: list[FailedDocument] = Field(default_factory=list)
 
 
-async def analyze_documents(
-    runner: AgentRunner, documents: Sequence[Document], category: str, *, job_id: str | None = None
-) -> AnalysisResult:
+async def analyze_documents(ctx: JobContext, documents: Sequence[Document], category: str) -> AnalysisResult:
     """Run the Document Analyzer over every document concurrently and collect the results.
 
     A document whose analysis fails (after the runner's retries) is recorded in `failed` and skipped;
@@ -65,10 +63,9 @@ async def analyze_documents(
     if len(set(ids)) != len(ids):
         raise ValueError(f"Document ids must be unique, got {ids}")
 
-    results = await runner.run_many(
+    results = await ctx.run_many(
         DocumentAnalyzer,
         [AnalyzerInput(document=document, category=category) for document in documents],
-        job_id=job_id,
     )
 
     analysis = AnalysisResult()
@@ -92,7 +89,7 @@ async def analyze_documents(
         category,
         len(analysis.analyzed),
         len(analysis.failed),
-        job_id,
+        ctx.job_id,
     )
     return analysis
 
@@ -151,9 +148,7 @@ def build_reconciler_input(analysis: AnalysisResult, category: str) -> Reconcile
     )
 
 
-async def reconcile(
-    runner: AgentRunner, analysis: AnalysisResult, category: str, *, job_id: str | None = None
-) -> ReconciledAnalysis:
+async def reconcile(ctx: JobContext, analysis: AnalysisResult, category: str) -> ReconciledAnalysis:
     """Run the Reconciliation Agent once over all analyzed documents, then apply its mappings to every
     document's facts so that all of them use the same type and field names.
 
@@ -163,7 +158,7 @@ async def reconcile(
     if not analysis.analyzed:
         raise LearningError("No document could be analyzed, so there is nothing to reconcile")
 
-    result = await runner.run(ReconciliationAgent, build_reconciler_input(analysis, category), job_id=job_id)
+    result = await ctx.run(ReconciliationAgent, build_reconciler_input(analysis, category))
     if result.status != Status.SUCCESS:
         raise LearningError(f"The Reconciliation Agent failed: {result.error}")
     output = result.output
@@ -194,7 +189,7 @@ async def reconcile(
         len(field_map),
         len(unmapped_types),
         len(unmapped_fields),
-        job_id,
+        ctx.job_id,
     )
     return ReconciledAnalysis(
         template=output.to_template(category),
@@ -304,9 +299,7 @@ def normalize_spans(node: LearnedNode, fields: list[FieldInfo]) -> tuple[Learned
     return result, [f for f in fields if f.name not in dropped]
 
 
-async def align_units(
-    runner: AgentRunner, reconciled: ReconciledAnalysis, category: str, *, job_id: str | None = None
-) -> list[AlignedUnit]:
+async def align_units(ctx: JobContext, reconciled: ReconciledAnalysis, category: str) -> list[AlignedUnit]:
     """Run the Semantic Alignment agent on every unit concurrently, in position order.
 
     Raises `LearningError` if any unit still fails after the runner's retries, or returns no node:
@@ -316,9 +309,9 @@ async def align_units(
     units = build_units(reconciled, category)
     if not units:
         raise LearningError("There are no units to align: the documents have no content")
-    logger.info("alignment_started units=%d documents=%d job_id=%s", len(units), len(reconciled.facts), job_id)
+    logger.info("alignment_started units=%d documents=%d job_id=%s", len(units), len(reconciled.facts), ctx.job_id)
 
-    results = await runner.run_many(SemanticAlignmentAgent, units, job_id=job_id)
+    results = await ctx.run_many(SemanticAlignmentAgent, units)
 
     failures = [
         f"unit {unit.position}: {result.error if result.status != Status.SUCCESS else 'no blocks returned'}"
@@ -333,6 +326,6 @@ async def align_units(
         node, fields = normalize_spans(result.output.to_node(), result.output.fields)
         aligned.append(AlignedUnit(position=unit.position, node=node, fields=fields))
     logger.info(
-        "alignment_finished units=%d fields=%d job_id=%s", len(aligned), sum(len(a.fields) for a in aligned), job_id
+        "alignment_finished units=%d fields=%d job_id=%s", len(aligned), sum(len(a.fields) for a in aligned), ctx.job_id
     )
     return aligned

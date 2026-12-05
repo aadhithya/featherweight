@@ -86,8 +86,7 @@ async def main(questions: list[str]) -> int:
     async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
         for question in questions:
             print(f"\n> {question}")
-            job_id = await db.create_job("mcp-demo")
-            result = await runner.run(RepoReader, QuestionInput(question=question), job_id=job_id)
+            result = await runner.run(RepoReader, QuestionInput(question=question))
             if result.status == Status.SUCCESS and result.output is not None:
                 print(f"\n{result.output.answer}")
                 for source in result.output.sources:

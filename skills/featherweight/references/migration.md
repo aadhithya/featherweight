@@ -6,7 +6,7 @@ Everything that breaks between 0.1 and 0.2, and [from 0.2 to the next release](#
 
 The rename of the units is [specified](https://github.com/aadhithya/featherweight/blob/main/docs/specs/units.md), and a test checks the names of its tables against the code (the Python, SQL, settings, spans and logs, and the steps for coding agents).
 
-- [From 0.2 to the next release: stop once, `submit` takes no `job_id`, `nack` takes no flag, your own `Database` and queue, and more](#after-02)
+- [From 0.2 to the next release: stop once, `run` takes `group_id` and not `job_id`, `submit` takes no `job_id`, your own `Database` and queue, and more](#after-02)
 - [What breaks, in the order you are likely to meet it](#what-breaks)
 - [The run store is gone](#the-run-store-is-gone)
 - [`background_agents` is `background_jobs`](#background_agents-is-background_jobs)
@@ -27,13 +27,68 @@ This is one upgrade, from 0.2 to the next release. Coming from 0.1, do the rest 
 
 **In this order:**
 
-1. Change your code, as below. A [`Database`](#own-database-after-02) or a queue of your own comes first.
+1. Change your code, as below. A [`Database`](#own-database-after-02) or a queue of your own comes first, and [`run` takes no `job_id`](#groups-after-02) is the change most code meets.
 2. **Stop every process that uses the database:** API processes and other clients, workers, and anything that runs agents or `run_job` on it. Version 0.2 cannot read a row once the new columns are there.
 3. Take a copy of a database that matters.
-4. Upgrade all of them, and start them. The first to connect applies migration 7, `triggers`, and migration 8, `unfinished_jobs`. Messages on the queue stay where they are.
+4. Upgrade all of them, and start them. The first to connect applies migrations 7, `triggers`, 8, `unfinished_jobs`, and 9, `groups`. Messages on the queue stay where they are.
 5. Only when **every worker** is upgraded, start to use [`client.trigger`](submitted-jobs.md#one-job-for-one-event-trigger). An older worker does not check which message of a trigger job it received.
 
 This stop is for this release: from it on, a running process reads a database that has gained a column ([migrations](persistence.md#migrations)).
+
+<a id="groups-after-02"></a>
+**`run`, `run_many` and `stream` of the runner take no `job_id`.** A `job_id` is now only the id of a job. To keep runs together, pass `group_id=`, a string
+you choose (1 to 512 bytes): nothing is created first, and no job row is made. A call that still passes `job_id=` raises `TypeError`.
+
+```python
+# before
+job_id = await db.create_job("incident-report")
+await runner.run(Summariser, report, job_id=job_id)
+rows = await db.list_attempts(job_id=job_id)
+
+# after
+await runner.run(Summariser, report, group_id="incident-42")
+rows = await db.list_attempts(group_id="incident-42")
+```
+
+What a group does **not** give, and a hand-made job did:
+
+- **No resume.** Nothing of a grouped run is kept or reused. A pipeline that resumed must be a job (`@job`) and run with `run_job`, in the same process or on a worker
+  ([resuming a job](https://github.com/aadhithya/featherweight/blob/main/docs/specs/jobs.md#resuming-a-job)).
+- **No identity rule.** The runs of a group may be for different identities. A group is not a permission boundary: check in your application who may see it, and that a
+  conversation is the user's before you use its id as a group.
+
+A launched agent has its parent's group, and a tool reads it as `runtime.context.group_id`. A tool that started a run with `job_id=runtime.context.job_id` passes
+`group_id=runtime.context.group_id` instead; inside a job there is no group, and a run that a tool starts there is not part of the job: use `subagents`.
+
+Rows that you made with `create_job` only to keep runs together stay as they are, `INIT` and with no group. [Stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#stuck-jobs) lists them, as
+jobs that were never confirmed to be queued.
+
+**A job's context no longer gives the runner.** `ctx.runner` is gone. The context has `run`, `run_many` and `stream` (in the job, with its identity), `db`, `results`,
+`cancel` and `background_message`. A function that took `runner` and `job_id` takes the context:
+
+```python
+# before
+async def pipeline(runner, reports, *, job_id):
+    return await runner.run_many(Summariser, reports, job_id=job_id)
+
+
+await pipeline(ctx.runner, input.reports, job_id=ctx.job_id)
+
+
+# after
+async def pipeline(ctx, reports):
+    return await ctx.run_many(Summariser, reports)
+
+
+await pipeline(ctx, input.reports)
+```
+
+A run that code in a job starts on a runner it got from somewhere else is in no job, and nothing says so: search your jobs for such calls.
+
+**A context starts runs only from code that runs inside its job.** `ctx.run`, `ctx.run_many` and `ctx.stream` raise `RuntimeError` once the job's execution is over, and
+in another job or in none. Code that kept a context and used it later must be given a runner by your application instead. A context that you build in a test works as before.
+
+Search: `job_id=` on calls of `run(`, `run_many(` and `stream(`, `create_job(`, `ctx.runner`, and any `context.runner`. Check: your type checker and your tests pass.
 
 **`JobClient.submit` takes no `job_id`.** The id is always generated, and `submit` returns it. A call that still passes one raises
 `TypeError`. `run_job` and `Database.create_job` still take it.
@@ -60,6 +115,7 @@ Search: `submit(`, and read each call, and the calls that wrap it, for `job_id`.
 - **New abstract methods:** `insert_or_find_job`, `rewrite_unqueued_job`, `mark_job_queued` and `fail_job_from_message`. (`create_or_find_job` and `update_unqueued_job` are written for you, over the first two.)
 - **Two more, for [stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-the-database-does):** `list_stuck_jobs(older_than, limit)`, which returns `(JobRow, StuckReason, stuck_before)` for each job, and `fail_stuck_job(job_id, reason, stuck_before, error_type, error_hash)`, whose check and `FAILED` write are one atomic step. Add an index of the unfinished jobs if the table is large.
 - **Changed:** `start_job` and `take_over_job` take `input_hash=`, and with it act only if it is the job's, and set `queued_at`. `fail_queued_job` sets `queued_at` too.
+- **For [groups](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#groups):** `insert_job` and `insert_or_find_job` take one `JobRecord` in place of separate arguments; `list_attempts` takes `group_id=`; `list_jobs(group_id=)` is a new abstract method; `AttemptRecord` and `AttemptRow` have `group_id`. `create_job` and `create_or_find_job` do not change. Add a nullable column `attempts.group_id`, and indexes of it and of `jobs.parent_attempt_id`.
 - **Schema:** nullable columns `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at` on `jobs`, and a unique index of the job name and the trigger, in which an empty `scheduled_for` is a value ([the schema](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#the-schema)).
 - Let a running process read newer rows: on Postgres, name the columns that you select, not `SELECT *`.
 
@@ -148,7 +204,7 @@ With `SqliteQueue` or `testing.MemoryQueue` no code changes, but their behaviour
 
 Your queue must also give the input back exactly as it was sent (`2.0` not as `2`): `check_queue` now compares its hash, and a worker drops a message of a trigger job that differs.
 
-**New, and needs no change:** [`client.trigger`](submitted-jobs.md#one-job-for-one-event-trigger) with `Trigger` and `JobAlreadyExists`; `JobRow` has `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`
+**New, and needs no change:** the spans of a grouped run have `ftw.group.id`, and those of a streamed turn whose client named a thread have `gen_ai.conversation.id`; [`client.trigger`](submitted-jobs.md#one-job-for-one-event-trigger) with `Trigger` and `JobAlreadyExists`; `JobRow` has `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`
 (`submit` sets `queued_at` too); `client.list_stuck` and `client.fail_stuck` with `StuckJob` and `StuckReason`, to find and fail [stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#stuck-jobs); `FTW_PG_POOL_SIZE` and `FTW_QUEUE_NACK_DELAY`. A job event stream no longer skips an event of another process.
 
 Search: `requeue`, `def nack`. Check: your type checker, `testing.check_queue` against your queue, and your tests pass.
@@ -449,6 +505,8 @@ The span **names** do not change (`invoke_workflow`, `invoke_agent`, `chat`, `ex
 | 5, `queue_identity_kind` | Adds the column of the identity's kind to the sqlite queue table. A message that is queued with an identity when it is applied has no kind, and its job fails (`InvalidJobIdentity`). |
 | 6, `attempt_constraints` | Renames the Postgres constraints of `attempts` (`agent_runs_pkey` and the others) to `attempts_...`. Nothing on sqlite. |
 | 7, `triggers` | Adds the columns of a trigger and `queued_at` to `jobs`, and a unique index. Jobs from before it have none. New after 0.2: [stop every process first](#after-02). |
+| 8, `unfinished_jobs` | Adds an index of the jobs that are not final. New after 0.2. |
+| 9, `groups` | Adds `attempts.group_id`, and indexes of it and of `jobs.parent_attempt_id`. Attempts from before it have no group. New after 0.2. |
 
 Take a copy of a database that matters before you connect to it with the new version, as you would for any upgrade. There is no way back: a database that was migrated cannot be opened by 0.1.
 
@@ -466,7 +524,7 @@ None of this needs a change; it is here so that you know it exists.
 
 ## For coding agents
 
-You are changing a project that uses featherweight 0.1 or 0.2 to the next release. Work in this order, and stop to ask the owner where the page says to. For a project on 0.2, only [after 0.2](#after-02) applies: search for `submit(`, `.conn` on a `PostgresDatabase`, `requeue`, `def nack`, `run_many(`, subclasses of `Database` and `JobQueue`, and code that relied on a database error failing a job; tell the owner about the stop and the order of the upgrade.
+You are changing a project that uses featherweight 0.1 or 0.2 to the next release. Work in this order, and stop to ask the owner where the page says to. For a project on 0.2, only [after 0.2](#after-02) applies: search for `job_id=` on `run(`, `run_many(` and `stream(`, `ctx.runner`, `create_job(`, `submit(`, `.conn` on a `PostgresDatabase`, `requeue`, `def nack`, `run_many(`, subclasses of `Database` and `JobQueue`, and code that relied on a database error failing a job; tell the owner about the stop and the order of the upgrade.
 
 1. **Find the uses.** From the project root, run this and read every hit (`rg` or `git grep -n`). Search hidden files too
    (`rg --hidden -g "!.git"`), where `.env` and CI files are:
@@ -514,7 +572,7 @@ You are changing a project that uses featherweight 0.1 or 0.2 to the next releas
 5. **Build every agent, and fix what is refused** ([typed output](#typed-output-what-is-now-refused)). No search finds this: write
    or run a test that calls `TheAgent()` for every agent class, and every model it can be given. It calls no model. For each
    agent on Haiku with tools, check that every tool that acts is safe to run twice, and tell the owner which are not.
-6. **Ask the owner** about: a `submit` that passes a `job_id`, and whatever relied on that id ([after 0.2](#after-02)), a chat that looks up the row of a stream by the `run_id` of its events (`get_attempt(` or `get_run(` with a stream's id, which is now `None`: use the stream's `attempt_id`, or `list_attempts(run_id=...)`), a `Database` or a queue the project implements or wraps (change them as the two sections above and [after 0.2](#after-02) say, then run the kits), dashboards, alerts and log queries that are not in the repository, and what [the stricter checks](#stricter-checks-identity-job-names-and-skills) and [the attachments table](#attachments-in-a-chat) list: one `job_id` given to runs for several identities, an identity model with an `exclude=True` field and no default, job names built from user input, a skill whose `aread` can return `None`, how to reshape an output model that is refused (it changes the code that reads the output, and results already stored from a dictionary field may be empty), an `except ValueError` around `runner.stream()` (answer `AttachmentLimitError` with a 413), and a client that matches the text of an error message.
+6. **Ask the owner** about: a `submit` that passes a `job_id`, and whatever relied on that id ([after 0.2](#after-02)), a chat that looks up the row of a stream by the `run_id` of its events (`get_attempt(` or `get_run(` with a stream's id, which is now `None`: use the stream's `attempt_id`, or `list_attempts(run_id=...)`), a `Database` or a queue the project implements or wraps (change them as the two sections above and [after 0.2](#after-02) say, then run the kits), dashboards, alerts and log queries that are not in the repository, and what [the stricter checks](#stricter-checks-identity-job-names-and-skills) and [the attachments table](#attachments-in-a-chat) list: one `job_id` given to runs for several identities (a group has no such rule), a pipeline that must still resume (it becomes a job), an identity model with an `exclude=True` field and no default, job names built from user input, a skill whose `aread` can return `None`, how to reshape an output model that is refused (it changes the code that reads the output, and results already stored from a dictionary field may be empty), an `except ValueError` around `runner.stream()` (answer `AttachmentLimitError` with a 413), and a client that matches the text of an error message.
 7. **Check.** Run the search from step 1 again: outside this page it must return only what you have read and meant to keep, such as
    `MemoryQueue(lease=)`, a name that already starts with `FTW_`, or a word of the project's own. Run the project's tests. If the project has a database that matters, test the upgrade on a copy. Then run `git diff --stat` and read it: every change should be one of the rows above.
 8. **Do not** rename a variable that happens to be called `run_id` or `attempt_id` in the project's own code, and do not touch the OpenTelemetry span names.

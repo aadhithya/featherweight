@@ -12,6 +12,7 @@ from test_streaming import Chat, say
 
 from featherweight.db import AttemptFinish, AttemptRecord, AttemptRow, Database, JobEvent, JobOwner, JobRow
 from featherweight.errors import SetupError
+from featherweight.jobs import JobContext
 from featherweight.migrations import MIGRATIONS, Migration
 from featherweight.models import Status
 from featherweight.sqlite import SqliteDatabase
@@ -222,7 +223,7 @@ def test_a_model_that_a_caller_writes_stays_strict():
 EXPECTED_RUN_COLUMNS = {
     "seq", "attempt_id", "run_id", "attempt", "job_id", "parent_attempt_id", "depth", "agent_name",
     "agent_version", "agent_hash", "system_prompt_hash", "tools_hash", "provider", "model_name", "reported_model_name",
-    "reasoning", "settings", "input_hash", "identity_hash", "output_hash", "reused_from_attempt_id", "job_execution", "thread_id", "status", "error_type",
+    "reasoning", "settings", "input_hash", "identity_hash", "output_hash", "reused_from_attempt_id", "job_execution", "thread_id", "group_id", "status", "error_type",
     "error_hash", "input_tokens", "output_tokens", "latency_ms", "created_at", "started_at", "completed_at",
 }  # fmt: skip
 
@@ -271,14 +272,14 @@ async def test_no_table_but_the_result_store_holds_an_input_an_output_or_an_erro
     async with SqliteDatabase(path) as db:
         runner = runner_with(db, Reactive(respond=answer, delay_s=0), max_attempts=1)
         job = await db.create_job("p", resumable=True)
-        await runner.run(Echo, EchoInput(text="secret question"), job_id=job)  # success
-        failed = await runner.run(Echo, EchoInput(text="secret failure"), job_id=job)  # failure
+        await JobContext(runner=runner, job_id=job).run(Echo, EchoInput(text="secret question"))  # success
+        failed = await JobContext(runner=runner, job_id=job).run(Echo, EchoInput(text="secret failure"))  # failure
         assert "secret failure" in (failed.error or "")  # the caller still gets the text
         retry = await db.create_job("p", resume_from=job)
-        reused = await runner.run(Echo, EchoInput(text="secret question"), job_id=retry)  # reused
+        reused = await JobContext(runner=runner, job_id=retry).run(Echo, EchoInput(text="secret question"))  # reused
         assert reused.reused
         streaming = runner_with(db, __import__("fakes").Streams(turns=[["secret answer"]]))
-        async for _ in streaming.stream(Chat, say("secret question"), job_id=job):
+        async for _ in JobContext(runner=streaming, job_id=job).stream(Chat, say("secret question")):
             pass
         await db.set_job_status(job, Status.FAILED, error_type="RuntimeError", error_hash=sha("secret failure"))
 
@@ -467,3 +468,27 @@ def test_a_migration_is_split_into_its_statements():
     assert statements("SELECT 1") == ["SELECT 1"]
     trigger = "CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE a SET x = 1; END;"
     assert statements(trigger + " SELECT 2;") == [trigger, "SELECT 2;"]
+
+
+async def test_a_database_from_before_groups_keeps_its_runs_and_they_have_no_group(tmp_path, monkeypatch):
+    path = tmp_path / "old.db"
+    monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", MIGRATIONS[:8])  # the schema before groups
+    async with SqliteDatabase(path) as db:
+        job_id = await db.create_job("p")
+        await db.conn.execute(
+            "INSERT INTO attempts (attempt_id, run_id, attempt, job_id, depth, agent_name, agent_version, agent_hash, "
+            "system_prompt_hash, tools_hash, provider, model_name, reasoning, settings, input_hash, status, created_at) "
+            "VALUES ('old', 'r', 1, ?, 1, 'a', '1', ?, ?, ?, 'fake', 'm', 'low', '{}', ?, 'SUCCESS', ?)",
+            (job_id, *(sha(x) for x in "apti"), "2026-01-01T00:00:00.000000+00:00"),
+        )
+        await db.conn.commit()
+    monkeypatch.undo()
+
+    async with SqliteDatabase(path) as db:
+        old = await db.get_attempt("old")
+        assert old is not None and (old.job_id, old.group_id) == (job_id, None)  # nothing is filled in
+        async with db.conn.execute("SELECT name FROM schema_migrations WHERE version = 9") as cursor:
+            assert [r[0] for r in await cursor.fetchall()] == ["groups"]
+        async with db.conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'") as cursor:
+            indexes = {r[0] for r in await cursor.fetchall()}
+        assert {"idx_attempts_group", "idx_jobs_parent"} <= indexes

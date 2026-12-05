@@ -29,6 +29,7 @@ from pydantic import ValidationError
 from stream_check import assert_valid
 
 from featherweight.fingerprint import input_hash, text_hash, tools_hash
+from featherweight.jobs import JobContext
 from featherweight.model_settings import ModelSettings
 from featherweight.models import AgentBase, Status
 from featherweight.streaming import ChatInput, StreamingAgent
@@ -256,7 +257,7 @@ async def test_the_row_waits_as_init_and_holds_the_slot_while_it_streams(db):
 async def test_a_streamed_run_belongs_to_a_job(db):
     job_id = await db.create_job("chat")
     runner = runner_with(db, Streams(turns=[["ok"]]))
-    run = runner.stream(Chat, say("hi"), job_id=job_id)
+    run = JobContext(runner=runner, job_id=job_id).stream(Chat, say("hi"))
     await collect(run)
     assert [r.attempt_id for r in await db.list_attempts(job_id=job_id)] == [run.attempt_id]
 
@@ -264,7 +265,7 @@ async def test_a_streamed_run_belongs_to_a_job(db):
 async def test_an_unknown_job_is_a_mistake_that_raises(db):
     runner = runner_with(db, Streams(turns=[["ok"]]))
     with pytest.raises(Exception, match="FOREIGN KEY"):
-        await collect(runner.stream(Chat, say("hi"), job_id="nope"))
+        await collect(JobContext(runner=runner, job_id="nope").stream(Chat, say("hi")))
 
 
 # failures
