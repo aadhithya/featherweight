@@ -26,6 +26,7 @@ def main(kind: str) -> None:
             if kind != "base" or "pip install 'featherweight[" not in str(exc):
                 raise
             needs_an_extra.append(name)
+    importlib.import_module("featherweight.scheduler")  # without extras too: only a cron expression needs one
     modules = ["featherweight"]
     if kind == "all":
         modules += [m.name for m in pkgutil.walk_packages(featherweight.__path__, "featherweight.")]

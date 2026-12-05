@@ -36,6 +36,15 @@ FINAL_WRITE_TRIES = 4  # the write of a job's final status: the first try, and t
 FINAL_WRITE_PAUSE = 2.0  # seconds between two tries
 
 
+class UnknownJob(Exception):
+    """A message or a schedule named a job that its reader was not given."""
+
+
+class JobLookupError(Exception):
+    """`jobs_lookup` raised, returned something that is not a job, returned a job with another name than the one asked for, or returned a
+    job whose hash is not the one recorded when the job was submitted (it changed while the job waited). The job is not run."""
+
+
 class JobTimeout(TimeoutError):
     """A job ran for longer than its `timeout`. It is the error type that the job fails with."""
 
@@ -275,6 +284,49 @@ def as_job(job: type[Job] | type[AgentBase]) -> type[Job]:
         AgentJob.__name__ = AgentJob.__qualname__ = f"{job.__name__}Job"
         _AGENT_JOBS[job] = AgentJob
     return _AGENT_JOBS[job]
+
+
+# `async def jobs_lookup(name, job_hash, identity) -> Job class | agent class | None`: see `JobWorker`.
+JobsLookup = Callable[[str, "str | None", Any], Awaitable["type[Job] | type[AgentBase] | None"]]
+
+
+def jobs_by_name(jobs: Sequence[type[Job] | type[AgentBase]], reader: str) -> dict[str, type[Job]]:
+    """The jobs that `reader` (a worker, a schedule store) was given, by name."""
+    named: dict[str, type[Job]] = {}
+    for given in jobs:
+        declared = as_job(given)
+        if declared.name in named and named[declared.name] is not declared:
+            raise ValueError(f"Two jobs are called {declared.name!r}: {reader} runs a job by its name")
+        named[declared.name] = declared
+    return named
+
+
+async def look_up(
+    jobs_lookup: JobsLookup, name: str, job_hash: str | None, identity: Any, timeout: float
+) -> type[Job] | None:
+    """Ask `jobs_lookup` for a job, and check the answer: `None` if it knows none, `JobLookupError` if it raises, takes longer
+    than `timeout` seconds or answers with the wrong thing. `job_hash=None` takes the definition as it is now."""
+    limit = asyncio.timeout(timeout)
+    try:
+        async with limit:
+            found = await jobs_lookup(name, job_hash, identity)
+    except Exception as exc:
+        if limit.expired():  # the lookup was cancelled by the timeout, not by an error of its own
+            raise JobLookupError(f"jobs_lookup took longer than {timeout:g} seconds") from exc
+        raise JobLookupError(f"jobs_lookup raised {type(exc).__name__}: {exc}") from exc
+    if found is None:
+        return None
+    try:
+        declared = as_job(found)
+    except TypeError as exc:
+        raise JobLookupError(f"jobs_lookup returned something that is not a job: {exc}") from exc
+    if declared.name != name:
+        raise JobLookupError(f"jobs_lookup was asked for {name!r} and returned a job called {declared.name!r}")
+    if job_hash is not None and declared.job_hash() != job_hash:
+        raise JobLookupError(
+            f"the job {name!r} is not the one that was submitted: its hash is not the one recorded when it was"
+        )
+    return declared
 
 
 class JobOutcome(BaseModel, Generic[T]):

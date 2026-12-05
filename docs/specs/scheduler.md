@@ -1,6 +1,6 @@
 # Scheduler
 
-Status: **designed, not built** (decided 2026-12-05).
+Status: **built** (decided 2026-12-05).
 
 It makes jobs run when they are due. It is built on [triggers](submitted-jobs.md#triggers): the scheduler asks a store what is due and
 calls `client.trigger`, and workers run the jobs. It runs no job and calls no model itself.
@@ -44,7 +44,7 @@ done with it are in the application's store and code.
 | `next_run` | The next time of a cron expression or an interval |
 | `Every` | An interval: every so many days, hours or minutes |
 
-They are in `featherweight.scheduler`, which nothing else in featherweight imports. Its cron library comes with the extra
+They are in `featherweight.scheduler`, which nothing else in featherweight imports (the [conformance kit](#a-store-of-your-own) does, when it is called). Its cron library comes with the extra
 `featherweight[scheduler]`, which `all` includes. The Postgres store needs the `postgres` extra too.
 
 `metadata_store` below is a [`MetadataStore`](persistence.md#the-name-metadatastore).
@@ -199,7 +199,8 @@ own tables and its own migrations, and does not need to be in the same file or d
 
 They keep text, so they find the job themselves, **as the worker does**: `jobs` by name first, then `jobs_lookup(name, None, identity)`
 for any other, with the same checks and the same timeout (`FTW_JOBS_LOOKUP_TIMEOUT`). `None` as the job hash asks for the definition as
-it is now. `identity_type` rebuilds the identity, as for the worker.
+it is now. `identity_type` rebuilds the identity, as for the worker. The Postgres store keeps a pool of at most `FTW_PG_POOL_SIZE`
+connections ([configuration](configuration.md)).
 
 They add what the application needs to manage schedules:
 
@@ -221,7 +222,7 @@ They add what the application needs to manage schedules:
 - **Ids are one space.** Two users' schedules with one id are one schedule, so generate ids for schedules that users make.
 
 **A broken row** (a job name that nothing knows, an input or an identity that no longer fits) is left out of `due`, logged
-(`schedule_broken`) and moved to its next time, so it works again once it is fixed. **A lookup that fails or takes too long** is not
+(`schedule_broken`) and moved to its next time, so it works again once it is fixed. A row whose timing (or any other field of its own) cannot be read has\nno next time: it is paused, and `resume` starts it again once it is fixed. **A lookup that fails or takes too long** is not
 the row's fault: the schedule stays due, is left out of this answer, and never keeps others from being returned.
 
 ## A store of your own
@@ -232,8 +233,8 @@ user is known to featherweight. It finds the job and builds the input and the id
 when it creates a schedule, changes its timing or resumes it. For an interval it keeps `start_at`, and sets one when it creates the schedule.
 
 `featherweight.testing.check_schedule_store(make_store, break_schedule=None)` is the conformance kit. `make_store(schedules)` is the user's
-function that returns a fresh store holding these `DueSchedule`s. It checks the order and the limit of `due`, that `advance` is conditional
-and atomic when calls are made together, and, with `break_schedule(store, schedule_id)` (the user's function that spoils one stored row),
+function (it may be async) that returns a fresh, open store holding these `DueSchedule`s, which the kit closes. All have one job and no identity. It checks the order and the limit of `due`, that a schedule comes back with
+every field it was given (so a store keeps all of them), that `advance` is conditional and atomic when calls are made together, and, with `break_schedule(store, schedule_id)` (the user's function that spoils one stored row),
 that a broken row hides no other.
 
 ## Other schedulers

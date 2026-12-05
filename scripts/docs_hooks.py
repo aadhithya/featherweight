@@ -31,7 +31,9 @@ REPO = "https://github.com/aadhithya/featherweight"
 REF = os.environ.get("FTW_DOCS_REF") or "main"
 PACKAGE = ROOT / "src" / "featherweight"
 # Modules that are public but not listed in `_MODULES`: the adapters and the SSE helpers have their own import paths.
-EXTRA_MODULES = ("adapters.agui", "adapters.vercel", "adapters.errors", "sse")
+EXTRA_MODULES = ("adapters.agui", "adapters.vercel", "adapters.errors", "sse", "scheduler")
+# What a class has from a base that is not public, and its page shows all the same.
+INHERITED = {"scheduler": ("save", "pause", "resume", "delete", "get", "list")}
 
 # A link to a README, which the site serves under another name: the README of the repository is the home page, and the README
 # of docs/ is the Documentation page.
@@ -70,7 +72,10 @@ def api_page(module: str) -> str:
 
 
 def api_source(module: str) -> str:
-    return f"# `featherweight.{module}`\n\n::: featherweight.{module}\n"
+    page = f"# `featherweight.{module}`\n\n::: featherweight.{module}\n"
+    if names := INHERITED.get(module):
+        page += f"    options:\n      inherited_members: [{', '.join(names)}]\n"
+    return page
 
 
 def on_config(config: MkDocsConfig) -> MkDocsConfig:

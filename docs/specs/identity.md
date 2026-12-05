@@ -178,7 +178,7 @@ reads the identity makes it depend on who ran it, and if the identity has change
 - **It is never shown to the model:** not in the prompt, not in a tool's arguments, not in a tool's result that the runner writes, and not in the events of a stream.
 - **It is never in `agent_hash`,** `system_prompt_hash` or `tools_hash`: only its hash is recorded, on the run.
 - **It is never stored.** No table holds it. The queue message holds it until it is acknowledged, as it holds the input.
-  **Designed, not built:** a [schedule](scheduler.md#what-is-kept) keeps one, in the schedule store and not in the run log.
+  A [schedule](scheduler.md#what-is-kept) keeps one, in the schedule store and not in the run log.
 - **It is never logged,** and **never in a span or an observer record** (observers hear metadata): `OTelObserver` does not put it on a span. An application that wants a tenant
   on its traces adds it itself, in its own observer.
 

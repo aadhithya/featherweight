@@ -55,7 +55,7 @@ There is **one exception, and it is the user's to place**: a [result store](#the
 job reads back, only for a job that opted in, in a store that the user implements. We ship one for sqlite, which is a local
 development database.
 
-**Designed, not built:** the stores that the [scheduler](scheduler.md) ships keep the input and the identity of a schedule, a second
+The stores that the [scheduler](scheduler.md) ships keep the input and the identity of a schedule, a second
 exception, [placed the same way](scheduler.md#what-is-kept).
 
 ## Hashes

@@ -305,7 +305,8 @@ There is no way to switch a timeout off: set a very large one.
 | `FTW_QUEUE_NACK_DELAY` | 30 s | | How long before `SqliteQueue` delivers a `nack`ed message again |
 | `FTW_JOBS_LOOKUP_TIMEOUT` | 15 s | | How long `jobs_lookup` may take |
 | `FTW_SKILL_READ_TIMEOUT` | 15 s | | How long a skill's `aread` may take |
-| `FTW_PG_POOL_SIZE` | 5 | `PostgresMetadataStore(pool_size=)` | Most connections that a `PostgresMetadataStore` holds: [the connection pool](persistence.md#the-connection-pool-of-postgres) |
+| `FTW_SCHEDULER_INTERVAL` | 60 s | | How long `Scheduler.run` waits between two ticks |
+| `FTW_PG_POOL_SIZE` | 5 | `PostgresMetadataStore(pool_size=)` | Most connections that a `PostgresMetadataStore` holds: [the connection pool](persistence.md#the-connection-pool-of-postgres). A `PostgresScheduleStore` has the same limit |
 | `FTW_DB_PATH` | `featherweight.db` | the path given to `SqliteMetadataStore` | The sqlite file |
 | `FTW_LOG_LEVEL` | `INFO` | the level given to `setup_logging()` | Used by `setup_logging()` |
 

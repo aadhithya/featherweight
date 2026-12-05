@@ -63,13 +63,17 @@ postgres = [
 otel = [
     "opentelemetry-api>=1.30",
 ]
+scheduler = [
+    "cronsim>=2.9",
+]
 all = [
-    "featherweight[mcp,anthropic,openai,postgres,otel]",
+    "featherweight[mcp,anthropic,openai,postgres,otel,scheduler]",
 ]
 
 [dependency-groups]
 dev = [
     "coverage>=7.10",
+    "cronsim>=2.9",
     "fastapi>=0.165.0",
     "httpx>=0.28.1",
     "langchain-anthropic>=1.7",
