@@ -49,7 +49,8 @@ has `trigger_source`, `trigger_id` and `scheduled_for`, stored as you gave them.
 |---|---|
 | `seq`, `attempt_id` | The order the rows were made in, and the attempt |
 | `run_id`, `attempt` | The attempts of one run share a `run_id` |
-| `job_id` | The job |
+| `job_id` | The job, if the run is in one |
+| `group_id` | The label you gave a run that is in no job (`group_id=`, [running an agent](agents.md#running-an-agent)) |
 | `parent_attempt_id`, `depth` | For an agent launched by another: the attempt that launched it, and its depth (1 for a top-level run) |
 | `agent_name`, `agent_version` | The agent, readable |
 | `agent_hash` | The hash of the whole agent: its prompt, version, limits, model settings (and the settings class), tools, sub-agents, skills and MCP servers, and the JSON schemas of its input and output models. Same hash, same agent |

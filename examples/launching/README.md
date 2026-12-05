@@ -17,10 +17,10 @@ descriptions in its prompt and gives it two tools, `get_agent_schema` (to see wh
 `launch_agent` (to run it). The editor writes the headline itself, asks the summariser for the summary, and, if the
 request asks for another language, asks the translator to translate.
 
-After each request the script prints the runs of that job as a tree:
+After each request the script prints the runs of that request, which share a `group_id`, as a tree:
 
 ```
-runs of this job:
+runs of this group:
   editor  attempt 1  SUCCESS  3654 in / 333 out
     summariser  attempt 1  SUCCESS  124 in / 49 out
     translator  attempt 1  SUCCESS  79 in / 23 out

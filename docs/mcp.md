@@ -64,7 +64,7 @@ A server that stdio starts gets a default environment (`PATH`, `HOME` and the li
 Nothing special: run it like any agent.
 
 ```python
-result = await AgentRunner(db).run(Triager, TriageInput(...), job_id=job_id)
+result = await AgentRunner(db).run(Triager, TriageInput(...))
 ```
 
 A server is started when a run needs it and **stopped when the last run using it ends**, so nothing is left running.
