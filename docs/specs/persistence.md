@@ -17,6 +17,7 @@ runner](runner.md) (resuming reads through a result store), [agents](agents.md) 
 - [Hashes](#hashes)
 - [Errors](#errors)
 - [The database](#the-database)
+- [The name `MetadataStore`](#the-name-metadatastore) (designed, not built)
 - [Groups](#groups)
 - [Migrations](#migrations)
 - [The schema](#the-schema)
@@ -53,6 +54,9 @@ the metadata can be shared and read freely because it holds nothing of a client'
 There is **one exception, and it is the user's to place**: a [result store](#the-result-store) holds the outputs that resuming a
 job reads back, only for a job that opted in, in a store that the user implements. We ship one for sqlite, which is a local
 development database.
+
+**Designed, not built:** the stores that the [scheduler](scheduler.md) ships keep the input and the identity of a schedule, a second
+exception, [placed the same way](scheduler.md#what-is-kept).
 
 ## Hashes
 
@@ -138,6 +142,28 @@ contract against any implementation. Our two pass it.
 `Database` at the same time, as it does the queue and the result store. `check_database` always tests it, with calls made together: many jobs
 created at once; jobs started while they are asked to cancel; and a call that fails beside two that write, which must stay written. So a
 `Database` of your own that passed before can start to fail. How an implementation keeps its calls apart is its own business.
+
+## The name `MetadataStore`
+
+**Designed, not built** (decided 2026-12-05). Until it is built, this page and the other specs use the names that the code has. It is a
+breaking change, built before the [scheduler](scheduler.md).
+
+**The problem.** `Database` reads as the application's database. It is the store of featherweight's own metadata, and featherweight has no
+interface for the application's data. The new name says what may go in it, and sits beside `ResultStore` and `ScheduleStore`.
+
+| Now | Then |
+|---|---|
+| `Database` | `MetadataStore` |
+| `SqliteDatabase`, `PostgresDatabase` | `SqliteMetadataStore`, `PostgresMetadataStore` |
+| `check_database(make_db)` | `check_metadata_store(make_metadata_store)` |
+| The `db` argument of `AgentRunner`, `JobClient`, `JobWorker`, `SqliteQueue` and the sqlite result store | `metadata_store` |
+| The `db` attribute of those objects, and `ctx.db` | `metadata_store` |
+
+- **No aliases for the old names,** before 1.0. The migration guide lists them.
+- **Unchanged:** the module `featherweight.db`, `default_db_path`, `FTW_DB_PATH` and its default file `featherweight.db`, the `db_...` log
+  lines, and every table and column. Nothing stored changes, and there is no migration.
+- **`SqliteQueue` and the sqlite result store still share the object and its file.** They take a `metadata_store`, and keep their own
+  tables in its file: that a result or a message is in that file does not make it metadata. The guide says so.
 
 ## Groups
 

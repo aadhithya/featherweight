@@ -53,6 +53,8 @@ A setting that applies to a whole deployment is set where a deployment is config
 | `FTW_DB_PATH` | `featherweight.db` | the path given to `SqliteDatabase` | The sqlite file |
 | `FTW_LOG_LEVEL` | `INFO` | the level given to `setup_logging()` | The log level |
 
+**Designed, not built:** `FTW_SCHEDULER_INTERVAL`, 60 seconds, how long `Scheduler.run` waits between two ticks ([scheduler](scheduler.md#the-scheduler)).
+
 `FTW_DB_PATH` and `FTW_LOG_LEVEL` are not numbers and are read where they were, by `SqliteDatabase` and `setup_logging()`: an argument wins there too.
 
 ## What is not configuration

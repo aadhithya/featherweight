@@ -428,8 +428,8 @@ the [recipe](../recipes/one-job-for-one-event.md) and the [migration guide](../m
 Something outside featherweight makes a job happen: an email arrives, a webhook is called, a schedule comes due. The same thing can be reported twice, and
 a call can stop halfway. A **trigger** says what caused a job, so that one cause makes one job, and calling again finishes what is left.
 
-featherweight does not receive events and does not watch a clock: the application, or a scheduler, calls `trigger`. A scheduler of our own is not designed;
-it would call `trigger` in the same way, with the input and the identity that the application gives it for each run.
+featherweight does not receive events and does not watch a clock: the application, or a scheduler, calls `trigger`. A [scheduler](scheduler.md) of our own is
+designed and not built; it calls `trigger` in the same way, with the input and the identity that its schedule store gives it for each run.
 
 ```python
 class Trigger(BaseModel):  # frozen
@@ -607,7 +607,7 @@ guide say so. Later additive changes to the database need no stop: [upgrading](p
 ### Left for later
 
 - Jobs that were never queued are found by [stuck jobs](#stuck-jobs), which cannot send them (we keep no input).
-- A **scheduler**: whether we ship one, an interface for one, or both; missed and overlapping runs; time zone rules.
+- A **scheduler** is [its own spec](scheduler.md) (designed, not built): missed and overlapping runs, and time zones.
 
 ## Stuck jobs
 
@@ -794,7 +794,7 @@ stream, no stream of all jobs.
 - **Automatic retry of a failed job.**
 - **A sweeper that runs by itself,** and finding a queued job whose message was lost ([stuck jobs](#stuck-jobs) are found and failed when you ask).
 - **A worker that finds jobs by itself.** `jobs_lookup` is the platform's code, and the worker scans nothing.
-- **A worker registry, scheduling, priorities, autoscaling,** and a broker of our own.
+- **A worker registry, priorities, autoscaling,** and a broker of our own. The worker schedules nothing: the [scheduler](scheduler.md) (designed, not built) is its own object.
 - **Fencing the user's stores and the effects of their code:** only our own writes are checked.
 - **Progress with content** in events, and a stream of all jobs.
 - **A server, a router or WebSockets.** The example shows an SSE endpoint.

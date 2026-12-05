@@ -1,0 +1,263 @@
+# Scheduler
+
+Status: **designed, not built** (decided 2026-12-05).
+
+It makes jobs run when they are due. It is built on [triggers](submitted-jobs.md#triggers): the scheduler asks a store what is due and
+calls `client.trigger`, and workers run the jobs. It runs no job and calls no model itself.
+
+- [Goal](#goal)
+- [The parts](#the-parts)
+- [A schedule](#a-schedule)
+- [The store](#the-store)
+- [The scheduler](#the-scheduler)
+- [Time](#time)
+- [Our two stores](#our-two-stores)
+- [A store of your own](#a-store-of-your-own)
+- [What is kept](#what-is-kept)
+- [Logging](#logging)
+- [Known limits](#known-limits)
+- [Decisions](#decisions)
+- [Not supported](#not-supported)
+- [Tests](#tests)
+
+## Goal
+
+featherweight is for proactive apps and workflows: jobs that run on a schedule, as well as on an event. A schedule is often made while
+the application runs ("check my email every morning"), by a user, through the application's own screens or an agent's proposal
+([approvals](approvals.md)), and sometimes in code. The jobs can be written in code, or built from stored definitions
+([jobs that are not declared in code](submitted-jobs.md#jobs-that-are-not-declared-in-code)).
+
+The application's data stays the application's. featherweight knows no users: whose schedule it is, who may make one and what may be
+done with it are in the application's store and code.
+
+**Events** need nothing from the scheduler: whatever receives an event calls `trigger`.
+
+## The parts
+
+| Part | What it does |
+|---|---|
+| `ScheduleStore` | An abstract class: which schedules are due, and moving one on. **It holds one record for each schedule** |
+| `Scheduler` | A loop: asks the store, calls `client.trigger`, moves the schedule to its next time |
+| `SqliteScheduleStore`, `PostgresScheduleStore` | The stores we ship, with methods to save, pause and delete schedules |
+| `next_run` | The next time of a cron expression in a time zone |
+
+They are in `featherweight.scheduler`, which nothing else in featherweight imports. Its cron library comes with the extra
+`featherweight[scheduler]`, which `all` includes. The Postgres store needs the `postgres` extra too.
+
+`metadata_store` below is the new name of the `Database` ([persistence](persistence.md#the-name-metadatastore)), which is renamed first.
+
+```python
+from featherweight.scheduler import Scheduler, SqliteScheduleStore
+
+store = SqliteScheduleStore("schedules.db", jobs=[TriageMail])
+async with store:
+    await store.save("morning-triage", TriageMail, Mailbox(), cron="0 8 * * *", timezone="Europe/London")
+    scheduler = Scheduler(store, JobClient(metadata_store, queue))
+    worker = JobWorker(metadata_store, queue, runner, jobs=[TriageMail])
+    await asyncio.gather(worker.run(), scheduler.run())
+```
+
+## A schedule
+
+What the scheduler gets for a schedule that is due, a frozen Pydantic model:
+
+| `DueSchedule` field | |
+|---|---|
+| `id` | Chosen by the application. 1 to 512 bytes (UTF-8), the limit of a trigger's `id` |
+| `job` | The `Job` class or plain agent class to run, **already found by the store** |
+| `input` | An instance of the job's input model |
+| `identity` | Who the job is for ([identity](identity.md)), or `None` |
+| `cron` | Five fields: minute, hour, day of month, month, day of week. No seconds |
+| `timezone` | An IANA name, such as `Europe/London`. Required: there is no default |
+| `next_due` | The time that is due, with a time zone |
+| `last_job_id` | The job of the last run that was triggered, or `None` |
+| `skip_if_running` | `True` (the default): nothing is queued while the last job has not ended |
+| `max_late` | `None` (the default), or how late a run may still start: at least 5 minutes |
+
+A paused schedule is never due, so it has no field here: pausing is the store's.
+
+## The store
+
+```python
+class ScheduleStore(ABC):
+    async def connect(self) -> None: ...  # and close(), and `async with`
+
+    @abstractmethod
+    async def due(self, now: datetime, limit: int) -> list[DueSchedule]:
+        """Up to `limit` schedules with `next_due <= now` that are not paused, the longest due first."""
+
+    @abstractmethod
+    async def advance(self, schedule_id: str, expected: datetime, next_due: datetime, job_id: str | None) -> bool:
+        """Set `next_due`, only if it is still `expected`. `job_id` becomes `last_job_id`; `None` leaves it. In one atomic step."""
+```
+
+- **Only what the scheduler calls.** Creating, changing, pausing and deleting are not in the class: they are the application's, or the
+  methods of [our two stores](#our-two-stores).
+- **`advance` is conditional,** so that a schedule that was changed meanwhile, or moved by another scheduler, is left alone. It returns
+  `False` then, and for a schedule that is gone.
+- **One broken schedule never makes `due` fail or hides the others.** A schedule that cannot be made into a `DueSchedule` is the store's
+  to deal with: it is left out, logged, and moved on or paused, so that it does not stay at the front of every batch.
+
+## The scheduler
+
+```python
+scheduler = Scheduler(store, client)
+await scheduler.tick()  # one pass over what is due, then return: for cron or a Kubernetes CronJob. `tick(now=...)` is for tests
+await scheduler.run()  # tick, wait, tick: until stop() or cancellation
+await scheduler.stop()
+```
+
+It is its own object and not part of the worker, so each is run as many times as it is needed. `run` ticks every
+`FTW_SCHEDULER_INTERVAL` seconds, 60 by default ([configuration](configuration.md)). A cron expression's smallest step is a minute, and
+[reliability comes before speed](submitted-jobs.md#decisions): a run due at 9:00 may start at 9:03.
+
+A tick takes the due schedules in batches. It asks for the next batch at once only if every schedule of a full batch was moved on.
+For each schedule:
+
+1. **The run that is due** is the latest time of the cron expression that is not before `next_due` and not after now. Earlier ones that
+   were missed are dropped: **there is never more than one catch-up run.**
+2. **Too late:** with `max_late`, a run that is later than that is not triggered. Without it, a missed run can start until the next one is
+   due, when the newer one takes its place.
+3. **Still running:** with `skip_if_running`, nothing is triggered while the job of `last_job_id` is not `SUCCESS`, `FAILED` or
+   `CANCELLED`. A job that waits in the queue has not ended. A job that no longer exists has.
+4. **Trigger:** `client.trigger(job, input, identity=identity, trigger=Trigger(source="schedule", id=schedule.id, scheduled_for=run))`.
+   `JobAlreadyExists` means that this run was made before: its `job_id` is taken.
+5. **Advance** to the first time of the cron expression after now.
+
+A run that is not triggered (2 and 3) is not made up later: the schedule goes on to its next time.
+
+**When something fails:**
+
+| What | The schedule |
+|---|---|
+| `due` raises | Nothing happens in this tick. `run` logs it and goes on |
+| `trigger` raises `TypeError` or `ValueError` (the input or the identity does not fit) | It is broken: logged and moved on, as nothing would change by trying again |
+| `trigger` raises anything else (the queue or the run log is away) | It stays due, and is tried again at the next tick |
+| The process dies after `trigger` and before `advance` | The next tick triggers the same run, gets `JobAlreadyExists` and advances |
+| `advance` returns `False` | Nothing more: someone else changed it |
+
+`run` does not end because of one of these, as [the worker](submitted-jobs.md#the-worker) does not.
+
+**Several schedulers can run on one store** with no leader: for one due time, `trigger` makes one job ([known limits](#known-limits)).
+
+**A schedule's id must be unique among all schedules whose jobs go to one run log,** also across stores: the trigger is
+`("schedule", id, time)` under the job's name.
+
+## Time
+
+- `next_due` and `scheduled_for` are UTC. The cron expression is read in the schedule's time zone.
+- `next_run(cron, timezone, after) -> datetime` is public. It raises `ValueError` for an expression or a time zone that is not valid.
+- **The library is [`cronsim`](https://github.com/cuu508/cronsim),** and we take its behaviour at clock changes, which is that of Debian's
+  cron. Checked with 2.9 on `Europe/Berlin`:
+
+| Schedule | Spring (02:00 jumps to 03:00) | Autumn (the hour from 02:00 happens twice) |
+|---|---|---|
+| Daily at 02:30 | once, at 03:00 | once, the first time |
+| Every hour | one run fewer | one run more |
+
+- **A time that has passed is never taken as the next one.** Asked from inside the second pass of the repeated hour, `cronsim` 2.9 gives
+  the first 02:30, which has passed. `next_run` compares in UTC (not in local wall time) and asks again until the time is after `after`.
+
+## Our two stores
+
+`SqliteScheduleStore(path, *, jobs=(), jobs_lookup=None, identity_type=None)` is for local development.
+`PostgresScheduleStore(dsn, schema="featherweight", *, jobs=(), jobs_lookup=None, identity_type=None)` is for deployment. Each has its
+own tables and its own migrations, and does not need to be in the same file or database as the run log.
+
+They keep text, so they find the job themselves, **as the worker does**: `jobs` by name first, then `jobs_lookup(name, None, identity)`
+for any other, with the same checks and the same timeout (`FTW_JOBS_LOOKUP_TIMEOUT`). `None` as the job hash asks for the definition as
+it is now. `identity_type` rebuilds the identity, as for the worker.
+
+They add what the application needs to manage schedules:
+
+| Method | |
+|---|---|
+| `save(schedule_id, job, input, *, cron, timezone, identity=None, skip_if_running=True, max_late=None)` | Create the schedule, or replace the one with this id |
+| `pause(schedule_id)`, `resume(schedule_id)` | `resume` takes the next time after now: nothing that fell during the pause runs |
+| `delete(schedule_id)` | Delete it. A job that is running is not cancelled |
+| `get(schedule_id)`, `list()` | The stored rows (`ScheduleRow`: the fields as stored, with `paused`). The job is its name and the input is JSON |
+
+- **`save` is checked** before anything is written: the id, the cron expression, the time zone, `max_late`, and that the input is of the
+  job's input model.
+- **Saving an id again** replaces what was saved. A paused schedule stays paused, and `last_job_id` stays. `next_due` is kept unless the
+  cron expression or the time zone changed. So code that saves its schedules at every start does no harm, and it also overwrites a change
+  that was made elsewhere to the same id.
+- **Nothing is deleted because code no longer saves it.** Call `delete`.
+- **Ids are one space.** Two users' schedules with one id are one schedule, so generate ids for schedules that users make.
+
+**A broken row** (a job name that nothing knows, an input or an identity that no longer fits) is left out of `due`, logged
+(`schedule_broken`) and moved to its next time, so it works again once it is fixed. **A lookup that fails or takes too long** is not
+the row's fault: the schedule stays due, is left out of this answer, and never keeps others from being returned.
+
+## A store of your own
+
+An application that has users keeps its schedules in its own table, with whatever columns it needs, and implements the two methods over
+it. There is then one record for each schedule: nothing in featherweight can be left over when the application deletes its own, and no
+user is known to featherweight. It finds the job and builds the input and the identity however it likes. It sets `next_due` with `next_run`
+when it creates a schedule, changes its timing or resumes it.
+
+`featherweight.testing.check_schedule_store(make_store, break_schedule=None)` is the conformance kit. `make_store(schedules)` is the user's
+function that returns a fresh store holding these `DueSchedule`s. It checks the order and the limit of `due`, that `advance` is conditional
+and atomic when calls are made together, and, with `break_schedule(store, schedule_id)` (the user's function that spoils one stored row),
+that a broken row hides no other.
+
+## What is kept
+
+**Our two stores keep the input and the identity of a schedule,** because a run weeks later needs them. This is a second exception to
+[the rule](persistence.md#the-rule) that featherweight keeps no content, and it is placed as the [result store](persistence.md#the-result-store)
+is: in a store of its own, that the application chooses, and can replace.
+
+- They are stored as JSON, as given, and nothing of featherweight reads them but to rebuild them. Fields marked `exclude=True` are not
+  stored, as they are not sent in a queue message.
+- Keep the identity small (an id, not details of a person), never put a secret in either, and secure the store as you secure the queue.
+- Deleting a user's schedules when the user goes is the application's.
+- **An identity is as old as the schedule.** featherweight does not know whether its user may still do what it could. The tools check, as
+  [they do today](identity.md). A store of your own can read it fresh for every run.
+- The run log holds the trigger (`schedule`, the schedule's id, the time), so an id holds no personal data.
+
+## Logging
+
+Metadata only: `schedule_triggered schedule_id= name= job_id=`, `schedule_skipped schedule_id= job_id=` (the last job has not ended),
+`schedule_late schedule_id= scheduled_for=`, `schedule_broken schedule_id= error_type=`, `schedule_not_queued schedule_id= error_type=` (tried
+again later) and `scheduler_tick_failed error_type=`.
+
+## Known limits
+
+- **A stuck job holds its schedule** while `skip_if_running` is set. The skips are in the log, and
+  [stuck jobs](submitted-jobs.md#stuck-jobs) are listed and failed as usual.
+- **A run whose message could not be sent** is tried again only while it is the latest. If the next time comes first, its job stays `INIT`,
+  never queued, and is found as a stuck job.
+- **Several schedulers at the moment a new time comes due,** after one was missed, can each trigger a different run: the missed one and the
+  new one. `skip_if_running` is checked, not locked.
+- **A schedule that is not due is not looked at,** so a job renamed in code is found out when its schedule next comes due.
+
+## Decisions
+
+- **Our own small scheduler, over `trigger`.** The existing ones fit badly (looked at 2026-12-05): APScheduler 3 does not let processes
+  share a job store, so a web process cannot add schedules; Procrastinate's periodic tasks are declared in code; DBOS brings its own runtime
+  and workflows.
+- **An interface only for what featherweight calls.** The store has no create, pause or delete, so it does not decide how an application
+  manages schedules. There is no interface over scheduling services: they call `trigger` themselves.
+- **One record, in a store that can be the application's.** Two records (ours for the time, the application's for the user) can drift apart.
+- **No owner and no user in featherweight.** The application's store knows them.
+- **The store returns the class,** so the scheduler needs no list of jobs.
+- **Skip while running, by default:** these jobs call paid models, and a worker that is slow or down would otherwise pile them up.
+- **At most one catch-up run,** for the same reason.
+- **A time zone is required:** "8 o'clock" means nothing without one.
+
+## Not supported
+
+- **Intervals** ("every 2 days") and **one-off runs** at a time. Cron cannot say the first exactly: `*/2` as the day of the month starts
+  over each month.
+- **Running every missed time.** A job that needs each period can work out what it missed.
+- **Resumable scheduled jobs.**
+- **A job reading the time it was meant for** from its context. The job row has `scheduled_for`.
+- **A tool that creates schedules.** An agent proposes, and the application's code saves ([approvals](approvals.md)).
+- **Stores for scheduling services,** and a UI.
+
+## Tests
+
+No live model call, and no waiting for the clock: the tests give the scheduler the time. Each rule above has one, among them: two
+schedulers on one store make one job; a death between `trigger` and `advance`; a queue that fails and recovers; skip, `max_late` and a
+single catch-up run; both clock changes, with the repeated hour asked from inside; a broken row beside good ones; both stores pass the
+kit, the Postgres one on a real server.
