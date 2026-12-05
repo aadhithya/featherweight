@@ -87,9 +87,11 @@ class Summarise(Job):
 | `stream(agent, chat_input)` | New: a streaming run in this job, with its identity. As any streaming run, it is not reused by a resume |
 | `db` | New, read-only: the runner's `Database` |
 | `results` | New, read-only: the runner's `ResultStore`, or `None` |
+| `cancel(run_id)` | New: `runner.cancel`, as it is: it stops any streaming run of the runner with that id, of this job or not |
+| `background_message(job_id)` | New: `runner.background_message`, as it is |
 
 - **The runner is not given.** `run` takes no `job_id` any more ([groups](runner.md#groups)), so a run started through the runner from a job would look like part of the job and not be.
-- **No forwarders for `cancel`, `aclose` or `background_message`.** Code that needs them gets the runner from the application. A job's code can no longer call `run_job(ctx.runner, ...)`.
+- **No forwarder for `aclose`:** it closes the MCP connections that every job on the runner shares. A job's code can no longer call `run_job(ctx.runner, ...)`.
 - A context is still built with `JobContext(runner=..., job_id=..., identity=...)`, as a test does.
 - **Not taken: a runner bound to the job,** a shallow copy of the runner. It would keep everything without forwarders, but whatever the runner replaces after it is made would differ between the two
   copies without anyone noticing. A forwarder that is missing is noticed at once.
@@ -101,7 +103,7 @@ class Summarise(Job):
 2. **when the calling code runs in another job.** A "current job" context variable, set where a job is run (`execute_job`, so `run_job` and the worker alike), says which that is. A worker runs several
    jobs at once, so the old job may still be going.
 
-`stream` checks at the call and again when its loop starts. `db` and `results` are not guarded: they are the application's own objects and carry no job. A run that is already in progress when the job
+`stream` checks at the call and again when its loop starts. `db`, `results`, `cancel` and `background_message` are not guarded: they start no run, so nothing is filed under a job. A run that is already in progress when the job
 ends carries on. A context that was built by hand has no execution, so only the second rule can apply to it, and only inside a running job.
 
 ## The queue

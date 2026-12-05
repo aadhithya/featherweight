@@ -125,12 +125,6 @@ else makes a run that is in no job, as a call without `job_id` does today. The g
 - **The one-identity check of a job stays.** A job's context gives every run the job's identity, but a [second message](submitted-jobs.md#a-second-message) can still take a job over with
   another one.
 
-**Taken while writing this, to confirm.**
-
-- `group_id` is not filled from `ChatInput.thread_id` ([streaming](streaming.md#the-run-log)).
-- The guards of a job's context raise `RuntimeError`, and `stream` checks at the call and when its loop starts. The context has no forwarder for `cancel`, `aclose` or `background_message`
-  ([the job's context](submitted-jobs.md#what-a-jobs-context-gives)).
-
 ## The result
 
 `AgentResult[OutT]`: `status` (`SUCCESS` or `FAILED` only), `output` (the validated output model, on success), `error`
