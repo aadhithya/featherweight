@@ -129,7 +129,8 @@ class ScheduleStore(ABC):
 
 ```python
 scheduler = Scheduler(store, client)
-await scheduler.tick()  # one pass over what is due, then return: for cron or a Kubernetes CronJob. `tick(now=...)` is for tests
+# one pass over what is due, then return: for cron or a Kubernetes CronJob. `tick(now=...)` is for tests
+await scheduler.tick()
 await scheduler.run()  # tick, wait, tick: until stop() or cancellation
 await scheduler.stop()
 ```
@@ -252,10 +253,14 @@ Whatever takes the call (a script, or an endpoint that you protect) is yours.
 done, because these services deliver at least once:
 
 ```python
-due = datetime.fromisoformat(request.headers["X-CloudScheduler-ScheduleTime"])  # Google Cloud Scheduler, for a unix-cron job
+# Google Cloud Scheduler, for a unix-cron job
+due = datetime.fromisoformat(request.headers["X-CloudScheduler-ScheduleTime"])
 try:
     await client.trigger(
-        TriageMail, Mailbox(), identity=user, trigger=Trigger(source=f"gcp:{user.user_id}", id="morning-triage", scheduled_for=due)
+        TriageMail,
+        Mailbox(),
+        identity=user,
+        trigger=Trigger(source=f"gcp:{user.user_id}", id="morning-triage", scheduled_for=due),
     )
 except JobAlreadyExists:
     pass
