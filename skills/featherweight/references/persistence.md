@@ -71,6 +71,8 @@ has `trigger_source`, `trigger_id` and `scheduled_for`, stored as you gave them.
 sqlite3 featherweight.db "select agent_name, attempt, status, depth, error_type from attempts where job_id = '<job id>' order by seq"
 ```
 
+`db.list_attempts` filters by `job_id`, `run_id` and `group_id`, and `db.list_jobs(group_id=...)` lists the [background jobs of a group](background-jobs.md#the-jobs-a-chat-or-a-pipeline-started).
+
 A failed pipeline can be diagnosed from those rows (which step failed, and with what kind of error), and resumed from them
 ([resuming a job](jobs.md#resuming-a-job)). To see what went in and out of a step, use the logs, or keep the content yourself.
 
@@ -164,13 +166,13 @@ Implement `Database` (write every abstract method) and run the conformance kit a
 await testing.check_database(lambda: MyDatabase(...))  # an unopened database; the kit opens and closes it
 ```
 
-The methods include those of a [trigger](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-changes), and the worker needs them even if you never call `trigger`, and the two
-for [stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-the-database-does).
+The methods include those of a [trigger](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-changes), and the worker needs them even if you never call `trigger`, the two
+for [stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-the-database-does), and `list_jobs` for [groups](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#groups).
 
 **Calls can be concurrent:** a worker that runs several jobs calls its database at the same time, and the kit makes calls together. Calls must not
 share a transaction (a call that fails would undo what another wrote). How you keep them apart is up to you: a connection for each call, or a lock.
 
-Records go in as frozen Pydantic models (`AttemptRecord`, `AttemptFinish`), so statuses, hash formats and non-negative numbers are checked
+Records go in as frozen Pydantic models (`JobRecord`, `AttemptRecord`, `AttemptFinish`), so statuses, hash formats and non-negative numbers are checked
 once, for every database. The rows that you build (`JobRow`, `AttemptRow`, `JobEvent`) ignore a column that they do not know; on Postgres, name
 the columns that you select rather than `SELECT *`. The schema (every column, its type and constraint) is in the
 [spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#the-schema), and the migrations are in `featherweight/migrations.py`: a new database adds the SQL of

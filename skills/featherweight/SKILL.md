@@ -112,8 +112,10 @@ asyncio.run(main())
 
 - **Import what you use:** `from featherweight import AgentBase, AgentRunner`, not `import featherweight as ftw`.
 - **`job_id` is a job's, `group_id` is yours.** A run has a `run_id`, and each of its attempts an `attempt_id`. To list runs together, pass
-  `group_id=` (any string you choose) to `run`, `run_many` or `stream`. `job_id` is only the id of a job; `run` does not take it. Inside a job, run agents
-  with the job's context (`ctx.run`, `ctx.run_many`, `ctx.stream`), which does not give you the runner.
+  `group_id=` (1 to 512 bytes) to `run`, `run_many` or `stream`; `run` takes no `job_id`. A group has no status and no resume, is not a permission boundary (check that a
+  `thread_id` is the user's before you use it as one), and is logged: no personal data. Use a job when work must be kept or resumed.
+- **Inside a job, run agents with the job's context** (`ctx.run`, `ctx.run_many`, `ctx.stream`). It does not give the runner: a run on a runner of your own is not in the job, so for an
+  agent that runs another use `subagents`. A context works only inside its job. `group_id` is `None` in a job today; `job_id` says that code is in one.
 - **featherweight keeps metadata only** (status, tokens, timing, hashes). Inputs, outputs and results go to stores you provide
   (`ResultStore`, `Database`, `JobQueue` are interfaces you can implement), so never expect it to hold them.
 - **Pass the class to the runner, not an instance.** `runner.run(PeopleExtractor, input)`. The runner builds it.
@@ -151,6 +153,8 @@ asyncio.run(main())
 - **`submit` or `trigger`:** you are asking for a job, use `client.submit(job, input)`; something happened (an email, a webhook, a schedule) and it must make only one job, use
   `client.trigger(job, input, trigger=Trigger(source, id, scheduled_for=...))`, with a user or connection id in `source`, and catch `JobAlreadyExists`. A job on a worker can run again by
   itself: it must be safe to run twice (`references/submitted-jobs.md`).
+- **Stuck jobs (on a queue only):** nothing fails them by itself. On a schedule, `client.list_stuck(older_than=...)`, trigger again those with `can_trigger_again`, `client.fail_stuck` the rest,
+  and resume those with `can_resume` (`references/submitted-jobs.md#stuck-jobs`).
 - **Capabilities are allow-lists:** `tools`, `mcp_servers`, `skills`, `subagents` and `background_jobs` are what the developer gave the agent, on purpose.
 - **Agents propose, your code executes.** Give an agent no tool that does what needs a person's approval: it returns a typed proposal (or calls a `propose_*` tool that only writes one), your application shows it, and plain code acts after the approval, once. Only the streaming agent talks to the user; a sub-agent or a background job has its own read tools. A job that needs an answer ends with `open_questions` and is resumed with `resume_from`. See `references/book/05-in-production/06-approvals.md`.
 - **Check what the model returned in code.** Validators and `check_output` have the last word. The model proposes.
@@ -170,7 +174,7 @@ The guides are the reference for one subject each (the book above is the way to 
 
 | The task | Read |
 |---|---|
-| Define and run an agent, results, retries, checks, tools, who is asking, configuration | `references/agents.md` |
+| Define and run an agent, groups of runs, results, retries, checks, tools, who is asking, configuration | `references/agents.md` |
 | A person must approve an action (booking, paying, sending), or a job needs an answer from the user | `references/book/05-in-production/06-approvals.md`, `references/recipes.md` (approving what an agent proposes; asking the user in the middle of a job) |
 | Patterns: a pipeline, feeding errors back, a fake model for tests, a second agent; and for a platform where users define skills or agents: a skill from a database or S3, agents built from JSON, a queue that signs messages, a tool that acts for the signed-in user (`identity`), files for an agent or a job (pass a reference, and a tool fetches it) | `references/recipes.md` |
 | Pick a model or provider, effort, add GPT-5.x or Ollama | `references/models.md` |
@@ -181,7 +185,7 @@ The guides are the reference for one subject each (the book above is the way to 
 | Attach images, PDFs, audio or video to a chat message: what is accepted, the limits, and a dated snapshot of what Anthropic, Google, OpenAI and Ollama accept. Files are for a chat only: an agent or a job gets a reference, and a tool fetches the file (`references/recipes.md`) | `references/streaming.md` (Attachments), `references/attachments-providers.md` |
 | What the run log holds, a result store of your own, choosing a database, migrations, tenants | `references/persistence.md` |
 | Declare a job (`@job`), run it with `run_job`, follow its events, resume a failed one (`resumable=True`, `resume_from`) | `references/jobs.md` |
-| Submit a job to a queue and run it in a worker: `JobClient`, `JobWorker`, `JobQueue`, one job for one event or scheduled run (`trigger`), cancelling, events and SSE | `references/submitted-jobs.md` |
+| Submit a job to a queue and run it in a worker: `JobClient`, `JobWorker`, `JobQueue`, one job for one event or scheduled run (`trigger`), cancelling, stuck jobs, events and SSE | `references/submitted-jobs.md` |
 | An agent that starts another agent and goes on: `background_jobs`, `start_background`, the result message, events, a chat in the browser | `references/background-jobs.md` |
 | See what jobs and agents do: observers, `OTelObserver` (OpenTelemetry spans for jobs, attempts, model calls and tool calls), content, your own spans, evaluation | `references/observability.md` |
 | Deploy it: what to use where (Postgres, your own queue and result store). A suggestion only: follow the user's own stack | `references/production-stack.md` |

@@ -18,7 +18,7 @@ data). It changes [jobs](jobs.md) (the job columns, the `CANCELLED` status, the 
 - [Several workers](#several-workers)
 - [Cancelling](#cancelling)
 - [Triggers](#triggers) (built; the guide and the migration guide for them are [#289](https://github.com/aadhithya/featherweight/issues/289))
-- [Stuck jobs](#stuck-jobs) (built; the guide and the recipe are [#315](https://github.com/aadhithya/featherweight/issues/315))
+- [Stuck jobs](#stuck-jobs)
 - [Job events](#job-events)
 - [Decisions](#decisions)
 - [Later](#later)
@@ -611,8 +611,8 @@ guide say so. Later additive changes to the database need no stop: [upgrading](p
 
 ## Stuck jobs
 
-Designed on 2026-12-04, built in [#314](https://github.com/aadhithya/featherweight/issues/314); the guide and the recipe are
-[#315](https://github.com/aadhithya/featherweight/issues/315). A job can be left unfinished with nothing that will finish it: its worker died and its message never came back, or it was
+Designed on 2026-12-04, built in [#314](https://github.com/aadhithya/featherweight/issues/314); the guide and the recipe in
+[#323](https://github.com/aadhithya/featherweight/issues/323). A job can be left unfinished with nothing that will finish it: its worker died and its message never came back, or it was
 never put on a queue. featherweight **finds** such jobs and **fails** the ones you pick. It is for **submitted jobs**: a job that runs in your own process (`run_job`, a background job that runs here)
 needs no client, and one that is left `RUNNING` is not looked for. It does this when you call it: there is no loop of ours, and a
 scheduled job of yours can call it.
@@ -701,7 +701,7 @@ fine.
 - **Do not call `trigger` for a job while you fail it.** The fail can win while the message is on its way, and the message is then dropped.
 - **A queued job whose message was lost is not found.** End it with `client.fail` if you know of it.
 
-The guide says what the spec says first: this is for jobs on a queue, with a client and workers, and not for jobs that run in your own process. The guide, a recipe and the skill are [#315](https://github.com/aadhithya/featherweight/issues/315). A book chapter comes with the scheduler, covering triggers, schedules and stuck jobs together.
+The guide says what the spec says first: this is for jobs on a queue, with a client and workers, and not for jobs that run in your own process. The [guide](../submitted-jobs.md#stuck-jobs), [a recipe](../recipes/finding-and-failing-stuck-jobs.md) and the skill have it. A book chapter comes with the scheduler, covering triggers, schedules and stuck jobs together.
 
 ## Job events
 
@@ -855,5 +855,5 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 | [#77](https://github.com/aadhithya/featherweight/issues/77) | The `@job` decorator |
 | [#78](https://github.com/aadhithya/featherweight/issues/78) | The guide, an example and the skill reference |
 | [#285](https://github.com/aadhithya/featherweight/issues/285) | The epic for [triggers](#triggers), with #286 to #289 |
-| [#316](https://github.com/aadhithya/featherweight/issues/316) | The epic for [stuck jobs](#stuck-jobs): #314 the database and the client, #315 the documentation |
+| [#316](https://github.com/aadhithya/featherweight/issues/316) | The epic for [stuck jobs](#stuck-jobs): #314 the database and the client, #323 the documentation |
 | [#103](https://github.com/aadhithya/featherweight/issues/103) | The epic for several workers (see [several workers](#several-workers)), with #104 to #108 |

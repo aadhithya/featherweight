@@ -25,10 +25,12 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **event** | One record for each change of a job's status (`queued`, `running`, `succeeded`...), streamed as SSE. [Status and events](../03-jobs-and-pipelines/02-status-and-events.md) |
 | **execution** | One start of a job by a worker. A job has a new one each time it is started again: after a takeover, or after it was given back to the queue. Not an attempt. [Several workers](../05-in-production/02-several-workers.md) |
 | **extra** | An optional install: `featherweight[mcp]`, `[anthropic]`, `[openai]`, `[postgres]`, `[otel]`, or `[all]`. [Install](../01-your-first-agent/01-install-and-set-up.md) |
+| **group** | A label (`group_id`) that your application puts on runs that are in no job, to list them together. It has no status, no resume and no identity rule, and it is not a job. [Groups](../../agents.md#groups-runs-that-belong-together) |
 | **hash** | A fingerprint, stored instead of the content: `agent_hash` (the whole declaration), `job_hash`, `input_hash`, `output_hash` and `identity_hash`. [What happened](../01-your-first-agent/04-what-happened.md) |
 | **history** | The messages of a chat. It is yours: featherweight keeps none. [Stopping and the conversation](../04-chat/03-stopping-and-the-conversation.md) |
 | **identity** | Who a run is for: a small Pydantic model that your application defines and passes as `identity=`. Tools read it from their `RunContext`, a launched agent inherits it, and it crosses the queue to a worker. A job is for one identity. It is never shown to the model, stored or logged, and it is not a credential. Declared with `identity_type`. [Who is asking](../05-in-production/05-who-is-asking.md) |
 | **job** | A declared class, or a function with `@job`, that runs in your process or on a worker. It has a name, an id, a status, events and a result. [What a job is](../03-jobs-and-pipelines/01-what-a-job-is.md) |
+| **job context** | The `JobContext` that a job gets: it runs the job's agents (`run`, `run_many`, `stream`) and gives its database and result store, not the runner. [What a job's context gives](../../jobs.md#what-a-jobs-context-gives) |
 | **job name** | The string a worker runs a job by. It is yours to choose, unique in what the worker looks in, stable, and it matches `[A-Za-z][A-Za-z0-9_.-]*`. [Identity spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/identity.md#the-developers-responsibilities) |
 | **jobs_lookup** | The worker's fallback for jobs that are not declared in code: it is called only for a name that `jobs` does not have, and what it returns is checked. [Jobs that are not declared in code](../../submitted-jobs.md#jobs-that-are-not-declared-in-code) |
 | **launch** | An agent starts a sub-agent with `launch_agent` and waits for its result. [Sub-agents](../02-abilities/04-sub-agents.md) |
@@ -54,6 +56,7 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **SSE** | Server-sent events: the only streaming protocol featherweight uses, for chat and job events. [In the browser](../04-chat/02-in-the-browser.md) |
 | **step** | A run made directly by the job's own code (depth 1): what a resume reuses. A role of a run, not a unit of its own. [Resume](../03-jobs-and-pipelines/04-resume.md) |
 | **streaming agent** | An agent that streams its answer, for chat: a `StreamingAgent`. [A streaming agent](../04-chat/01-a-streaming-agent.md) |
+| **stuck job** | A job on a queue that nothing will finish: its worker was lost, or it was never confirmed to be queued. `client.list_stuck` finds it, `client.fail_stuck` ends it. [Stuck jobs](../../submitted-jobs.md#stuck-jobs) |
 | **sub-agent** | An agent that another agent launches and waits for. Written `sub-agent` in prose, and `subagents` for the field that lists them. [Sub-agents](../02-abilities/04-sub-agents.md) |
 | **takeover** | Another worker taking a job whose worker died, as the same job with a higher execution. [Several workers](../05-in-production/02-several-workers.md) |
 | **trigger** | What caused a job (`Trigger(source, id, scheduled_for)`): `client.trigger` makes one job for it, however often it is called. Not a scheduler, and not an event of a job. [One job for one event](../../submitted-jobs.md#one-job-for-one-event-trigger) |
@@ -75,6 +78,7 @@ Where two names could mean one thing, the docs use one.
 | **streaming agent** | chat agent | `StreamingAgent` is the class, and it is used for chat. |
 | **allow-list** | allowlist, whitelist | One spelling. |
 | **identity** | caller, principal, actor, user (for what is passed) | "Caller" is the model calling a tool, and "actor" is the other side of a delegation. |
+| **job** (`job_id`), **group** (`group_id`) | a job id for runs that you only keep together | A `job_id` is a job's. Your own label for runs is a group. |
 | **run** / **attempt** / **execution** | "invocation" or "agent run" for a run, "run" for an attempt or a job | A run is one call of an agent, an attempt is one try within it, an execution is one start of a job by a worker. A job is never "a run of a pipeline". |
 | **resume** (a job), **reuse** (a step) | replay, rerun, for the same thing | A resume is a new job that points to an old one; it reuses the steps that finished. |
 | **pipeline** (your code), **job** (a declared pipeline) | workflow | A job has a name, an id, a status and events. `workflow` is the OpenTelemetry word for it in a span name. |

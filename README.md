@@ -45,7 +45,7 @@ We test the providers and tools featherweight ships with. Other LangChain integr
 | **Agents that delegate** | Sub-agents on a leash, only the ones allowed, only so deep. Or background jobs: one starts another and goes on, and the result comes back when it is ready. |
 | **Acts for someone** | A typed identity reaches your tools, in your process and on workers, and never the model. What it may do is your tools' decision: you bring authentication and authorization. |
 | **Resume instead of rerun** | A pipeline that dies halfway picks up where it stopped, without paying for the steps that worked. |
-| **Workers, and a lost worker is fine** | Submit a job from your API, run it on workers, follow it live, cancel it. Lose a worker mid-job and another takes over. An email or a scheduled run that is reported twice can make just one job (`client.trigger`). |
+| **Workers, and a lost worker is fine** | Submit a job from your API, run it on workers, follow it live, cancel it. Lose a worker mid-job and another takes over. An email or a scheduled run that is reported twice can make just one job (`client.trigger`). A job that nothing will finish can be found and failed. |
 | **Streams to your UI** | Chat answers and job status stream over standard protocols (AG-UI, the Vercel AI SDK, SSE), so a browser can listen as is. |
 | **See what it did** | OpenTelemetry traces of jobs, attempts, model calls and tool calls, in the format observability and evaluation platforms already read. Content stays off unless you turn it on. |
 | **Any model, any tool** | Gemini, Gemma, Claude, OpenAI or your own. MCP servers and skills plug in and stay out of the context until needed. |

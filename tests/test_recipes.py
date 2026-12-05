@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import json
 import re
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -710,6 +711,44 @@ async def test_the_known_limit_of_a_dead_letter_when_a_job_has_two_messages(reci
 
         row = await client.status(job_id)
         assert (row.status, row.error_type, row.executions) == (featherweight.Status.FAILED, "DeadLettered", 0)
+
+
+# stuck jobs
+
+
+async def test_the_sweep_sends_again_what_it_can_fails_the_rest_and_resumes(recipes, capsys):
+    await run_recipe("finding-and-failing-stuck-jobs.md")
+
+    assert capsys.readouterr().out.splitlines() == [
+        "sent again: NOT_CONFIRMED_QUEUED",
+        "failed: WORKER_LOST",
+        "resumed",
+        "SUCCESS",
+        "SUCCESS",
+    ]
+    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+        rows = await (await db.conn.execute("SELECT status, error_type, resumed_from, trigger_id FROM jobs")).fetchall()
+    assert sorted(
+        (r["status"], r["error_type"] or "", bool(r["resumed_from"]), r["trigger_id"] or "") for r in rows
+    ) == [
+        ("FAILED", "Stuck", False, ""),  # the job of the worker that died
+        ("SUCCESS", "", False, "msg-7"),  # the same job, sent again
+        ("SUCCESS", "", True, ""),  # the one that resumes the first
+    ]
+
+
+async def test_the_sweep_fails_a_trigger_job_whose_input_is_gone(recipes, capsys):
+    ns = await load_recipe("finding-and-failing-stuck-jobs.md")
+    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+        queue = featherweight.SqliteQueue(db)
+        client = featherweight.JobClient(db, queue)
+        await ns["a_send_that_failed"](client, queue)
+        ns["mails"].clear()
+        await asyncio.sleep(0.1)
+
+        assert await ns["sweep"](client, timedelta(milliseconds=50)) == []
+
+    assert capsys.readouterr().out.splitlines() == ["failed: NOT_CONFIRMED_QUEUED"]
 
 
 # a result store of your own

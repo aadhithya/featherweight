@@ -9,14 +9,14 @@ the same list by task.
 
 | You want to... | Read |
 |---|---|
-| Define and run an agent, read its result, handle failures, check its output | [Agents](../../agents.md) |
+| Define and run an agent, group its runs, read its result, handle failures, check its output | [Agents](../../agents.md) |
 | Use a model other than the default, or add a provider | [Models and providers](../../models.md) |
 | Let an agent hand work to another agent that it waits for | [Launching agents](../../launching-agents.md) |
 | Give an agent tools from an MCP server (stdio or HTTP) | [MCP tools](../../mcp.md) |
 | Teach an agent a procedure it reads on demand | [Skills](../../skills.md) |
 | Build a chat that streams, in the terminal or the browser | [Streaming agents](../../streaming.md) |
 | Know what is kept and what is not, resume a job, choose or write a store | [Persistence](../../persistence.md) |
-| Submit jobs, run workers, cancel, follow events, write a queue | [Submitted jobs](../../submitted-jobs.md) |
+| Submit jobs, run workers, cancel, follow events, find stuck jobs, write a queue | [Submitted jobs](../../submitted-jobs.md) |
 | Let an agent start another and go on | [Background jobs](../../background-jobs.md) |
 | See traces, send content to a platform, write an observer | [Observability](../../observability.md) |
 | Read a whole pipeline of several agents | [Example pipeline](../../example-pipeline.md) |

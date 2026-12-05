@@ -116,6 +116,9 @@ Binary (protobuf) events are not supported.
 - the **last message is from the user**;
 - **`system` and `developer` messages are refused**: the agent has its own prompt, and a client must not be able to replace it;
 - `thread_id` is optional. It names the conversation in the run log. It does not load anything.
+- **To list a conversation's turns with their sub-agents,** make it a [group](agents.md#groups-runs-that-belong-together): `runner.stream(Support, chat_input, group_id=chat_input.thread_id)`. The `thread_id` does not do it by
+  itself, and a sub-agent has the group but not the thread id. The thread id comes from the client, and a group checks nothing: **check first that the conversation is the user's.** `db.list_jobs(group_id=...)` then lists the
+  [background jobs](background-jobs.md#the-jobs-a-chat-or-a-pipeline-started) that the conversation started. Inside a job, stream with `ctx.stream` instead, and the turn is in the job.
 
 The history can hold text, assistant messages with tool calls, tool results (with their error), and thoughts with their signature. A user message may also carry [attachments](#attachments).
 
@@ -284,6 +287,7 @@ One `attempts` row per turn, in the same [run log](persistence.md#the-tables) as
 |---|---|
 | `input_hash`, `output_hash` | SHA-256 of the `ChatInput`, and of the text (set when the turn succeeds) |
 | `thread_id` | The conversation, when the client named one |
+| `group_id` | The group you passed, if any |
 | `status` | `INIT` while it waits for a [concurrency slot](agents.md#configuration), `RUNNING` while it streams, then `SUCCESS`, `FAILED` or `CANCELLED` |
 | `error_type`, `error_hash` | For a failed turn: the class of the exception and the hash of its message. The client gets the text in the `RUN_ERROR` event |
 | tokens, latency, agent, model, the hashes of the agent | As for any run |

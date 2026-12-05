@@ -54,7 +54,7 @@ or finding out why it behaves as it does.
 | Guide | Covers | Its spec |
 |---|---|---|
 | [Getting started](getting-started.md) | Installing it, a first agent, running it, the examples | |
-| [Agents](agents.md) | Defining and running an agent, results, retries, output checks, tools, who is asking, approvals, configuration | [Agents](specs/agents.md), [the runner](specs/runner.md), [tools and the registry](specs/tools.md), [approvals](specs/approvals.md) |
+| [Agents](agents.md) | Defining and running an agent, groups of runs, results, retries, output checks, tools, who is asking, approvals, configuration | [Agents](specs/agents.md), [the runner](specs/runner.md), [tools and the registry](specs/tools.md), [approvals](specs/approvals.md) |
 | [Models and providers](models.md) | `Gemini`, `Gemma`, `Claude`, `OpenAI`, what is checked, adding a model or a provider | [Models](specs/models.md) |
 | [Launching agents](launching-agents.md) | The `subagents` allow-list, the two tools, depth and breadth, concurrency, tracing | [The runner](specs/runner.md#launching-agents) |
 | [MCP tools](mcp.md) | Declaring servers, connections, what the model gets, failures, finding tools by search | [MCP tools](specs/mcp-tools.md), [tool discovery](specs/tool-discovery.md) |
@@ -62,8 +62,8 @@ or finding out why it behaves as it does.
 | [Streaming agents](streaming.md) | `StreamingAgent`, `runner.stream()`, the events, thoughts, the AG-UI and Vercel adapters, stopping a response, keeping the conversation, the example | [Streaming agents](specs/streaming.md) |
 | [What the providers accept as attachments](attachments-providers.md) | A dated snapshot of what Anthropic, Google, OpenAI and Ollama accept: types, how, sizes, counts, with links | [Attachments](specs/attachments.md) |
 | [Persistence](persistence.md) | What the run log holds and what it never does, result stores, choosing a database, migrations, tenants | [Persistence](specs/persistence.md) |
-| [Jobs](jobs.md) | Declaring a job as a class or with `@job`, `run_job`, following it with events and SSE, resuming a failed job | [Jobs](specs/jobs.md) |
-| [Submitted jobs](submitted-jobs.md) | `JobClient`, `JobWorker` and `JobQueue`: submitting a job, cancelling, several workers and takeover, your own queue, the example | [Submitted jobs](specs/submitted-jobs.md) |
+| [Jobs](jobs.md) | Declaring a job as a class or with `@job`, what its context gives, `run_job`, following it with events and SSE, resuming a failed job | [Jobs](specs/jobs.md) |
+| [Submitted jobs](submitted-jobs.md) | `JobClient`, `JobWorker` and `JobQueue`: submitting a job, cancelling, several workers and takeover, stuck jobs, your own queue, the example | [Submitted jobs](specs/submitted-jobs.md) |
 | [Background jobs](background-jobs.md) | `background_jobs`, `start_background`, here or on a worker, the result message, the events, a chat in the browser, how long a child lives | [Background jobs](specs/background-jobs.md) |
 | [Observability](observability.md) | Observers, `OTelObserver`, what is on the spans, content, your own spans, evaluation, the convention versions | [Observers and OpenTelemetry](specs/observability.md) |
 | [A production stack](production-stack.md) | What to use where: Postgres, your queue, your result store, the API, workers, traces; the wiring | [Persistence](specs/persistence.md), [submitted jobs](specs/submitted-jobs.md) |

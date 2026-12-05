@@ -98,5 +98,6 @@ docker compose run --rm --no-deps book python 5-1/submit.py     # terminal 2
 - A worker can find a job that is not in its code: [`jobs_lookup`](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#jobs-that-are-not-declared-in-code).
 - [A job that a worker runs](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/a-job-that-a-worker-runs.md), as a recipe.
 - [One job for one event](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/one-job-for-one-event.md), as a recipe.
+- [Finding and failing stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/finding-and-failing-stuck-jobs.md): jobs that nothing will finish.
 
 Next: more than one worker, and a worker that dies.

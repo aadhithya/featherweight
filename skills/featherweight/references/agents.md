@@ -98,8 +98,7 @@ async with SqliteDatabase("featherweight.db") as db:
   results in input order. It has no limit of its own: the runner's concurrency limit bounds it. A run that fails is a `FAILED`
   result, and the others carry on. If one **raises** (the run log fails, say), the unfinished ones are cancelled, and once
   they have stopped `run_many` raises that error, as it is ([the rule](https://github.com/aadhithya/featherweight/blob/main/docs/specs/runner.md#when-a-run-of-run_many-raises)).
-- **`group_id` is a label of yours** (1 to 512 bytes) that keeps runs together: `db.list_attempts(group_id=...)` lists them, a launched agent has it, and a tool
-  reads it as `runtime.context.group_id`. It has no status and no resume, and it is not a permission boundary. It is logged, so put no personal data in it.
+- **`group_id` is a label of yours** that keeps runs together: [groups](#groups-runs-that-belong-together).
 - **A run made with the runner is in no job.** A job is one unit of work with a status (a pipeline you run with `run_job`, or one you submit to a worker). Its agents run
   through the job's context (`ctx.run`, `ctx.run_many`, `ctx.stream`) and share its `job_id` ([jobs](jobs.md)). Each run has a `run_id`, and each attempt of a run an `attempt_id`.
 
@@ -114,6 +113,28 @@ async with SqliteDatabase("featherweight.db") as db:
 
 The runner has no argument for choosing the model: an agent's own `model` settings decide it. To run an agent on a fake in
 a test, give it fake model settings ([testing your agents](models.md#testing-your-agents)).
+
+### Groups: runs that belong together
+
+An application often wants to see the runs that served one thing: a ticket, a chat, one pass of a pipeline of plain functions. Pass the same `group_id` to each:
+
+```python
+await runner.run(Triage, ticket, group_id=f"ticket-{ticket_id}")
+await runner.run_many(Extract, pages, group_id=f"ticket-{ticket_id}")
+
+rows = await db.list_attempts(group_id=f"ticket-{ticket_id}")  # every attempt, those of sub-agents too
+jobs = await db.list_jobs(group_id=f"ticket-{ticket_id}")  # the background jobs that these runs started
+```
+
+- **It is a string you choose,** 1 to 512 bytes (UTF-8); `None` is no group, and an empty or longer string raises `ValueError`. Nothing is created first, and it has no status.
+- **It goes where the work goes.** A launched agent has its parent's group, and a tool reads it as `runtime.context.group_id`. A tool that runs an agent itself passes `group_id=runtime.context.group_id` on.
+  The log lines carry it, and the spans have it as `ftw.group.id`.
+- **It is not a job.** Nothing of a grouped run is kept or reused: when work has to be kept and resumed, use [a job](jobs.md#resuming-a-job).
+- **It is not a permission boundary.** The runs of a group may be for different identities. Who may add to a group and who may see its runs is your application's check. A chat's `thread_id` comes from the client:
+  check that the conversation is the user's before you use it as a group.
+- **Put no personal data in it.** It is logged and stored as you give it: use your own id, not a name or an email address.
+- **A job's runs have no group.** `group_id` is `None` inside a job today, which may change: `job_id` is what says that code is in a job.
+- **In a job, declare `subagents`** for what an agent hands to another as part of the job. A run that a tool or other code starts on its own runner is not in the job ([what a job's context gives](jobs.md#what-a-jobs-context-gives)).
 
 ## The result
 
@@ -174,7 +195,7 @@ output with the input. The example pipeline builds its trees from flat lists for
 
 ## Tools
 
-`tools: list[BaseTool] = [my_tool]`. A function decorated with langchain's `@tool` works. A tool that needs the job or the group
+`tools: list[BaseTool] = [my_tool]`. A function decorated with langchain's `@tool` works. A tool that needs the job or the [group](#groups-runs-that-belong-together)
 declares `runtime: ToolRuntime[RunContext]`; langchain fills it in and hides it from the model, so the
 model never passes a job id.
 
