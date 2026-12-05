@@ -52,8 +52,8 @@ class Teacher(BaseModel):
   has none would fail every job on the worker, late, after `submit` had made and queued it. So `identity_type` is refused when the runner, the worker or the client is built if a model has an excluded
   field with no default. The pattern for a tool: in a process it may find the value; on a worker it is the default, and the tool falls back to the vault by user id.
 - **One job, one identity.** A job is for one identity: every run that carries its `job_id` has the same identity, or none. To run something for another identity, use another job (a resume is a new job, so a
-  support person can resume a user's job under their own identity). `run_job` and `submit` give the whole job one identity by construction; only a developer who passes the same `job_id` to `run`,
-  `run_many` or `stream` with different identities can break it, and the runner [refuses it](#declaring-and-passing-it).
+  support person can resume a user's job under their own identity). `run_job` and `submit` give the whole job one identity by construction, and a job's context gives it to every run. What can still break it is a
+  [second message](submitted-jobs.md#a-second-message) that takes a job over with another identity, or a context built by hand, and the runner [refuses it](#declaring-and-passing-it).
 - **Read-only, by recommendation.** An identity is a value the application hands over: do not change it after a run has it. The hash is computed from the object at each run, so a tool that changes it
   changes what later runs record. featherweight does not enforce this (a frozen model is the application's choice).
 
@@ -90,8 +90,7 @@ result = await runner.run(Summarise, summarise_input, identity=teacher)
 - `run_many` gives every input the same identity, and checks it **once, at the call, whatever the number of inputs** (also none). `run_job` and `submit` give it to the job: every agent the job runs with `ctx.run` has it.
 - **A run refuses an identity that is not its job's.** When a run has a `job_id` and the job already has a run with another identity (or with none, and this one has one, or the reverse), the runner raises
   `ValueError` ("a job is for one identity") before anything is written, naming no identity value. `run` and `run_many` check at the call; `stream` is not `async`, so it checks when the loop starts, where it also
-  raises for a `job_id` that does not exist. A run with no `job_id` is not checked. It is a guard against a mistake, not a security boundary: two first runs of one job with different identities at the same instant can both pass.
-  Designed, not built: `run`, `run_many` and `stream` will take no `job_id`, and a [group](runner.md#groups) has **no** identity rule.
+  raises for a `job_id` that does not exist. A run in no job is not checked, also in a [group](runner.md#groups): a group has no identity rule. It is a guard against a mistake, not a security boundary: two first runs of one job with different identities at the same instant can both pass.
 - **The worker's type must be one its runner accepts.** The worker rebuilds the identity from the message with its type and gives it to the run, so every model of the worker's type must be a model of
   the runner's (or a subclass of one), and if the worker allows no identity, so must the runner. `JobWorker` raises `TypeError` when it is built, naming both types, if not: otherwise every job that runs an
   agent would fail at its first `ctx.run`. The two types need not be equal: a worker for `Teacher` over a runner of `Teacher | None` is fine (the runner also serves runs in the process that have none),
@@ -110,6 +109,7 @@ class RunContext(Generic[IdentityT]):
     run_id: str  # the run that the tool is called in
     attempt_id: str  # the attempt that is running now
     identity: IdentityT | None = None
+    group_id: str | None = None  # the group of a run that is in no job
 ```
 
 `run_id` and `attempt_id` are the units of [the units spec](units.md): a run is one call of an agent, and an attempt is one try of it.
@@ -194,7 +194,7 @@ These stay the application's, on purpose, and the guides, the book and the recip
   ([not the job id](submitted-jobs.md#job_id-and-resume), which is known only when `submit` returns).
 - **Check who owns a job before `resume_from`.** The identity hash makes a resume reuse only steps of the same identity, and does not decide who may resume a job or read
   its result: that is a check the application makes with its own records of who started which job.
-- **If you pass a `job_id` to `run`, `run_many` or `stream` yourself,** pass the same identity every time: a job is for one identity.
+- **A group checks no identity** ([groups](runner.md#groups)): who may use one, and who may see its runs, is your check.
 - **An identity says who, not what.** A file or a record that a run works on is a **reference** in the input, and the tool checks that the identity may read it
   ([files for agents and jobs](attachments.md#files-for-agents-and-jobs)). A resource in the identity would make "a job for this identity" differ per file.
 - **Keep it small,** and keep secrets out of it. Do not change an identity after a run has it.
@@ -251,7 +251,7 @@ The identity cases of `Skill.aread` are in [skills](skills.md#tests), and those 
 - **Never:** the hash of an agent does not change with it; it is not in the prompt, the log, the run log or a span.
 - **Inheritance:** a launched agent and an in-process background job have it; a background job submitted to a worker carries it.
 - **A job is for one identity:** a second run of a job for another identity raises before the model is called and writes nothing, for `run`, `run_many` (also with no inputs) and `stream`; the same identity twice is fine; none then an identity
-  and the reverse are refused; a run with no `job_id` is not checked; a resume under another identity is a new job and works; the `Database` kit on sqlite and Postgres.
+  and the reverse are refused; a run in no job is not checked, in a group or not; a resume under another identity is a new job and works; the `Database` kit on sqlite and Postgres.
 - **Excluded fields:** one with no default is refused when the runner, the worker and the client are built (for a model, and for a member of a union); a tool sees the value in a process and the default on a worker.
 - **The kind:** a union of two models with the same fields is rebuilt as the model that was sent, in both orders of the union; a single declared type refuses the data of another model; a kind that the type does not have, and an
   identity with no kind, fail the job; two members with one class name are refused when built; the worker's type is checked against its runner's (accepted and refused cases).

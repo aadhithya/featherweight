@@ -30,6 +30,7 @@ from featherweight.db import (
     JobEvent,
     JobLost,
     JobOwner,
+    JobRecord,
     JobRow,
     StuckReason,
     now,
@@ -207,17 +208,10 @@ class PostgresDatabase(Database):
             seq=row["seq"], job_id=job_id, type=type, status=status, error_type=error_type, error_hash=error_hash, at=at
         )
 
-    async def insert_job(
-        self,
-        job_id: str,
-        name: str,
-        resumed_from: str | None,
-        resumable: bool,
-        job_version: str | None,
-        job_hash: str | None,
-        input_hash: str | None,
-        parent_attempt_id: str | None = None,
-    ) -> str:
+    async def insert_job(self, job: JobRecord) -> str:
+        job_id, name, resumed_from, resumable = job.job_id, job.name, job.resumed_from, job.resumable
+        job_version, job_hash, input_hash = job.job_version, job.job_hash, job.input_hash
+        parent_attempt_id = job.parent_attempt_id
         async with self._connection() as conn:
             async with conn.transaction():  # the job and its event, or neither
                 await conn.execute(
@@ -241,19 +235,10 @@ class PostgresDatabase(Database):
         logger.info("job_created job_id=%s name=%s resumed_from=%s resumable=%s", job_id, name, resumed_from, resumable)
         return job_id
 
-    async def insert_or_find_job(
-        self,
-        job_id: str,
-        name: str,
-        trigger_source: str,
-        trigger_id: str,
-        scheduled_for: datetime | None,
-        resumed_from: str | None,
-        resumable: bool,
-        job_version: str | None,
-        job_hash: str | None,
-        input_hash: str,
-    ) -> tuple[JobRow, bool]:
+    async def insert_or_find_job(self, job: JobRecord) -> tuple[JobRow, bool]:
+        job_id, name, resumed_from, resumable = job.job_id, job.name, job.resumed_from, job.resumable
+        job_version, job_hash, input_hash = job.job_version, job.job_hash, job.input_hash
+        trigger_source, trigger_id, scheduled_for = job.trigger_source, job.trigger_id, job.scheduled_for
         at = now()
         async with self._connection() as conn:
             # One statement writes the job and its event, or neither: it needs no transaction block.
@@ -287,12 +272,12 @@ class PostgresDatabase(Database):
                 f"AND {SCHEDULE_KEY.format('scheduled_for')} = {SCHEDULE_KEY.format('%s::timestamptz')}",
                 (name, trigger_source, trigger_id, scheduled_for),
             )
-            job = JobRow(**await cur.fetchone())  # it was there, or this call wrote it, and jobs are not deleted
+            found_job = JobRow(**await cur.fetchone())  # it was there, or this call wrote it, and jobs are not deleted
         if written is not None:
             logger.info(
                 "job_created job_id=%s name=%s resumed_from=%s resumable=%s", job_id, name, resumed_from, resumable
             )
-        return job, written is not None
+        return found_job, written is not None
 
     async def rewrite_unqueued_job(
         self,
@@ -621,9 +606,9 @@ class PostgresDatabase(Database):
                 """INSERT INTO attempts (
                        attempt_id, run_id, attempt, job_id, parent_attempt_id, depth, agent_name, agent_version,
                        agent_hash, system_prompt_hash, tools_hash, provider, model_name, reasoning, settings, input_hash,
-                       identity_hash, reused_from_attempt_id, job_execution, thread_id, status, created_at
+                       identity_hash, reused_from_attempt_id, job_execution, thread_id, group_id, status, created_at
                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                             COALESCE(%s, (SELECT executions FROM jobs WHERE job_id = %s)), %s, %s, %s)""",
+                             COALESCE(%s, (SELECT executions FROM jobs WHERE job_id = %s)), %s, %s, %s, %s)""",
                 (
                     run.attempt_id,
                     run.run_id,
@@ -646,17 +631,19 @@ class PostgresDatabase(Database):
                     run.job_execution,
                     run.job_id,  # no execution given: the job's `executions` now
                     run.thread_id,
+                    run.group_id,
                     Status.INIT.value,
                     now(),
                 ),
             )
         logger.info(
-            "attempt_created attempt_id=%s run_id=%s attempt=%d job_id=%s agent=%s version=%s model=%s "
+            "attempt_created attempt_id=%s run_id=%s attempt=%d job_id=%s group_id=%s agent=%s version=%s model=%s "
             "parent_attempt_id=%s depth=%d",
             run.attempt_id,
             run.run_id,
             run.attempt,
             run.job_id,
+            run.group_id,
             run.agent_name,
             run.agent_version,
             run.model_name,
@@ -732,7 +719,18 @@ class PostgresDatabase(Database):
             row = await cur.fetchone()
             return AttemptRow(**row) if row else None
 
-    async def list_attempts(self, *, job_id: str | None = None, run_id: str | None = None) -> list[AttemptRow]:
+    async def list_jobs(self, *, group_id: str) -> list[JobRow]:
+        sql = (
+            f"SELECT {JOB_COLUMNS} FROM jobs WHERE parent_attempt_id IN (SELECT attempt_id FROM attempts WHERE group_id = %s) "
+            "ORDER BY created_at, job_id"
+        )
+        async with self._connection() as conn:
+            cur = await conn.execute(sql, (group_id,))
+            return [JobRow(**row) for row in await cur.fetchall()]
+
+    async def list_attempts(
+        self, *, job_id: str | None = None, run_id: str | None = None, group_id: str | None = None
+    ) -> list[AttemptRow]:
         where, params = [], []
         if job_id is not None:
             where.append("job_id = %s")
@@ -740,6 +738,9 @@ class PostgresDatabase(Database):
         if run_id is not None:
             where.append("run_id = %s")
             params.append(run_id)
+        if group_id is not None:
+            where.append("group_id = %s")
+            params.append(group_id)
         sql = f"SELECT {ATTEMPT_COLUMNS} FROM attempts"
         if where:
             sql += " WHERE " + " AND ".join(where)

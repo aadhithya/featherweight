@@ -6,7 +6,7 @@ code is [runner.py](../../src/featherweight/runner.py).
 
 - [Goal](#goal)
 - [Running](#running)
-- [Groups](#groups) (designed, not built)
+- [Groups](#groups)
 - [The result](#the-result)
 - [Attempts and retries](#attempts-and-retries)
 - [Concurrency](#concurrency)
@@ -28,22 +28,23 @@ agent: the agent is chosen on each call, and one runner can run any number of di
 ## Running
 
 ```python
-result = await runner.run(AgentClass, agent_input, job_id=job_id)
-results = await runner.run_many(AgentClass, inputs, job_id=job_id)
+result = await runner.run(AgentClass, agent_input, group_id=group_id)
+results = await runner.run_many(AgentClass, inputs, group_id=group_id)
 ```
 
 - `run` takes the **class** and an input that is an instance of its `input_model`.
 - `run_many` runs one agent over many inputs at the same time and returns the results **in input order**. It has no limit
   of its own: the concurrency limit bounds it. [When one of its runs raises](#when-a-run-of-run_many-raises), the others are cancelled.
-- `job_id` is optional. Runs of one pipeline share a job. Without one, the runs have no job.
+- `group_id` is optional: a label that keeps runs together ([groups](#groups)). The runner's own calls are in no job; the agents of a job run through
+  [the job's context](submitted-jobs.md#what-a-jobs-context-gives), with the job's id.
 - `identity=` is who the run is for. Whether it is optional or required depends on the type the runner declares (`AgentRunner(db, identity_type=...)`): a declared type makes it required, a union with `None` allows none, and with nothing declared passing one is an error. `run`, `run_many` and `stream` take it. See [identity](identity.md#declaring-and-passing-it).
 - **Runtime failures are values.** `run` returns a `FAILED` result. It does not raise.
 - **A run log that fails is the exception, and a known limit:** `run` raises when a call of its own to the `Database` fails, with the database's own error. This holds for a
   call of a launched agent too: its error comes out of the parent's run, and the parent's attempt is not failed or retried for it. An attempt that could not be
   finished (and those above it), or a run without a job that is cut off, stays `RUNNING`: with no job, nothing closes it later. In a job on a worker, the error is not the job's: the job is given back, and
   its attempts are closed ([how it is told apart](submitted-jobs.md#nack-gives-the-message-back)).
-- **Programming errors raise:** an input of the wrong type (`TypeError`), a `job_id` that does not exist, an identity that is missing, of the wrong type, or given when no type is declared (`TypeError`), and an identity that is not the one of the job: **a job is for one identity** (`ValueError`, [identity](identity.md#declaring-and-passing-it)). `run_many` checks the identity once, at the call, also for no inputs; `stream` checks the job's identity when the loop starts.
-- **A streaming agent** is not run with `run`: it raises `TypeError` and names `stream`. `stream(StreamingAgent, ChatInput, job_id=...)`
+- **Programming errors raise:** an input of the wrong type (`TypeError`), a `group_id` that is not a string (`TypeError`) or is empty or too long (`ValueError`), and an identity that is missing, of the wrong type, or given when no type is declared (`TypeError`). A call of a job's context raises too for a job that does not exist, for an identity that is not the one of the job (**a job is for one identity**, `ValueError`, [identity](identity.md#declaring-and-passing-it)), and outside its job (`RuntimeError`). `run_many` checks the identity once, at the call, also for no inputs; `stream` checks the job's identity when the loop starts.
+- **A streaming agent** is not run with `run`: it raises `TypeError` and names `stream`. `stream(StreamingAgent, ChatInput, group_id=...)`
   returns a `StreamingRun` at once, whose events come as the model writes ([streaming agents](streaming.md)). It takes a
   concurrency slot like any run, holds it for the whole stream, and is never retried. `cancel(run_id)` stops a streaming run of this runner by its id and says whether there was one ([stopping a response](streaming.md#stopping-a-response)).
 
@@ -78,11 +79,11 @@ spending while the database may be down); `asyncio.TaskGroup` (it raises an `Exc
 
 ## Groups
 
-**Designed, not built** (decided 2026-12-05). Until it is built, the rest of this page and the other specs describe what the code does. It is a breaking change.
+Decided on 2026-12-05, built in [#322](https://github.com/aadhithya/featherweight/issues/322). It was a breaking change.
 
-**The problem.** `job_id` means two things. It is the id of a job: it has a status, events and resume (`submit`, `trigger`, `run_job`, a background job). It is also what a caller passes to `run`,
-`run_many` or `stream` to keep runs together, for which they make a row with `db.create_job`. That row is never run, has no `job_hash` and stays `INIT` for ever, so whatever reads the jobs has to
-tell the two apart ([stuck jobs](submitted-jobs.md#stuck-jobs) first). They are separated before more is built on the table.
+**The problem.** `job_id` meant two things. It was the id of a job: it has a status, events and resume (`submit`, `trigger`, `run_job`, a background job). It was also what a caller passed to `run`,
+`run_many` or `stream` to keep runs together, for which they made a row with `db.create_job`. That row was never run, had no `job_hash` and stayed `INIT` for ever, so whatever read the jobs had to
+tell the two apart ([stuck jobs](submitted-jobs.md#stuck-jobs) first). They were separated before more was built on the table.
 
 **One name, one meaning.** A `job_id` is a job's. A `group_id` is the application's.
 
@@ -108,7 +109,7 @@ run = runner.stream(Support, chat_input, group_id="support-17")
   ([the jobs of a group](background-jobs.md#the-jobs-of-a-group)).
 
 **In a job,** the agents run through the [job's context](submitted-jobs.md#what-a-jobs-context-gives), which no longer gives the runner. Code in a job that calls `run` on a runner it got from somewhere
-else makes a run that is in no job, as a call without `job_id` does today. The guide says so; nothing checks it.
+else makes a run that is in no job, as any call of the runner does. The guide says so; nothing checks it.
 
 **Decisions.**
 
@@ -121,8 +122,8 @@ else makes a run that is in no job, as a call without `job_id` does today. The g
 - **Accepted:** a plain function cannot be resumed.
 - **Accepted:** rows made by hand before the change stay `INIT`, and [stuck jobs](submitted-jobs.md#stuck-jobs) lists them.
 - **Accepted: a run that a tool starts itself is not part of the job.** A tool gets a `RunContext`, not the job's context, so it can only use a runner from the application's own code, and nothing files
-  that run under the job. `subagents` is the way to run an agent as part of the job, and there is one way, not two. Today such a run can pass `job_id=runtime.context.job_id`, and in a resumable job it
-  is then a step that a resume reuses; after the change it runs again. In traces it is under the calling attempt when the tool's runner has the `OTelObserver` (without `ftw.job.id`); the run log has no
+  that run under the job. `subagents` is the way to run an agent as part of the job, and there is one way, not two. Before this change such a run could pass `job_id=runtime.context.job_id`, and in a resumable job it
+  was then a step that a resume reused; now it runs again. In traces it is under the calling attempt when the tool's runner has the `OTelObserver` (without `ftw.job.id`); the run log has no
   link, so a tool that needs one keeps `result.run_id`.
 - **The one-identity check of a job stays.** A job's context gives every run the job's identity, but a [second message](submitted-jobs.md#a-second-message) can still take a job over with
   another one.

@@ -172,9 +172,7 @@ def learn_job(store: LearnedStore, console: Console):
 
     @job(name="learn")
     async def learn(ctx: JobContext, input: LearnInput) -> LearningResult:
-        return await learn_document_tree(
-            ctx.runner, store, input.documents, input.category, job_id=ctx.job_id, progress=console.step
-        )
+        return await learn_document_tree(ctx, store, input.documents, input.category, progress=console.step)
 
     return learn
 
@@ -232,7 +230,7 @@ class GenerateInput(BaseModel):
 def fill_job(console: Console):
     @job(name="autofill")
     async def autofill(ctx: JobContext, input: FillInput) -> FilledForm:
-        return await fill_form(ctx.runner, input.learned, job_id=ctx.job_id, progress=console.step)
+        return await fill_form(ctx, input.learned, progress=console.step)
 
     return autofill
 
@@ -241,9 +239,7 @@ def generate_job(console: Console):
     @job(name="generate")
     async def generate_a_document(ctx: JobContext, input: GenerateInput) -> GeneratedDocument:
         form = input.form
-        return await generate_document(
-            ctx.runner, input.learned, form.facts, form.story, job_id=ctx.job_id, progress=console.step
-        )
+        return await generate_document(ctx, input.learned, form.facts, form.story, progress=console.step)
 
     return generate_a_document
 

@@ -279,6 +279,14 @@ CREATE UNIQUE INDEX idx_jobs_trigger ON jobs(name, trigger_source, trigger_id, (
 # and few of them are unfinished. `lease_expires_at` is not in it, so that a heartbeat stays an in-place update. The same SQL.
 UNFINISHED_INDEX = "CREATE INDEX idx_jobs_unfinished ON jobs(status) WHERE status IN ('INIT', 'RUNNING');"
 
+# Groups (docs/specs/persistence.md#groups): the group of a run that is in no job, and the index that finds the jobs which the
+# runs of a group started. Nothing is filled in for old rows. The same SQL.
+GROUPS = """
+ALTER TABLE attempts ADD COLUMN group_id TEXT;
+CREATE INDEX idx_attempts_group ON attempts(group_id) WHERE group_id IS NOT NULL;
+CREATE INDEX idx_jobs_parent ON jobs(parent_attempt_id) WHERE parent_attempt_id IS NOT NULL;
+"""
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="baseline", sql={"sqlite": SQLITE_BASELINE, "postgres": POSTGRES_BASELINE}),
     Migration(
@@ -300,4 +308,5 @@ MIGRATIONS: list[Migration] = [
     ),
     Migration(version=7, name="triggers", sql={"sqlite": SQLITE_TRIGGERS, "postgres": POSTGRES_TRIGGERS}),
     Migration(version=8, name="unfinished_jobs", sql={"sqlite": UNFINISHED_INDEX, "postgres": UNFINISHED_INDEX}),
+    Migration(version=9, name="groups", sql={"sqlite": GROUPS, "postgres": GROUPS}),
 ]

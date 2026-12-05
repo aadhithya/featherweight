@@ -17,7 +17,7 @@ runner](runner.md) (resuming reads through a result store), [agents](agents.md) 
 - [Hashes](#hashes)
 - [Errors](#errors)
 - [The database](#the-database)
-- [Groups](#groups) (designed, not built)
+- [Groups](#groups)
 - [Migrations](#migrations)
 - [The schema](#the-schema)
 - [The result store](#the-result-store)
@@ -92,17 +92,18 @@ not write every abstract method cannot be built.
 | Method | |
 |---|---|
 | `connect()`, `close()`, `async with` | Open and close; `connect()` runs the [migrations](#migrations) |
-| `create_job(...)`, `insert_job(...)`, `get_job(job_id)`, `set_job_status(...)` | Create, read and change a job. A change of status writes its [event](submitted-jobs.md#job-events) in the same transaction |
+| `create_job(...)`, `insert_job(JobRecord)`, `get_job(job_id)`, `set_job_status(...)` | Create, read and change a job. A change of status writes its [event](submitted-jobs.md#job-events) in the same transaction |
 | `start_job(job_id, ..., input_hash=)`, `cancel_queued_job(job_id)`, `fail_queued_job(job_id, error_type, error_hash)`, `request_job_cancel(job_id)`, `list_cancel_requested(job_ids)` | The compare-and-set steps that take or cancel a job, so that exactly one of a worker and a client wins ([cancelling](submitted-jobs.md#cancelling)) |
 | `list_stuck_jobs(older_than, limit)`, `fail_stuck_job(job_id, reason, stuck_before, error_type, error_hash)` | Finding [stuck jobs](submitted-jobs.md#stuck-jobs), and failing one only if it is still stuck, in one atomic step |
 | `list_job_events(job_id, after, limit)`, `poll_job_events(job_ids, after)` | The events of one job, or of many in one query |
 | `renew_job_leases(worker_id, jobs, lease)`, `owns_job(job_id, owner)` | A worker's heartbeat (one in-place update for all of its jobs, returning the ones it still owns), and a cheap read of whether it still owns one ([several workers](submitted-jobs.md#several-workers)). `set_job_status(..., owner=)` and the lease renewal are conditional on the owner, in the statement, and raise `JobLost` when it is not |
 | `take_over_job(job_id, worker_id, lease, input_hash=)` | Taking a job whose lease expired: one transaction, a `lost` event and then a `running` event, `executions` + 1, a new lease; False if the lease is live. Where the database has a clock, it decides ([several workers](submitted-jobs.md#several-workers)) |
-| `create_or_find_job(...)` (which calls `insert_or_find_job`) | The one job of a [trigger](submitted-jobs.md#triggers): creates it with its `queued` event, or returns the one that exists, and says which. The unique index decides, so two calls at once make one job |
+| `create_or_find_job(...)` (which calls `insert_or_find_job(JobRecord)`) | The one job of a [trigger](submitted-jobs.md#triggers): creates it with its `queued` event, or returns the one that exists, and says which. The unique index decides, so two calls at once make one job |
 | `update_unqueued_job(...)` (which calls `rewrite_unqueued_job`) | Replacing `input_hash`, `job_version`, `job_hash`, `resumable` and `resumed_from`, only while the job is `INIT` with no `queued_at` |
 | `mark_job_queued(job_id, input_hash)` | Setting `queued_at`, only if it is empty and the job's `input_hash` is this one |
 | `fail_job_from_message(job_id, input_hash, error_type, error_hash, owner=)` | A worker failing a job for the message it received: only if the hash matches, and the job is `INIT` (without `owner`) or `RUNNING` with that owner |
-| `create_attempt(AttemptRecord)`, `start_attempt(...)`, `finish_attempt(AttemptFinish)`, `get_attempt(...)`, `list_attempts(...)` | Attempts |
+| `create_attempt(AttemptRecord)`, `start_attempt(...)`, `finish_attempt(AttemptFinish)`, `get_attempt(...)`, `list_attempts(job_id=, run_id=, group_id=)` | Attempts |
+| `list_jobs(group_id=)` | [The jobs of a group](#groups) |
 | `job_has_other_identity(job_id, identity_hash)` | Whether the job has a run whose identity hash differs from this one (`None` differs from any hash, and the reverse): the check that a job is for one identity ([identity](identity.md#declaring-and-passing-it)) |
 | `find_reusable_attempt(job_id, agent_hash, input_hash, identity_hash, before_execution=None)` | The attempt of a job that succeeded, at depth 1 (a step), with this agent, input and identity (`NULL`, no identity, matches only `NULL`): metadata only. With `before_execution`, only attempts of an earlier execution of the job (a takeover looks in its own job) |
 
@@ -111,7 +112,7 @@ not write every abstract method cannot be built.
 for a failure. `fail_queued_job` (what `client.fail` calls) sets `queued_at` too. Why a worker needs them is in
 [a second message](submitted-jobs.md#a-second-message).
 
-**Typed in, typed out.** `create_attempt` and `finish_attempt` take frozen Pydantic records (`AttemptRecord`, `AttemptFinish`), and the methods return
+**Typed in, typed out.** `create_attempt`, `finish_attempt`, `insert_job` and `insert_or_find_job` take frozen Pydantic records (`AttemptRecord`, `AttemptFinish`, `JobRecord`), and the methods return
 Pydantic rows (`JobRow`, `AttemptRow`). Statuses, hash formats and non-negative numbers are checked once, in the model, whichever
 database sits behind it; a wrong type from an implementation fails when the row is built. Timestamps are `datetime` objects: each
 implementation converts what its database stores.
@@ -140,7 +141,7 @@ created at once; jobs started while they are asked to cancel; and a call that fa
 
 ## Groups
 
-**Designed, not built** (decided 2026-12-05). What a group is: [the runner](runner.md#groups). A `Database` you wrote changes with it.
+Decided on 2026-12-05, built in [#322](https://github.com/aadhithya/featherweight/issues/322). What a group is: [the runner](runner.md#groups). A `Database` you wrote before it has to change.
 
 - **`attempts.group_id`** (`text`, null), with an index. `AttemptRecord` and `AttemptRow` have `group_id`.
 - **`list_attempts(group_id=...)`**: the attempts that carry the group, in the order they were made.
@@ -148,14 +149,14 @@ created at once; jobs started while they are asked to cancel; and a call that fa
 - **`insert_job` and `insert_or_find_job` take one `JobRecord`**, a frozen model, as `create_attempt` takes an `AttemptRecord`, in place of separate arguments. It holds what the two take now
   (`job_id`, `name`, `resumed_from`, `resumable`, `job_version`, `job_hash`, `input_hash`, `parent_attempt_id`, `trigger_source`, `trigger_id`, `scheduled_for`; those that do not apply are `None`).
   `create_job` and `create_or_find_job`, which callers use, do not change. The reason: a field added later changes no signature of a database someone wrote.
-- **One new migration,** and the conformance kit checks all of the above. Nothing is filled in for old rows: an attempt made with a `job_id` keeps it and has no group.
+- **Migration 9, `groups`,** and the conformance kit checks all of the above. Nothing is filled in for old rows: an attempt made with a `job_id` keeps it and has no group.
 
 ## Migrations
 
 The schema is made by **hand-rolled, numbered, dialect-aware migrations**: a list of `Migration(version, name, sqlite, postgres)`,
 applied in order by `connect()`, each in a transaction, and recorded in `schema_migrations` (`version`, `name`, `applied_at`). The
 sqlite-only patching of added columns is gone. A later change is a new migration with the SQL of each dialect, and a migration is
-never edited once released. Migration 2, `identity_hash`, adds `attempts.identity_hash` (`NULL` for every run from before it). Migration 3, `queue_identity`, adds `job_queue.identity`; migration 5, `queue_identity_kind`, adds `job_queue.identity_kind`. Migration 6, `attempt_constraints`, renames the Postgres constraints of `attempts` from `agent_runs_...` to `attempts_...` (`ALTER TABLE ... RENAME` does not), and does nothing on sqlite. Migration 7, `triggers`, adds `jobs.trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, and the unique index of a [trigger](submitted-jobs.md#triggers). Migration 8, `unfinished_jobs`, adds the index of the jobs that are not final, for [stuck jobs](submitted-jobs.md#stuck-jobs). The migrations are not squashed into one baseline: each says what changed, and when.
+never edited once released. Migration 2, `identity_hash`, adds `attempts.identity_hash` (`NULL` for every run from before it). Migration 3, `queue_identity`, adds `job_queue.identity`; migration 5, `queue_identity_kind`, adds `job_queue.identity_kind`. Migration 6, `attempt_constraints`, renames the Postgres constraints of `attempts` from `agent_runs_...` to `attempts_...` (`ALTER TABLE ... RENAME` does not), and does nothing on sqlite. Migration 7, `triggers`, adds `jobs.trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, and the unique index of a [trigger](submitted-jobs.md#triggers). Migration 8, `unfinished_jobs`, adds the index of the jobs that are not final, for [stuck jobs](submitted-jobs.md#stuck-jobs). Migration 9, `groups`, adds `attempts.group_id` and the indexes of it and of `jobs.parent_attempt_id`, for [groups](#groups). The migrations are not squashed into one baseline: each says what changed, and when.
 
 **The baseline migration** creates the schema of the first release, and is never edited. It carried nothing over from the database that came before
 migrations existed, which was never released: that one is **not read**. A database that has `attempts` but no `schema_migrations` raises `SetupError`
@@ -212,13 +213,14 @@ Types are given as *Postgres / sqlite*. A `CHECK` is in both.
 | `reused_from_attempt_id` | `text` null | For an attempt answered from an earlier one |
 | `job_execution` | `integer` null | The execution of the job that made the attempt ([several workers](submitted-jobs.md#several-workers)): given by the task that runs the job, or else the job's `executions` when the attempt is created. `NULL` without a job |
 | `thread_id` | `text` null | For a streaming run: the conversation the client named |
+| `group_id` | `text` null | The [group](runner.md#groups) the application put the run in. `NULL` for a run in a job |
 | `status` | `text` not null, one of `INIT`, `RUNNING`, `SUCCESS`, `FAILED`, `CANCELLED` | |
 | `error_type`, `error_hash` | `text` null | Set for `FAILED` |
 | `input_tokens`, `output_tokens` | `integer` null, `>= 0` | |
 | `latency_ms` | `double precision` / `real` null | |
 | `created_at`, `started_at`, `completed_at` | `timestamptz` / `text` (ISO 8601, UTC) | Created (waiting for a slot), holds a slot, ended |
 
-Indexes: `job_id`, `run_id`, `parent_attempt_id`, and `(job_id, agent_hash, input_hash)` for the lookup of a step to reuse.
+Indexes: `job_id`, `run_id`, `parent_attempt_id`, `group_id` (of the rows that have one), and `(job_id, agent_hash, input_hash)` for the lookup of a step to reuse.
 
 **Gone from today's table:** `input`, `output` (data), `tool_names` (names can be client-specific; `tools_hash` replaces it), and
 `error` (replaced by `error_type` and `error_hash`). **New:** `seq`, `tools_hash`, `started_at`, `error_type`, `error_hash`, and
@@ -249,6 +251,8 @@ about the same: the change is in what the table holds. **Audited and kept:** `ag
 Unique index: `(name, trigger_source, trigger_id, COALESCE(scheduled_for, <a fixed value>))`, where the fixed value is `''` on sqlite and
 `'-infinity'` on Postgres, so that two triggers without a `scheduled_for` are the same one. A job without a trigger has `NULL` in `trigger_source`
 and `trigger_id`, and the index does not hold it.
+
+Index: `parent_attempt_id`, of the jobs that have one, for [the jobs of a group](#groups).
 
 Index: `(status)` of the jobs that are `INIT` or `RUNNING` only, for finding [stuck jobs](submitted-jobs.md#stuck-jobs): the table keeps every job. `lease_expires_at` is
 not indexed, so that a heartbeat stays an in-place update.

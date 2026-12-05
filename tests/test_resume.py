@@ -20,6 +20,7 @@ from test_subagents import Parent, ParentInput
 
 from featherweight.db import AttemptFinish, AttemptRecord
 from featherweight.fingerprint import agent_hash, input_hash, output_hash, text_hash
+from featherweight.jobs import JobContext
 from featherweight.model_settings import ModelSettings
 from featherweight.models import Status
 from featherweight.results import ResultKey, SqliteResultStore
@@ -48,7 +49,7 @@ def steps(runner, inputs, agent=Echo):
 
     async def pipeline(job_id):
         for text in inputs:
-            result = await runner.run(agent, EchoInput(text=text), job_id=job_id)
+            result = await JobContext(runner=runner, job_id=job_id).run(agent, EchoInput(text=text))
             if result.status == Status.FAILED:
                 raise RuntimeError(result.error)
 
@@ -99,7 +100,7 @@ async def test_a_reused_result_says_so_and_calls_no_model(db):
     runner = runner_with(db, scripted, max_attempts=1)
     job_id = await db.create_job("p", resume_from=first.job_id)
 
-    result = await runner.run(Echo, EchoInput(text="a"), job_id=job_id)
+    result = await JobContext(runner=runner, job_id=job_id).run(Echo, EchoInput(text="a"))
 
     assert result.status == Status.SUCCESS and result.reused is True
     assert result.output == EchoOutput(echoed="a") and (result.input_tokens, result.output_tokens) == (0, 0)
@@ -248,7 +249,7 @@ async def test_a_helper_row_is_reused_when_it_succeeded(db):
 
 async def test_run_many_with_one_failed_input_reruns_only_that_input(db):
     async def fan_out(runner, job_id):
-        return await runner.run_many(Echo, [EchoInput(text=t) for t in "abc"], job_id=job_id)
+        return await JobContext(runner=runner, job_id=job_id).run_many(Echo, [EchoInput(text=t) for t in "abc"])
 
     runner = runner_with(db, model({"b"}), max_attempts=1)
     failed = await run_pipeline(db, "p", lambda job_id: fan_out(runner, job_id), resumable=True)
@@ -265,7 +266,7 @@ async def test_run_many_with_one_failed_input_reruns_only_that_input(db):
 
 async def test_identical_inputs_in_one_run_many_are_all_reused(db):
     async def fan_out(runner, job_id):
-        return await runner.run_many(Echo, [EchoInput(text="a")] * 2, job_id=job_id)
+        return await JobContext(runner=runner, job_id=job_id).run_many(Echo, [EchoInput(text="a")] * 2)
 
     runner = runner_with(db, model(), max_attempts=1)
     first = await run_pipeline(db, "p", lambda job_id: fan_out(runner, job_id), resumable=True)
@@ -286,13 +287,13 @@ def parent_script(topic):
 async def test_a_succeeded_parent_is_reused_whole_and_its_children_never_launch(db):
     runner = runner_with(db, Scripted(script=parent_script("x")), max_attempts=1)
     old = await db.create_job("p", resumable=True)
-    first = await runner.run(Parent, ParentInput(task="go"), job_id=old)
+    first = await JobContext(runner=runner, job_id=old).run(Parent, ParentInput(task="go"))
     assert first.status == Status.SUCCESS and len(await db.list_attempts(job_id=old)) == 2  # the parent and its child
 
     scripted = Scripted(script=[])
     runner = runner_with(db, scripted, max_attempts=1)
     new = await db.create_job("p", resume_from=old)
-    second = await runner.run(Parent, ParentInput(task="go"), job_id=new)
+    second = await JobContext(runner=runner, job_id=new).run(Parent, ParentInput(task="go"))
 
     assert second.reused and second.output == first.output and scripted.calls == 0
     (row,) = await db.list_attempts(job_id=new)  # no row for the child
@@ -302,7 +303,7 @@ async def test_a_succeeded_parent_is_reused_whole_and_its_children_never_launch(
 async def test_a_failed_parent_reruns_and_its_child_is_not_looked_up(db):
     runner = runner_with(db, Scripted(script=parent_script("x")), max_attempts=1)
     old = await db.create_job("p", resumable=True)
-    await runner.run(Parent, ParentInput(task="go"), job_id=old)
+    await JobContext(runner=runner, job_id=old).run(Parent, ParentInput(task="go"))
     # Only the child (depth 2) is left as a SUCCESS row of the old job.
     await db.conn.execute("UPDATE attempts SET status = 'FAILED' WHERE job_id = ? AND depth = 1", (old,))
     await db.conn.commit()
@@ -310,7 +311,7 @@ async def test_a_failed_parent_reruns_and_its_child_is_not_looked_up(db):
     scripted = Scripted(script=parent_script("x"))
     runner = runner_with(db, scripted, max_attempts=1)
     new = await db.create_job("p", resume_from=old)
-    result = await runner.run(Parent, ParentInput(task="go"), job_id=new)
+    result = await JobContext(runner=runner, job_id=new).run(Parent, ParentInput(task="go"))
 
     assert result.status == Status.SUCCESS and not result.reused
     runs = await db.list_attempts(job_id=new)
@@ -323,7 +324,7 @@ async def test_a_run_with_no_job_or_a_job_that_resumes_nothing_is_never_reused(d
     runner = runner_with(db, model(), max_attempts=1)
 
     assert (await runner.run(Echo, EchoInput(text="a"))).reused is False
-    assert (await runner.run(Echo, EchoInput(text="a"), job_id=first.job_id)).reused is False
+    assert (await JobContext(runner=runner, job_id=first.job_id).run(Echo, EchoInput(text="a"))).reused is False
 
 
 async def test_resuming_an_unknown_job_is_refused(db):

@@ -96,6 +96,8 @@ class AttemptStart(_Record):
     provider: str
     model: str
     streaming: bool = False
+    group_id: str | None = None  # the group of a run that is in no job
+    thread_id: str | None = None  # a streaming run: the conversation that the client named; None when it named none
     input: dict[str, Any] | None = None
     system_prompt: str | None = None
 

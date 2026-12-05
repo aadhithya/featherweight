@@ -5,6 +5,7 @@ import asyncio
 from fakes import Echo, EchoInput, Reactive, respond, runner_with
 
 from featherweight.fingerprint import input_hash, output_hash
+from featherweight.jobs import JobContext
 from featherweight.models import Status
 
 
@@ -14,7 +15,9 @@ async def test_many_concurrent_runs_do_not_interfere(db):
     job_id = await db.create_job("learn")
     texts = [f"ok-{i}" for i in range(25)]
 
-    results = await asyncio.gather(*(runner.run(Echo, EchoInput(text=t), job_id=job_id) for t in texts))
+    results = await asyncio.gather(
+        *(JobContext(runner=runner, job_id=job_id).run(Echo, EchoInput(text=t)) for t in texts)
+    )
 
     assert model.max_in_flight > 1  # the runs really overlapped
     assert all(r.status == Status.SUCCESS for r in results)

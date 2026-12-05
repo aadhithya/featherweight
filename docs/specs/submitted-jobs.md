@@ -61,8 +61,8 @@ class Summarise(Job):
 
 - `Job` is an abstract class: one that misses `run` cannot be built, and `name`, `version` and the two models are checked when
   the class is defined.
-- **`JobContext`** gives `runner`, `job_id`, and `run(...)` and `run_many(...)`, which are `runner.run` and `runner.run_many`
-  with the job's id, so the agents of a job share it (and its trace, and its resume).
+- **`JobContext`** is what the job runs its agents with: its `run`, `run_many` and `stream` give each run the job's id, so the agents of a job share it (and its
+  trace, and its resume). All of it: [what a job's context gives](#what-a-jobs-context-gives).
 - **`job_hash`** is the SHA-256 of the name, the version, and the JSON schemas of both models: it says that the job changed.
 - **A worker knows its jobs by name:** `JobWorker(..., jobs=[Summarise, ...])`. There is no global registry.
 - **A plain agent can be a job:** a non-streaming agent class can be submitted directly. Its name is the job name, its input model
@@ -78,17 +78,17 @@ class Summarise(Job):
 
 ### What a job's context gives
 
-**Designed, not built** (decided 2026-12-05). It replaces "`JobContext` gives `runner`" above. A breaking change.
+Decided on 2026-12-05, built in [#322](https://github.com/aadhithya/featherweight/issues/322). Before it the context gave the runner, so it was a breaking change.
 
 | `JobContext` | |
 |---|---|
-| `job_id`, `identity` | As now |
-| `run(...)`, `run_many(...)` | As now: a run in this job, with its identity |
-| `stream(agent, chat_input)` | New: a streaming run in this job, with its identity. As any streaming run, it is not reused by a resume |
-| `db` | New: the runner's `Database`. A property: it cannot be replaced |
-| `results` | New: the runner's `ResultStore`, or `None`. A property too |
-| `cancel(run_id)` | New: `runner.cancel`, as it is: it stops any streaming run of the runner with that id, of this job or not |
-| `background_message(job_id)` | New: `runner.background_message`, as it is |
+| `job_id`, `identity` | The job's id, and who it is for |
+| `run(...)`, `run_many(...)` | A run in this job, with its identity |
+| `stream(agent, chat_input)` | A streaming run in this job, with its identity. As any streaming run, it is not reused by a resume |
+| `db` | The runner's `Database`. A property: it cannot be replaced |
+| `results` | The runner's `ResultStore`, or `None`. A property too |
+| `cancel(run_id)` | `runner.cancel`, as it is: it stops any streaming run of the runner with that id, of this job or not |
+| `background_message(job_id)` | `runner.background_message`, as it is |
 
 - **The runner is not given.** `run` takes no `job_id` any more ([groups](runner.md#groups)), so a run started through the runner from a job would look like part of the job and not be.
 - **No forwarder for `aclose`:** it closes the MCP connections that every job on the runner shares. A job's code can no longer call `run_job(ctx.runner, ...)`.
@@ -96,7 +96,7 @@ class Summarise(Job):
 - **Not taken: a runner bound to the job,** a shallow copy of the runner. It would keep everything without forwarders, but whatever the runner replaces after it is made would differ between the two
   copies without anyone noticing. A forwarder that is missing is noticed at once.
 
-**A context that is kept and used later** would file runs under its old job, with that job's identity, and nothing would say so. This is true today. **A job's context starts runs only from code that runs
+**A context that is kept and used later** would file runs under its old job, with that job's identity, and nothing would say so. So **a job's context starts runs only from code that runs
 inside its job.** `run`, `run_many` and `stream` of a context raise `RuntimeError`:
 
 1. **once the execution it was made for is over** (success, failure or cancellation);

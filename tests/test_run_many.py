@@ -158,7 +158,7 @@ async def test_in_a_job_the_runs_are_cancelled_and_the_next_job_reuses_the_finis
     assert model.held == 0
     assert await statuses(db, "done", "held-1", "held-2") == [Status.SUCCESS, Status.CANCELLED, Status.CANCELLED]
     next_job = await db.create_job("many", resume_from=outcome.job_id)
-    (reused,) = await runner.run_many(Echo, inputs("done"), job_id=next_job)
+    (reused,) = await JobContext(runner=runner, job_id=next_job).run_many(Echo, inputs("done"))
     assert reused.reused
 
 

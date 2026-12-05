@@ -11,6 +11,7 @@ from test_streaming import Chat, say
 
 from featherweight.fingerprint import identity_hash, input_hash
 from featherweight.identity import IdentitySpec
+from featherweight.jobs import JobContext
 from featherweight.migrations import MIGRATIONS
 from featherweight.models import Status
 from featherweight.sqlite import SqliteDatabase
@@ -34,7 +35,7 @@ B = Teacher(user_id="b")
 def steps(runner, inputs, identity):
     async def pipeline(job_id):
         for text in inputs:
-            result = await runner.run(Echo, EchoInput(text=text), job_id=job_id, identity=identity)
+            result = await JobContext(runner=runner, job_id=job_id, identity=identity).run(Echo, EchoInput(text=text))
             if result.status == Status.FAILED:
                 raise RuntimeError(result.error)
 

@@ -398,7 +398,7 @@ async def test_an_error_that_is_not_of_a_run_log_call_of_ours_fails_the_job(db, 
 
         async def run(self, ctx: JobContext, input: In) -> Out:
             if what == "its own call to the database":
-                await ctx.runner.db.get_attempt("x")  # the job's code calls it, so an error is the job's
+                await ctx.db.get_attempt("x")  # the job's code calls it, so an error is the job's
             elif what == "its own error after it caught one":
                 try:
                     await ctx.run(Echo, EchoInput(text=input.text))

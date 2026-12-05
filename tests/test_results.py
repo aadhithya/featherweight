@@ -11,6 +11,7 @@ from test_streaming import Chat, say
 
 from featherweight.errors import SetupError
 from featherweight.fingerprint import agent_hash, input_hash
+from featherweight.jobs import JobContext
 from featherweight.models import Status
 from featherweight.results import ResultKey, ResultStore, SqliteResultStore
 from featherweight.sqlite import SqliteDatabase
@@ -123,7 +124,7 @@ async def test_nothing_is_kept_for_a_run_with_no_job_or_a_failure(db):
     runner = runner_with(db, model(broken={"bad"}), max_attempts=1)
     assert (await runner.run(Echo, EchoInput(text="a"))).status is Status.SUCCESS
     job = await db.create_job("p", resumable=True)
-    assert (await runner.run(Echo, EchoInput(text="bad"), job_id=job)).status is Status.FAILED
+    assert (await JobContext(runner=runner, job_id=job).run(Echo, EchoInput(text="bad"))).status is Status.FAILED
     assert await kept(db) == []
 
 
@@ -134,12 +135,12 @@ async def test_nothing_is_kept_for_a_launched_agent_or_a_streaming_run(db):
 
     job = await db.create_job("p", resumable=True)
     runner = runner_with(db, Scripted(script=parent_script("x")), max_attempts=1)
-    await runner.run(Parent, ParentInput(task="go"), job_id=job)
+    await JobContext(runner=runner, job_id=job).run(Parent, ParentInput(task="go"))
     assert [row[0] for row in await kept(db)] == [job]  # the parent only, not its child
     assert len(await kept(db)) == 1
 
     streaming = runner_with(db, Streams(turns=[["hi"]]))
-    async for _ in streaming.stream(Chat, say("hello"), job_id=job):
+    async for _ in JobContext(runner=streaming, job_id=job).stream(Chat, say("hello")):
         pass
     assert len(await kept(db)) == 1  # the streamed turn kept nothing
 
@@ -147,7 +148,7 @@ async def test_nothing_is_kept_for_a_launched_agent_or_a_streaming_run(db):
 async def test_a_runner_with_no_store_runs_normally_and_keeps_nothing(db):
     runner = runner_with(db, model(), max_attempts=1, results=None)
     job = await db.create_job("p", resumable=True)
-    assert (await runner.run(Echo, EchoInput(text="a"), job_id=job)).status is Status.SUCCESS
+    assert (await JobContext(runner=runner, job_id=job).run(Echo, EchoInput(text="a"))).status is Status.SUCCESS
     assert await kept(db) == []
 
 
@@ -199,7 +200,7 @@ async def test_a_store_that_fails_to_keep_does_not_fail_the_run(db, caplog):
     runner = runner_with(db, model(), max_attempts=1, results=Failing())
     job = await db.create_job("p", resumable=True)
     with caplog.at_level(logging.WARNING, logger="featherweight"):
-        result = await runner.run(Echo, EchoInput(text="a"), job_id=job)
+        result = await JobContext(runner=runner, job_id=job).run(Echo, EchoInput(text="a"))
     assert result.status is Status.SUCCESS
     assert "result_not_kept" in caplog.text and "disk full" in caplog.text
 
@@ -209,20 +210,23 @@ async def test_resuming_with_no_store_is_a_setup_error(db):
     new = await db.create_job("p", resume_from=first.job_id)
     runner = runner_with(db, model(), max_attempts=1, results=None)
     with pytest.raises(SetupError, match="no result store"):
-        await runner.run(Echo, EchoInput(text="a"), job_id=new)
+        await JobContext(runner=runner, job_id=new).run(Echo, EchoInput(text="a"))
 
 
 async def test_a_store_of_the_users_own_serves_a_resume(db):
     store = MemoryResultStore()
     runner = runner_with(db, model(), max_attempts=1, results=store)
     first = await run_pipeline(
-        db, "p", lambda job_id: runner.run(Echo, EchoInput(text="a"), job_id=job_id), resumable=True
+        db, "p", lambda job_id: JobContext(runner=runner, job_id=job_id).run(Echo, EchoInput(text="a")), resumable=True
     )
     assert await store.get(echo_key(first.job_id)) == {"echoed": "a", "open_questions": []}
     counting = model()
     runner = runner_with(db, counting, max_attempts=1, results=store)
     second = await run_pipeline(
-        db, "p", lambda job_id: runner.run(Echo, EchoInput(text="a"), job_id=job_id), resume_from=first.job_id
+        db,
+        "p",
+        lambda job_id: JobContext(runner=runner, job_id=job_id).run(Echo, EchoInput(text="a")),
+        resume_from=first.job_id,
     )
     assert second.result is not None and second.result.reused and counting.counts == {}
     assert await kept(db) == []  # nothing went to the sqlite table: the user's store was used

@@ -9,7 +9,7 @@ from doclearn.assembly import DocumentConformance, assemble
 from doclearn.learning import FailedDocument, align_units, analyze_documents, reconcile
 from doclearn.models import Document
 from doclearn.store import LearnedStore
-from featherweight import AgentRunner
+from featherweight import JobContext
 
 logger = logging.getLogger(__name__)
 
@@ -26,12 +26,11 @@ class LearningResult(BaseModel):
 
 
 async def learn_document_tree(
-    runner: AgentRunner,
+    ctx: JobContext,
     store: LearnedStore,
     documents: Sequence[Document],
     category: str,
     *,
-    job_id: str,
     progress: Progress | None = None,
 ) -> LearningResult:
     """Learn a template from example documents of one category and save it. Returns a `LearningResult`.
@@ -49,16 +48,16 @@ async def learn_document_tree(
     agent attempt is in the run log.
     """
     say = progress or (lambda _line: None)
-    logger.info("learning_started category=%s documents=%d job_id=%s", category, len(documents), job_id)
+    logger.info("learning_started category=%s documents=%d job_id=%s", category, len(documents), ctx.job_id)
 
     say(f"Analyzing {len(documents)} documents")
-    analysis = await analyze_documents(runner, documents, category, job_id=job_id)
+    analysis = await analyze_documents(ctx, documents, category)
     for failed in analysis.failed:
         say(f"Skipped {failed.document_id}: it could not be analyzed")
     say("Reconciling the vocabulary of the documents")
-    reconciled = await reconcile(runner, analysis, category, job_id=job_id)
+    reconciled = await reconcile(ctx, analysis, category)
     say("Aligning the sections across the documents")
-    aligned = await align_units(runner, reconciled, category, job_id=job_id)
+    aligned = await align_units(ctx, reconciled, category)
     say("Assembling the tree and checking conformance")
     assembly = assemble(aligned, reconciled, category)
 
@@ -67,7 +66,7 @@ async def learn_document_tree(
         template=reconciled.template,
         tree=assembly.tree,
         facts_schema=assembly.facts_schema,
-        job_id=job_id,
+        job_id=ctx.job_id,
     )
     logger.info(
         "learning_finished learned_id=%s category=%s analyzed=%d skipped=%d units=%d schema_fields=%d warnings=%d job_id=%s",
@@ -78,7 +77,7 @@ async def learn_document_tree(
         len(assembly.tree.nodes),
         len(assembly.facts_schema.fields),
         len(assembly.warnings),
-        job_id,
+        ctx.job_id,
     )
     return LearningResult(
         learned_id=learned_id, conformance=assembly.conformance, warnings=assembly.warnings, skipped=analysis.failed

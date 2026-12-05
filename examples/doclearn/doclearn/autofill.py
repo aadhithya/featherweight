@@ -16,7 +16,7 @@ from doclearn.assembly import _value_fits
 from doclearn.generation import render_structure
 from doclearn.models import FieldValue, InputField
 from doclearn.store import LearnedDocument
-from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, Gemini, ModelSettings, Status
+from featherweight import AgentBase, AgentInput, AgentOutput, Gemini, JobContext, ModelSettings, Status
 
 logger = logging.getLogger(__name__)
 
@@ -101,14 +101,13 @@ def check_form(fields: list[InputField], facts: list[FieldValue]) -> list[str]:
 
 
 async def fill_form(
-    runner: AgentRunner,
+    ctx: JobContext,
     learned: LearnedDocument,
     *,
-    job_id: str | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> FilledForm:
     """Invent a case for a learned template. Raises `AutofillError` if the agent fails or the problems stay after the
-    retries. Run it through `featherweight.jobs.run_job` like the other pipelines."""
+    retries. `ctx` is the context of the job it runs in, as for the other pipelines."""
     schema = learned.facts_schema
     base = FormFillerInput(category=schema.category, structure=render_structure(learned.tree), fields=schema.fields)
     attempt_input = base
@@ -120,14 +119,14 @@ async def fill_form(
                 if attempt == 1
                 else f"Inventing the case again (attempt {attempt}): fixing {len(problems)} problems"
             )
-        result = await runner.run(FormFillerAgent, attempt_input, job_id=job_id)
+        result = await ctx.run(FormFillerAgent, attempt_input)
         if result.status != Status.SUCCESS:
             raise AutofillError(f"The Form Filler failed: {result.error}")
         output = result.output
         problems = check_form(schema.fields, output.facts)
         if not output.story.strip():
             problems.append("the story is empty")
-        logger.info("autofill_attempt attempt=%d problems=%d job_id=%s", attempt, len(problems), job_id)
+        logger.info("autofill_attempt attempt=%d problems=%d job_id=%s", attempt, len(problems), ctx.job_id)
         if not problems:
             facts = {f.name: f.value.strip() for f in output.facts if f.value.strip()}
             return FilledForm(facts=facts, story=output.story.strip())

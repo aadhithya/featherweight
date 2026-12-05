@@ -5,7 +5,19 @@ import asyncio
 import json
 
 import pytest
-from fakes import Echo, EchoInput, Scripted, Streams, run_pipeline, runner_with, structured_reply, use_model
+from fakes import (
+    Echo,
+    EchoInput,
+    Scripted,
+    Streams,
+    raw_call_chunk,
+    run_pipeline,
+    runner_with,
+    structured_reply,
+    use_model,
+)
+from langchain_core.messages import AIMessageChunk
+from langchain_core.tools import BaseTool, tool
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -154,6 +166,62 @@ def test_the_version_of_the_conventions_is_pinned():
     assert GENAI_CONVENTIONS.startswith("semantic-conventions-genai@") and len(GENAI_CONVENTIONS.split("@")[1]) == 40
     assert CORE_CONVENTIONS.count(".") == 2
     assert all(name.startswith(("gen_ai.", "ftw.", "error.")) for name in ATTRIBUTES)
+
+
+# groups and conversations
+
+
+async def test_the_spans_of_a_grouped_runs_attempts_say_the_group_also_those_of_a_launched_agent(db, telemetry):
+    script = [launch_child("t-launch"), child_done(), parent_done()]
+    runner = runner_with(db, Scripted(script=script), observers=[observer_for(telemetry)])
+
+    await runner.run(Parent, PARENT_INPUT, group_id="incident-42")
+
+    spans = spans_of(telemetry)
+    groups = {s.name: s.attributes.get("ftw.group.id") for s in spans}
+    assert groups["invoke_agent parent"] == groups["invoke_agent child"] == "incident-42"
+    emitted = {key for s in spans for key in (s.attributes or {})}
+    assert emitted <= ATTRIBUTES and "gen_ai.conversation.id" not in emitted  # a group is not a conversation
+
+
+def called(name: str) -> AIMessageChunk:
+    return AIMessageChunk(content="", tool_calls=[{"name": name, "args": {"topic": "x"}, "id": "c1"}])
+
+
+@tool
+async def look_up(topic: str) -> str:
+    """Look a topic up."""
+    return "found"
+
+
+class Searching(Chat):
+    name: str = "searching"
+    tools: list[BaseTool] = [look_up]
+
+
+async def test_every_span_of_a_streamed_turn_says_the_conversation_that_the_client_named(db, telemetry):
+    use_model(Streams(turns=[[raw_call_chunk("look_up", '{"topic": "x"}', "c1")], ["done"]]))
+    runner = AgentRunner(db, observers=[observer_for(telemetry)])
+
+    async for _ in runner.stream(Searching, say("hi")):  # the client named "t-1"
+        pass
+
+    spans = spans_of(telemetry)
+    assert sorted({s.name.split()[0] for s in spans}) == ["chat", "execute_tool", "invoke_agent"]
+    assert {s.attributes.get("gen_ai.conversation.id") for s in spans} == {"t-1"}
+    assert {key for s in spans for key in s.attributes} <= ATTRIBUTES
+
+
+async def test_a_turn_whose_client_named_no_conversation_has_no_conversation_id(db, telemetry):
+    use_model(Streams(turns=[["hi"]]))
+    runner = AgentRunner(db, observers=[observer_for(telemetry)])
+
+    unnamed = say("hi").model_copy(update={"thread_id": None})
+    async for _ in runner.stream(Chat, unnamed):
+        pass
+
+    spans = spans_of(telemetry)
+    assert spans and not any("gen_ai.conversation.id" in s.attributes for s in spans)
 
 
 # retries, rejections and the attempt that counted

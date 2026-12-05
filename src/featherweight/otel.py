@@ -57,6 +57,7 @@ ATTRIBUTES: frozenset[str] = frozenset(
     {
         # the GenAI conventions
         "gen_ai.operation.name",
+        "gen_ai.conversation.id",
         "gen_ai.provider.name",
         "gen_ai.agent.name",
         "gen_ai.agent.version",
@@ -85,6 +86,7 @@ ATTRIBUTES: frozenset[str] = frozenset(
         "ftw.agent.hash",
         "ftw.attempt.id",
         "ftw.run.id",
+        "ftw.group.id",
         "ftw.attempt",
         "ftw.attempts",
         "ftw.attempt.final",
@@ -192,6 +194,7 @@ class OTelObserver(Observer):
         object.__setattr__(self, "capture_content", wants)  # this observer decides, and not its class
         self._tracer = trace.get_tracer("featherweight", __version__, tracer_provider=tracer_provider)
         self._attempts: dict[str, Span] = {}  # attempt_id -> its span
+        self._conversations: dict[str, str] = {}  # attempt_id -> the conversation of a streamed turn that named one
         self._tools: dict[str, tuple[str, Span]] = {}  # call id -> the attempt, and the span
         self._models: dict[str, tuple[str, Span]] = {}
 
@@ -206,6 +209,7 @@ class OTelObserver(Observer):
         finally:
             if attempt is not None:
                 self._attempts.pop(attempt, None)
+                self._conversations.pop(attempt, None)
                 self._end_open(attempt)
             span.end()
 
@@ -256,11 +260,15 @@ class OTelObserver(Observer):
                 ftw__agent__hash=start.agent_hash,
                 ftw__attempt__id=start.attempt_id,
                 ftw__run__id=start.run_id,
+                ftw__group__id=start.group_id,
+                gen_ai__conversation__id=start.thread_id,
                 ftw__attempt=start.attempt,
                 ftw__attempts=start.max_attempts,
             ),
         )
         self._attempts[start.attempt_id] = span
+        if start.thread_id is not None:
+            self._conversations[start.attempt_id] = start.thread_id
         return self._scope(span, attempt=start.attempt_id)
 
     def _finish(self, span: Span, end: JobEnd | AttemptEnd) -> None:
@@ -310,6 +318,9 @@ class OTelObserver(Observer):
 
     def _child(self, name: str, kind: SpanKind, attempt_id: str, attributes: dict[str, Any]) -> Span:
         parent = self._attempts.get(attempt_id)
+        conversation = self._conversations.get(attempt_id)
+        if conversation is not None:  # the model and tool calls of a turn belong to its conversation too
+            attributes = {**attributes, "gen_ai.conversation.id": conversation}
         return self._tracer.start_span(
             name,
             context=trace.set_span_in_context(parent) if parent is not None else None,

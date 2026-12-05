@@ -42,6 +42,7 @@ _EXPORTS = {
     "PostgresDatabase": "postgres",
     "AttemptRecord": "db",
     "AttemptFinish": "db",
+    "JobRecord": "db",
     "JobRow": "db",
     "JobOwner": "db",
     "JobLost": "db",
@@ -144,6 +145,7 @@ if TYPE_CHECKING:  # for editors and type checkers: the same names, imported
     from featherweight.db import JobEvent as JobEvent
     from featherweight.db import JobLost as JobLost
     from featherweight.db import JobOwner as JobOwner
+    from featherweight.db import JobRecord as JobRecord
     from featherweight.db import JobRow as JobRow
     from featherweight.db import StuckReason as StuckReason
     from featherweight.db import default_db_path as default_db_path

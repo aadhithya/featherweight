@@ -69,10 +69,7 @@ from featherweight import AgentRunner, Status, SqliteDatabase
 
 async def main():
     async with SqliteDatabase("featherweight.db") as db:
-        job_id = await db.create_job("demo")
-        result = await AgentRunner(db).run(
-            PeopleExtractor, ExtractInput(text="Anna Berger met Tom Okafor on Monday."), job_id=job_id
-        )
+        result = await AgentRunner(db).run(PeopleExtractor, ExtractInput(text="Anna Berger met Tom Okafor on Monday."))
         if result.status == Status.SUCCESS:
             print(result.output.people)
         else:
@@ -83,11 +80,11 @@ asyncio.run(main())
 ```
 
 Set `GOOGLE_API_KEY` first. The default model is Gemini, and the [other providers](models.md) take their own key.
-`runner.run_many(Agent, inputs, job_id=...)` runs one agent over many inputs at once.
+`runner.run_many(Agent, inputs)` runs one agent over many inputs at once.
 
 The run log is a sqlite file here. For a deployment, `PostgresDatabase` ships in the package (`pip install 'featherweight[postgres]'`), and switching is one line: see [persistence](persistence.md).
 
-The `job_id` is the job the run belongs to; each run has a `run_id` and each of its attempts an `attempt_id` ([agents](agents.md#running-an-agent)).
+Each run has a `run_id`, and each of its attempts an `attempt_id`. To list several runs together, pass `group_id=`, a label you choose ([agents](agents.md#running-an-agent)).
 
 ## Where next
 

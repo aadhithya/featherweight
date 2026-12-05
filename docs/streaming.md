@@ -67,7 +67,7 @@ A text message, a thought or a tool call is **closed before another kind opens**
 
 When the loop ends, `run.status` is `SUCCESS`, `FAILED` or `CANCELLED`, `run.error` says why it failed, and `run.usage` has the tokens. `run.run_id` is the id of the run in the [run log](#what-is-logged).
 
-`stream()` raises for a mistake in your code: an agent that is not a `StreamingAgent` or an input that is not a `ChatInput` (`TypeError`), or a `job_id` that does not exist (raised when the loop starts). A `StreamingAgent` passed to `runner.run()` is a `TypeError` too. Failures at run time, such as a provider that is down, are events, not exceptions.
+`stream()` raises for a mistake in your code: an agent that is not a `StreamingAgent` or an input that is not a `ChatInput` (`TypeError`), or a `group_id` that is empty or longer than 512 bytes. A `StreamingAgent` passed to `runner.run()` is a `TypeError` too. Failures at run time, such as a provider that is down, are events, not exceptions.
 
 ## Thoughts
 

@@ -12,7 +12,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, ClassVar, Generic, TypeVar, get_type_hints, overload
 
-from pydantic import BaseModel, ConfigDict
+from langchain_core.messages import HumanMessage
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from featherweight.context import CURRENT_JOB_EXECUTION, IN_BACKGROUND_JOB
 from featherweight.db import FINAL, Database, JobLost, JobOwner, is_run_log_error, new_id, run_log_call
@@ -21,6 +22,7 @@ from featherweight.models import AgentBase, AgentInput, AgentResult, Status
 from featherweight.observers import Entered, JobEnd, JobStart
 from featherweight.results import ResultKey, ResultStore
 from featherweight.runner import AgentRunner
+from featherweight.streaming import ChatInput, StreamingAgent, StreamingRun
 
 logger = logging.getLogger(__name__)
 
@@ -46,20 +48,81 @@ def _check_timeout(label: str, timeout: Any) -> None:
 
 
 class JobContext(BaseModel):
-    """What a job gets when it runs: the runner and its own id. `run` and `run_many` run agents **in this job**, so that they
-    share its trace and its resume."""
+    """What a job gets when it runs. `run`, `run_many` and `stream` run agents **in this job**, so that they share its trace
+    and its resume. `db` and `results` are the runner's database and result store, and `cancel` and `background_message` are
+    the runner's own. The runner is not given: a run made with it would be in no job (docs/specs/submitted-jobs.md#what-a-jobs-context-gives).
 
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+    **A context starts runs only from code that runs inside its job.** `run`, `run_many` and `stream` raise `RuntimeError`
+    once the execution it was made for is over, and when the calling code does not run in that execution: in another job, or in
+    none. So a context that is kept and used later cannot file a run under its old job, with that job's identity. The tasks that
+    the job starts are inside it, and so is `asyncio.to_thread`. A context that you build yourself, in a test say, was made for
+    no execution: it works, and is refused only inside a running job that is not its own."""
 
-    runner: AgentRunner
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
     job_id: str
-    identity: Any = None  # who the job is for (docs/specs/identity.md); every run with `run` and `run_many` has it
+    identity: Any = None  # who the job is for (docs/specs/identity.md); every run of this context has it
+
+    _runner: AgentRunner = PrivateAttr()
+    _execution: tuple[str, int] | None = PrivateAttr(default=None)  # the execution it was made for, while a job runs
+    _over: bool = PrivateAttr(default=False)  # that execution has ended
+
+    def __init__(self, *, runner: AgentRunner, **data: Any):
+        if not isinstance(runner, AgentRunner):
+            raise TypeError(f"runner must be an AgentRunner, got {type(runner).__name__}")
+        super().__init__(**data)
+        self._runner = runner
+
+    @property
+    def db(self) -> Database:
+        return self._runner.db
+
+    @property
+    def results(self) -> ResultStore | None:
+        return self._runner.results
 
     async def run(self, agent_cls: type[AgentBase], agent_input: AgentInput) -> AgentResult[Any]:
-        return await self.runner.run(agent_cls, agent_input, job_id=self.job_id, identity=self.identity)
+        self._check_usable()
+        return await self._runner._run_call(
+            agent_cls, agent_input, job_id=self.job_id, group_id=None, identity=self.identity
+        )
 
     async def run_many(self, agent_cls: type[AgentBase], agent_inputs: Sequence[AgentInput]) -> list[AgentResult[Any]]:
-        return await self.runner.run_many(agent_cls, agent_inputs, job_id=self.job_id, identity=self.identity)
+        self._check_usable()
+        return await self._runner._run_many_call(
+            agent_cls, agent_inputs, job_id=self.job_id, group_id=None, identity=self.identity
+        )
+
+    def stream(self, agent_cls: type[StreamingAgent], chat_input: ChatInput) -> StreamingRun:
+        """A streaming run in this job. Like any streaming run, a resume does not reuse it."""
+        self._check_usable()
+        return self._runner._new_stream(
+            agent_cls,
+            chat_input,
+            job_id=self.job_id,
+            group_id=None,
+            identity=self.identity,
+            on_start=self._check_usable,  # the loop may be run from somewhere else, or later
+        )
+
+    def cancel(self, run_id: str) -> bool:
+        """`AgentRunner.cancel`: stops any streaming run of the runner with this id, of this job or not."""
+        return self._runner.cancel(run_id)
+
+    async def background_message(self, job_id: str) -> HumanMessage:
+        """`AgentRunner.background_message`."""
+        return await self._runner.background_message(job_id)
+
+    def _check_usable(self) -> None:
+        if self._over:
+            raise RuntimeError(f"the execution of job {self.job_id} that this context was made for is over")
+        current = CURRENT_JOB_EXECUTION.get()
+        if self._execution is not None:
+            outside = current != self._execution
+        else:
+            outside = current is not None and current[0] != self.job_id
+        if outside:
+            raise RuntimeError(f"the context of job {self.job_id} starts runs only from code that runs inside that job")
 
 
 class Job(ABC):
@@ -443,9 +506,12 @@ async def _execute(
     logger.info("job_started job_id=%s job=%s", job_id, job.name)
     try:
         token = CURRENT_JOB_EXECUTION.set((job_id, owner.executions)) if owner is not None else None
+        ctx = JobContext(runner=runner, job_id=job_id, identity=identity)
+        ctx._execution = CURRENT_JOB_EXECUTION.get() if token is not None else None
         try:
-            output = await _run_limited(job, JobContext(runner=runner, job_id=job_id, identity=identity), job_input)
+            output = await _run_limited(job, ctx, job_input)
         finally:
+            ctx._over = True  # however it ended: nothing starts a run through it any more
             if token is not None:
                 CURRENT_JOB_EXECUTION.reset(token)
         if not isinstance(output, job.output_model):

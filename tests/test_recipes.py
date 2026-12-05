@@ -20,6 +20,7 @@ from test_recipes_platform import RECIPES, blocks, run_block
 
 import featherweight
 from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, Claude, Gemini, ModelSettings, OpenAI
+from featherweight.jobs import JobContext
 from featherweight.testing import MemoryQueue
 
 GETTING_STARTED = Path(__file__).parent.parent / "docs" / "getting-started.md"
@@ -300,7 +301,9 @@ async def test_the_same_field_works_for_a_background_job(recipes, tmp_path, caps
 
     async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
         job_id = await db.create_job("background")
-        result = await runner.run(Backgrounder, ns["Request"](request="Thank the team."), job_id=job_id)
+        result = await JobContext(runner=runner, job_id=job_id).run(
+            Backgrounder, ns["Request"](request="Thank the team.")
+        )
 
     assert result.status.value == "SUCCESS" and model.calls["Draft the text for the task"] == 1
     assert (

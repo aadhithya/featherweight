@@ -6,6 +6,7 @@ import pytest
 from fakes import Echo, EchoInput, Reactive, respond, runner_with
 
 from featherweight.fingerprint import input_hash
+from featherweight.jobs import JobContext
 from featherweight.models import Status
 from featherweight.runner import AgentRunner
 
@@ -95,8 +96,8 @@ async def test_run_many_returns_failures_as_results_and_handles_the_job_id_and_n
     runner = runner_with(db, Reactive(respond=respond))
     inputs = [EchoInput(text=t) for t in ("ok-1", "fail-1", "flaky-1")]
 
-    assert await runner.run_many(Echo, [], job_id=job_id) == []
-    results = await runner.run_many(Echo, inputs, job_id=job_id)
+    assert await JobContext(runner=runner, job_id=job_id).run_many(Echo, []) == []
+    results = await JobContext(runner=runner, job_id=job_id).run_many(Echo, inputs)
 
     assert [r.status for r in results] == [Status.SUCCESS, Status.FAILED, Status.SUCCESS]
     assert results[1].error == "RuntimeError: down fail-1"

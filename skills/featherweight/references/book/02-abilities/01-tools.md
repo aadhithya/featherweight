@@ -75,9 +75,8 @@ class IncidentSummariser(AgentBase):
 async def main(path: str = "reports/04-batch-delay.txt") -> None:
     report = Report(text=Path(path).read_text())
     async with SqliteDatabase(default_db_path()) as db:
-        job_id = await db.create_job("incident-report")  # a job id groups the runs of one piece of work
         # the class, not an instance: the runner builds the agent
-        result = await AgentRunner(db).run(IncidentSummariser, report, job_id=job_id)
+        result = await AgentRunner(db).run(IncidentSummariser, report)
     print(result.status.value, result.model_name, result.output or result.error)
 
 

@@ -523,7 +523,7 @@ async def test_the_launching_example_launches_both_agents_and_prints_the_runs_as
 
     told = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
     assert "A warehouse is approved." in told[0] and "Un entrepot est approuve." in told[1]
-    tree = capsys.readouterr().out.split("runs of this job:\n")[1].splitlines()
+    tree = capsys.readouterr().out.split("runs of this group:\n")[1].splitlines()
     assert [(len(line) - len(line.lstrip()), line.split()[0]) for line in tree if line.strip()] == [
         (2, "editor"),
         (4, "summariser"),

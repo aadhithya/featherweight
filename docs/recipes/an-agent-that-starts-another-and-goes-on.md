@@ -57,8 +57,7 @@ class Researcher(AgentBase):
 
 async def main() -> None:
     async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:  # here, in this process
-        job_id = await db.create_job("research")
-        result = await runner.run(Researcher, Question(question="Who built the first lighthouse?"), job_id=job_id)
+        result = await runner.run(Researcher, Question(question="Who built the first lighthouse?"))
         print(result.output)
 
 

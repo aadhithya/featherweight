@@ -84,22 +84,22 @@ The model's system prompt is assembled from the pieces below, in this order. Its
 from featherweight import AgentRunner, SqliteDatabase
 
 async with SqliteDatabase("featherweight.db") as db:
-    job_id = await db.create_job("demo")
     runner = AgentRunner(db)
-    result = await runner.run(PeopleExtractor, ExtractInput(text="..."), job_id=job_id)
+    result = await runner.run(PeopleExtractor, ExtractInput(text="..."))
     results = await runner.run_many(
-        PeopleExtractor, [ExtractInput(text="..."), ExtractInput(text="...")], job_id=job_id
+        PeopleExtractor, [ExtractInput(text="..."), ExtractInput(text="...")], group_id="meeting-notes"
     )
 ```
 
-- `run(agent_cls, agent_input, job_id=None)` runs one agent. Pass the class, not an instance.
-- `run_many(agent_cls, inputs, job_id=None)` runs one agent over many inputs at the same time (fan-out) and returns the
+- `run(agent_cls, agent_input, group_id=None)` runs one agent. Pass the class, not an instance.
+- `run_many(agent_cls, inputs, group_id=None)` runs one agent over many inputs at the same time (fan-out) and returns the
   results in input order. It has no limit of its own: the runner's concurrency limit bounds it. A run that fails is a `FAILED`
   result, and the others carry on. If one **raises** (the run log fails, say), the unfinished ones are cancelled, and once
   they have stopped `run_many` raises that error, as it is ([the rule](specs/runner.md#when-a-run-of-run_many-raises)).
-- Several agents of one pipeline share a `job_id`. Without one, the run is logged with no job. A job is for one identity ([who is asking](#who-is-asking-the-identity-of-a-run)): give every run of a `job_id` the same one.
-- A `job_id` is **the job that the run belongs to**, not the id of the run. A job is one unit of work with a status (a pipeline
-  you run with `run_job`, or one you submit to a worker): it has many runs, each with a `run_id`, and each attempt of a run has an `attempt_id`.
+- **`group_id` is a label of yours** (1 to 512 bytes) that keeps runs together: `db.list_attempts(group_id=...)` lists them, a launched agent has it, and a tool
+  reads it as `runtime.context.group_id`. It has no status and no resume, and it is not a permission boundary. It is logged, so put no personal data in it.
+- **A run made with the runner is in no job.** A job is one unit of work with a status (a pipeline you run with `run_job`, or one you submit to a worker). Its agents run
+  through the job's context (`ctx.run`, `ctx.run_many`, `ctx.stream`) and share its `job_id` ([jobs](jobs.md)). Each run has a `run_id`, and each attempt of a run an `attempt_id`.
 
 `AgentRunner(db, ...)` takes these keyword arguments:
 
@@ -172,7 +172,7 @@ output with the input. The example pipeline builds its trees from flat lists for
 
 ## Tools
 
-`tools: list[BaseTool] = [my_tool]`. A function decorated with langchain's `@tool` works. A tool that needs the job
+`tools: list[BaseTool] = [my_tool]`. A function decorated with langchain's `@tool` works. A tool that needs the job or the group
 declares `runtime: ToolRuntime[RunContext]`; langchain fills it in and hides it from the model, so the
 model never passes a job id.
 
@@ -228,8 +228,8 @@ result = await runner.run(Mailer, MailerInput(...), identity=Teacher(user_id="u1
 - `run`, `run_many`, `stream` and `run_job` take `identity=`. A job reads it as `ctx.identity`, and every agent it runs with `ctx.run` has it.
 - **A launched agent has its parent's identity,** and so does an agent started in the background in the same process. The model cannot set or change it.
 - Code that cannot take `runtime` (a tool shared by many attempts, such as an MCP tool) reads `CURRENT_IDENTITY` from `featherweight.context`.
-- **A job is for one identity.** `run_job` and `submit` give a whole job one identity. If you pass a `job_id` to `run`, `run_many` or `stream` yourself, pass the same identity every time: a run for another identity (or for none, when
-  an earlier run had one) raises `ValueError` before anything is written. To run for someone else, use another job: a resume is a new job, so a support person can resume a user's job under their own identity.
+- **A job is for one identity.** `run_job` and `submit` give a whole job one identity, and every run of the job's context has it. A run for another identity (or for none, when
+  an earlier run had one) raises `ValueError` before anything is written. A group has no such rule. To run for someone else, use another job: a resume is a new job, so a support person can resume a user's job under their own identity.
 - **A field marked `exclude=True` is not sent to a worker,** for a value that exists only in your process. It needs a default (`jwt: str | None = Field(None, exclude=True)`), because the worker rebuilds the identity without it; a model without one is refused when the runner, the worker or the client is built.
 - **It is carried, not used.** It is never shown to the model, never part of the agent's hash, never logged and never stored. Keep it small, keep secrets out of it, and do not change it after a run has it:
   a tool gets a credential from the identity with your own code. Checking what the identity may do is the tool's job.
