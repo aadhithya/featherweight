@@ -130,8 +130,6 @@ else makes a run that is in no job, as a call without `job_id` does today. The g
 - `group_id` is not filled from `ChatInput.thread_id` ([streaming](streaming.md#the-run-log)).
 - The guards of a job's context raise `RuntimeError`, and `stream` checks at the call and when its loop starts. The context has no forwarder for `cancel`, `aclose` or `background_message`
   ([the job's context](submitted-jobs.md#what-a-jobs-context-gives)).
-- `JobRecord` holds the trigger's fields too, so both insert methods take it. `list_jobs` returns the oldest first and has no limit ([persistence](persistence.md#groups)).
-- `gen_ai.conversation.id` goes on all three kinds of span of a streamed turn ([observability](observability.md#groups-and-conversations)).
 
 ## The result
 
