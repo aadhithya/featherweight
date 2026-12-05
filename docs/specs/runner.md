@@ -93,7 +93,7 @@ run = runner.stream(Support, chat_input, group_id="support-17")
 ```
 
 - `run`, `run_many` and `stream` take `group_id: str | None = None`. **They no longer take `job_id`.** A run made with them is in no job.
-- **A group is a label on runs:** a string the application chooses. It has no row and no status, and nothing is created first.
+- **A group is a label on runs:** a string the application chooses, at most 512 bytes (UTF-8), the limit of a trigger's `source` and `id`. It has no row and no status, and nothing is created first.
 - **A launched agent has its parent's group.** Tools read it ([the run context](tools.md#the-run-context)).
 - Every attempt of a grouped run records it, and the runs of a group are listed by it ([persistence](persistence.md#groups)).
 
@@ -117,6 +117,9 @@ else makes a run that is in no job, as a call without `job_id` does today. The g
 - **Not taken: a one-identity rule for groups.** `identity_hash` covers the class name and every field that is not excluded, so a long conversation would be refused after any change to its
   identity, such as a release that adds a field.
 - **Accepted:** a plain function cannot be resumed.
+- **Accepted:** rows made by hand before the change stay `INIT`, and [stuck jobs](submitted-jobs.md#stuck-jobs) lists them.
+- **The one-identity check of a job stays.** A job's context gives every run the job's identity, but a [second message](submitted-jobs.md#a-second-message) can still take a job over with
+  another one.
 
 **Taken while writing this, to confirm.**
 
@@ -128,12 +131,9 @@ else makes a run that is in no job, as a call without `job_id` does today. The g
 
 **Open.**
 
-- **What a `group_id` may be:** whether it may be empty, and how long.
+- **An empty `group_id`:** whether `""` is allowed. Suggested: no (`ValueError`), and `None` for no group.
 - **A tool that starts a run inside a job.** Today it can pass `job_id=runtime.context.job_id`. After this it has no way to put that run in the job. (Outside a job it passes
   `group_id=runtime.context.group_id`.)
-- **The one-identity check of a job.** `run_job` and `submit` give a job one identity by construction, so whether the check and `job_has_other_identity` are still needed.
-- **Rows made by hand before the change** stay `INIT` in a database, and [stuck jobs](submitted-jobs.md#stuck-jobs) would list them. Suggested: that list also requires a `job_hash`, which `submit`, `trigger`,
-  `run_job` and a background job record and a row made by hand does not have.
 
 ## The result
 
