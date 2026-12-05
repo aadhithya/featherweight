@@ -14,7 +14,7 @@ from featherweight import (
     JobClient,
     JobContext,
     JobWorker,
-    SqliteDatabase,
+    SqliteMetadataStore,
     SqliteQueue,
     Trigger,
     default_db_path,
@@ -54,10 +54,10 @@ async def on_schedule(client: JobClient, user_id: str, due: datetime) -> str:
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
-        queue = SqliteQueue(db)
-        client = JobClient(db, queue)
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[file_report])
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        queue = SqliteQueue(metadata_store)
+        client = JobClient(metadata_store, queue)
+        worker = JobWorker(metadata_store, queue, AgentRunner(metadata_store), jobs=[file_report])
         running = asyncio.create_task(worker.run())  # in real life a process of its own
 
         first = await on_email(client, "u1", "msg-7", "the numbers")

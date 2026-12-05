@@ -20,7 +20,7 @@ from featherweight import (
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -126,7 +126,7 @@ def approve(
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         result = await runner.run(FlightFinder, Search(origin="MUC", destination="LIS", day="2026-12-12"))
     record = keep(result.output)
     print("proposed", [o.id for o in record["proposal"].options], "- nothing is booked, a person has to approve")

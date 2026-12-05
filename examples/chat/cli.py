@@ -12,12 +12,12 @@ from ag_ui.core import TextMessageContentEvent, ToolCallStartEvent
 from langchain_core.messages import BaseMessage, HumanMessage
 from support import Support
 
-from featherweight import AgentRunner, ChatInput, SqliteDatabase, default_db_path
+from featherweight import AgentRunner, ChatInput, SqliteMetadataStore, default_db_path
 
 
 async def main() -> None:
     history: list[BaseMessage] = []  # featherweight keeps no conversation: you do
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         while text := input("\nyou> ").strip():
             user = HumanMessage(text)
             run = runner.stream(Support, ChatInput.from_langchain([*history, user]))

@@ -14,7 +14,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from featherweight.db import HASH
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 
 
 class ResultKey(BaseModel):
@@ -54,11 +54,11 @@ class ResultStore(ABC):
 class SqliteResultStore(ResultStore):
     """The default store: a `results` table in the file of the run log, through its connection. For local development."""
 
-    def __init__(self, db: SqliteDatabase):
-        self.db = db
+    def __init__(self, metadata_store: SqliteMetadataStore):
+        self.metadata_store = metadata_store
 
     async def put(self, key: ResultKey, output: dict[str, Any]) -> None:
-        async with self.db.transaction() as conn:
+        async with self.metadata_store.transaction() as conn:
             await conn.execute(
                 """INSERT INTO results (job_id, agent_hash, input_hash, output, created_at) VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT (job_id, agent_hash, input_hash) DO UPDATE SET output = excluded.output,
@@ -67,7 +67,7 @@ class SqliteResultStore(ResultStore):
             )
 
     async def get(self, key: ResultKey) -> dict[str, Any] | None:
-        async with self.db.conn.execute(
+        async with self.metadata_store.conn.execute(
             "SELECT output FROM results WHERE job_id = ? AND agent_hash = ? AND input_hash = ?",
             (key.job_id, key.agent_hash, key.input_hash),
         ) as cur:
@@ -75,5 +75,5 @@ class SqliteResultStore(ResultStore):
         return json.loads(row["output"]) if row else None
 
     async def delete_job(self, job_id: str) -> None:
-        async with self.db.transaction() as conn:
+        async with self.metadata_store.transaction() as conn:
             await conn.execute("DELETE FROM results WHERE job_id = ?", (job_id,))

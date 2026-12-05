@@ -1,5 +1,5 @@
-"""Stuck jobs (docs/specs/submitted-jobs.md#stuck-jobs): `client.list_stuck` and `client.fail_stuck`, the two `Database` methods
-under them on sqlite and Postgres, and the index that the search uses. `testing.check_database` checks the rules of the two methods
+"""Stuck jobs (docs/specs/submitted-jobs.md#stuck-jobs): `client.list_stuck` and `client.fail_stuck`, the two `MetadataStore` methods
+under them on sqlite and Postgres, and the index that the search uses. `testing.check_metadata_store` checks the rules of the two methods
 (each reason and its age, the order, what changed after a listing, a takeover at the same time as a fail). No model is called."""
 
 import asyncio
@@ -18,16 +18,16 @@ from pydantic import BaseModel, ValidationError
 
 import featherweight
 from featherweight import AgentRunner, JobAlreadyExists, JobClient, StuckJob, StuckReason, Trigger, run_job
-from featherweight.db import AttemptRecord, Database, JobLost, JobOwner, JobRow
+from featherweight.db import AttemptRecord, JobLost, JobOwner, JobRow, MetadataStore
 from featherweight.fingerprint import input_hash, text_hash
 from featherweight.jobs import Job, JobContext
 from featherweight.migrations import MIGRATIONS
 from featherweight.models import Status
 from featherweight.postgres import _LIST_STUCK as POSTGRES_LIST_STUCK
-from featherweight.postgres import PostgresDatabase
+from featherweight.postgres import PostgresMetadataStore
 from featherweight.queue import JobMessage
 from featherweight.sqlite import _LIST_STUCK as SQLITE_LIST_STUCK
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 from featherweight.testing import MemoryQueue, MemoryResultStore
 from featherweight.worker import JobWorker
 
@@ -83,7 +83,7 @@ def fresh():
     Wait.reached, Wait.go = asyncio.Event(), asyncio.Event()
 
 
-def runner(db: Database) -> AgentRunner:
+def runner(db: MetadataStore) -> AgentRunner:
     """A runner for jobs that run no agent: its model is never called."""
     return runner_with(db, Reactive(respond=lambda text, n: AssertionError("no model is called")))
 
@@ -124,17 +124,17 @@ async def either(request, db):
     if request.param == "sqlite":
         yield db
         return
-    async with postgres_schema() as schema, PostgresDatabase(URL, schema=schema) as postgres:
+    async with postgres_schema() as schema, PostgresMetadataStore(URL, schema=schema) as postgres:
         yield postgres
 
 
-async def row_of(db: Database, job_id: str) -> JobRow:
+async def row_of(db: MetadataStore, job_id: str) -> JobRow:
     row = await db.get_job(job_id)
     assert row is not None
     return row
 
 
-async def events_of(db: Database, job_id: str) -> list[str]:
+async def events_of(db: MetadataStore, job_id: str) -> list[str]:
     return [e.type for e in await db.list_job_events(job_id)]
 
 
@@ -142,12 +142,12 @@ async def stuck(client: JobClient, older_than: timedelta = AGE) -> dict[str, Stu
     return {job.job_id: job for job in await client.list_stuck(older_than=older_than)}
 
 
-async def lose(db: Database, job_id: str) -> None:
+async def lose(db: MetadataStore, job_id: str) -> None:
     """A worker takes the job, and is not heard from again: its lease ends."""
     assert await db.start_job(job_id, worker_id="w1", lease=SHORT)
 
 
-async def attempt_of(db: Database, job_id: str) -> str:
+async def attempt_of(db: MetadataStore, job_id: str) -> str:
     """An attempt of a job that its worker never finished."""
     digest = text_hash("x")
     attempt_id = await db.create_attempt(
@@ -173,7 +173,7 @@ async def attempt_of(db: Database, job_id: str) -> str:
 
 
 @contextlib.asynccontextmanager
-async def worker_on(db: Database, queue: Queue) -> AsyncGenerator[JobWorker]:
+async def worker_on(db: MetadataStore, queue: Queue) -> AsyncGenerator[JobWorker]:
     worker = JobWorker(db, queue, runner(db), [Shout], results=MemoryResultStore())
     task = asyncio.create_task(worker.run())
     try:
@@ -426,11 +426,11 @@ QUEUED = "queued_at = '2026-11-27T09:00:00+00:00'"
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
-async def contended(request, tmp_path) -> AsyncGenerator[tuple[Database, Change]]:
+async def contended(request, tmp_path) -> AsyncGenerator[tuple[MetadataStore, Change]]:
     """A database, and a second connection that changes a job and holds its transaction open until the `async with` ends."""
     if request.param == "sqlite":
         path = tmp_path / "shared.db"
-        async with SqliteDatabase(path) as db, SqliteDatabase(path) as other:
+        async with SqliteMetadataStore(path) as db, SqliteMetadataStore(path) as other:
 
             @contextlib.asynccontextmanager
             async def sqlite_change(job_id: str, assignments: str) -> AsyncGenerator[None]:
@@ -440,7 +440,7 @@ async def contended(request, tmp_path) -> AsyncGenerator[tuple[Database, Change]
 
             yield db, sqlite_change
         return
-    async with postgres_schema() as schema, PostgresDatabase(URL, schema=schema) as db:
+    async with postgres_schema() as schema, PostgresMetadataStore(URL, schema=schema) as db:
 
         @contextlib.asynccontextmanager
         async def postgres_change(job_id: str, assignments: str) -> AsyncGenerator[None]:
@@ -488,7 +488,7 @@ async def test_the_search_uses_the_index_of_the_unfinished_jobs_on_sqlite(db):
 
 async def test_the_search_uses_the_index_of_the_unfinished_jobs_on_postgres():
     async with postgres_schema() as schema:
-        async with PostgresDatabase(URL, schema=schema):
+        async with PostgresMetadataStore(URL, schema=schema):
             pass
         async with await psycopg.AsyncConnection.connect(URL) as conn:
             await conn.execute(SQL("SET search_path TO {}").format(Identifier(schema)))
@@ -503,10 +503,10 @@ async def test_the_jobs_from_before_the_index_are_found(database, tmp_path, monk
     before = MIGRATIONS[:7]  # the schema before the index
     async with postgres_schema() if database == "postgres" else contextlib.nullcontext("") as schema:
 
-        def connect() -> Database:
+        def connect() -> MetadataStore:
             if database == "postgres":
-                return PostgresDatabase(URL, schema=schema)
-            return SqliteDatabase(tmp_path / "old.db")
+                return PostgresMetadataStore(URL, schema=schema)
+            return SqliteMetadataStore(tmp_path / "old.db")
 
         monkeypatch.setattr(f"featherweight.{database}.MIGRATIONS", before)
         async with connect() as db:

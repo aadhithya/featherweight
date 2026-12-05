@@ -64,7 +64,7 @@ New to featherweight? Start with [what it is](00-start-here/01-what-it-is.md). W
 1. [Postgres](06-bring-your-own-storage/01-postgres.md)
 2. [A result store](06-bring-your-own-storage/02-a-result-store.md)
 3. [A job queue](06-bring-your-own-storage/03-a-job-queue.md)
-4. [A database](06-bring-your-own-storage/04-a-database.md)
+4. [A metadata store](06-bring-your-own-storage/04-a-database.md)
 5. [An observer](06-bring-your-own-storage/05-an-observer.md)
 
 ### Part 7: Reference

@@ -1,11 +1,11 @@
 # Run log and persistence
 
-Status: implemented (epic #58 is done: #59 the agent hash, #60 resumable jobs and the result store, #61 the `Database` abstract class and the metadata-only schema, #62 `PostgresDatabase`, #63 the guide and the example). It is tracked in [epic #58](https://github.com/aadhithya/featherweight/issues/58), and each part has
+Status: implemented (epic #58 is done: #59 the agent hash, #60 resumable jobs and the result store, #61 the `MetadataStore` abstract class and the metadata-only schema, #62 `PostgresMetadataStore`, #63 the guide and the example). It is tracked in [epic #58](https://github.com/aadhithya/featherweight/issues/58), and each part has
 its own issue (listed [at the end](#the-work)). When a part is built, this page says so, and the guide `docs/persistence.md`
 shows how to use it.
 Since then: [upgrading without stopping](#migrations) and the [trigger columns and operations](#the-schema) are built
 ([#286](https://github.com/aadhithya/featherweight/issues/286)), and so are the [connection pool](#the-connection-pool) of
-`PostgresDatabase` and [calls made at the same time](#the-database) in the kit
+`PostgresMetadataStore` and [calls made at the same time](#the-metadata-store) in the kit
 ([#296](https://github.com/aadhithya/featherweight/issues/296)).
 
 It changes [jobs](jobs.md) (the database, the schema, the migrations, resumable jobs), [the
@@ -16,8 +16,8 @@ runner](runner.md) (resuming reads through a result store), [agents](agents.md) 
 - [The rule](#the-rule)
 - [Hashes](#hashes)
 - [Errors](#errors)
-- [The database](#the-database)
-- [The name `MetadataStore`](#the-name-metadatastore) (designed, not built)
+- [The metadata store](#the-metadata-store)
+- [The name `MetadataStore`](#the-name-metadatastore)
 - [Groups](#groups)
 - [Migrations](#migrations)
 - [The schema](#the-schema)
@@ -88,9 +88,9 @@ promise that a message holds no data.
   which the client sees.
 - A job that fails keeps the same two columns.
 
-## The database
+## The metadata store
 
-`Database` is an **abstract class**: what the runner and `run_job` need, and nothing about sqlite. An implementation that does
+`MetadataStore` is an **abstract class**: what the runner and `run_job` need, and nothing about sqlite. An implementation that does
 not write every abstract method cannot be built.
 
 | Method | |
@@ -121,42 +121,41 @@ Pydantic rows (`JobRow`, `AttemptRow`). Statuses, hash formats and non-negative 
 database sits behind it; a wrong type from an implementation fails when the row is built. Timestamps are `datetime` objects: each
 implementation converts what its database stores.
 
-**Two implementations, and a third is possible.** `SqliteDatabase(path)` is for local development, and
-`PostgresDatabase(dsn)` is for deployment. Choosing is one line, and the runner does not change:
+**Two implementations, and a third is possible.** `SqliteMetadataStore(path)` is for local development, and
+`PostgresMetadataStore(dsn)` is for deployment. Choosing is one line, and the runner does not change:
 
 ```python
-db = SqliteDatabase("featherweight.db")  # local
-db = PostgresDatabase("postgresql://...")  # deployed
-runner = AgentRunner(db)
+metadata_store = SqliteMetadataStore("featherweight.db")  # local
+metadata_store = PostgresMetadataStore("postgresql://...")  # deployed
+runner = AgentRunner(metadata_store)
 ```
 
-**In memory.** `SqliteDatabase(":memory:")` keeps everything (the jobs, the events, the run log and the default result store) in
+**In memory.** `SqliteMetadataStore(":memory:")` keeps everything (the jobs, the events, the run log and the default result store) in
 memory: no file and no service, and it is gone when the database closes. It is the same code and the same migrations. It is for
 trying a job and for tests .
 
-Another database is an implementation of the class. To make that safe, the [schema](#the-schema) is documented (every column, its
+Another metadata store is an implementation of the class. To make that safe, the [schema](#the-schema) is documented (every column, its
 type, nullability and constraint), the rows and records are models, and a **conformance kit** (`featherweight.testing`) runs the
 contract against any implementation. Our two pass it.
 
 **Calls can be concurrent** (built, [#296](https://github.com/aadhithya/featherweight/issues/296)): a worker that runs several jobs calls its
-`Database` at the same time, as it does the queue and the result store. `check_database` always tests it, with calls made together: many jobs
+`MetadataStore` at the same time, as it does the queue and the result store. `check_metadata_store` always tests it, with calls made together: many jobs
 created at once; jobs started while they are asked to cancel; and a call that fails beside two that write, which must stay written. So a
-`Database` of your own that passed before can start to fail. How an implementation keeps its calls apart is its own business.
+`MetadataStore` of your own that passed before can start to fail. How an implementation keeps its calls apart is its own business.
 
 ## The name `MetadataStore`
 
-**Designed, not built** (decided 2026-12-05). Until it is built, this page and the other specs use the names that the code has. It is a
-breaking change, built before the [scheduler](scheduler.md).
+Decided on 2026-12-05, built in [#328](https://github.com/aadhithya/featherweight/issues/328). A breaking change, made before the [scheduler](scheduler.md).
 
 **The problem.** `Database` reads as the application's database. It is the store of featherweight's own metadata, and featherweight has no
 interface for the application's data. The new name says what may go in it, and sits beside `ResultStore` and `ScheduleStore`.
 
-| Now | Then |
+| Before | Now |
 |---|---|
 | `Database` | `MetadataStore` |
 | `SqliteDatabase`, `PostgresDatabase` | `SqliteMetadataStore`, `PostgresMetadataStore` |
 | `check_database(make_db)` | `check_metadata_store(make_metadata_store)` |
-| The `db` argument of `AgentRunner`, `JobClient`, `JobWorker`, `SqliteQueue` and the sqlite result store | `metadata_store` |
+| The `db` argument of `AgentRunner`, `JobClient`, `JobWorker`, `SqliteQueue`, the sqlite result store, `job_events` and `wait_for_job` | `metadata_store` |
 | The `db` attribute of those objects, and `ctx.db` | `metadata_store` |
 
 - **No aliases for the old names,** before 1.0. The migration guide lists them.
@@ -167,7 +166,7 @@ interface for the application's data. The new name says what may go in it, and s
 
 ## Groups
 
-Decided on 2026-12-05, built in [#322](https://github.com/aadhithya/featherweight/issues/322). What a group is: [the runner](runner.md#groups). A `Database` you wrote before it has to change.
+Decided on 2026-12-05, built in [#322](https://github.com/aadhithya/featherweight/issues/322). What a group is: [the runner](runner.md#groups). A `MetadataStore` you wrote before it has to change.
 
 - **`attempts.group_id`** (`text`, null), with an index. `AttemptRecord` and `AttemptRow` have `group_id`.
 - **`list_attempts(group_id=...)`**: the attempts that carry the group, in the order they were made.
@@ -202,7 +201,7 @@ database that a newer version has migrated, so a later migration needs no stop:
   (`AttemptRecord`, `AttemptFinish`, `JobOwner`) stay strict.
 - **A migration only adds what older code can safely ignore,** such as a nullable column. A rename or a removal is done in stages, over several releases.
 - **On Postgres, a database names the columns that it reads.** `psycopg` prepares a query that it repeats, and Postgres refuses a prepared `SELECT *`
-  once its table has a new column (`cached plan must not change result type`): a running process would fail on every read. A `Database` of a user's own
+  once its table has a new column (`cached plan must not change result type`): a running process would fail on every read. A `MetadataStore` of a user's own
   that can prepare statements must do the same.
 - **The release that brings the first of these needs one stop of every process that uses the database:** the versions released before it are strict. Nobody runs featherweight in production yet.
 
@@ -324,10 +323,10 @@ that exists replaces it. Calls can be concurrent. `delete_job` removes every res
 A **conformance kit** (`featherweight.testing.check_result_store`) runs these rules against any store, so that an implementation is
 checked, not trusted; it is how a tenant-scoped store, a bucket or Redis is verified.
 
-**What we ship.** `SqliteResultStore` (a `results` table in the file of the run log) is the default with a `SqliteDatabase`, and
+**What we ship.** `SqliteResultStore` (a `results` table in the file of the run log) is the default with a `SqliteMetadataStore`, and
 `MemoryResultStore` (a dict, in `featherweight.testing`) is for tests and is the smallest example of the class. There is **no
 Postgres store**: how results are kept in a deployment (a database per tenant, a table per tenant, something else) is for the user to
-decide. With a `PostgresDatabase` the default is no store: pass `results=`, or resume is unavailable.
+decide. With a `PostgresMetadataStore` the default is no store: pass `results=`, or resume is unavailable.
 
 **Opt-in, per job.** Results are stored only for a job created `resumable=True`, decided before the pipeline runs (`run_job(runner, job, input,
 resumable=True)`, `db.create_job(name, resumable=True)`). A job that does not need to be resumed holds nothing. A job
@@ -353,7 +352,7 @@ are kept:
 
 ## Postgres
 
-`PostgresDatabase(dsn, schema="featherweight")` implements `Database` with `psycopg` (version 3, async), behind the extra
+`PostgresMetadataStore(dsn, schema="featherweight")` implements `MetadataStore` with `psycopg` (version 3, async), behind the extra
 `featherweight[postgres]` (a `SetupError` with the install line when it is missing; importing `featherweight` never imports it).
 It runs the same migrations with the `postgres` SQL of each, with **native types** (`timestamptz`, `jsonb`, `boolean`, an identity
 column), because Postgres is the deployment choice. The tables live in their own schema (a lowercase identifier, created when
@@ -362,11 +361,11 @@ migration runs in one transaction).
 
 ### The connection pool
 
-Built ([#296](https://github.com/aadhithya/featherweight/issues/296)). A `PostgresDatabase` keeps a pool of connections, `psycopg_pool` (3.3.2 or
+Built ([#296](https://github.com/aadhithya/featherweight/issues/296)). A `PostgresMetadataStore` keeps a pool of connections, `psycopg_pool` (3.3.2 or
 later, which the `postgres` extra brings: earlier versions let the check swallow a cancellation), and each call takes a connection of its own. Before
 this it had one connection that calls made at the same time shared: their transactions overlapped, and writes that reported success could be lost.
 
-- **Size:** at most 5 connections a process, 1 kept when idle. `PostgresDatabase(dsn, schema=..., pool_size=...)`, else `FTW_PG_POOL_SIZE`, else 5
+- **Size:** at most 5 connections a process, 1 kept when idle. `PostgresMetadataStore(dsn, schema=..., pool_size=...)`, else `FTW_PG_POOL_SIZE`, else 5
   ([the settings](configuration.md#the-settings)). The default was settled with a loaded worker on fake models (2026-12-04): with 50 jobs running at once,
   and a database a few milliseconds away, a call waited 29 ms for a connection at the median and 74 ms at most, and the heartbeat's was never
   longer than that, against a lease of 60 s. A larger pool gave more throughput, which a worker bound by its models does not need.
@@ -380,14 +379,14 @@ this it had one connection that calls made at the same time shared: their transa
 - **Every connection of the pool is set up alike** (its own schema, UTC, each statement committing), also one that replaces a dead one.
 - **`connect()`** makes the schema and applies the migrations on a connection of its own, and then opens the pool, so that a wrong connection string raises
   its own error and the migration lock never stays in the pool. It returns once the pool has its one connection.
-- **`db.conn` is removed** (breaking): there is no one connection to give. For queries of its own an application opens its own connection.
+- **`metadata_store.conn` is removed** (breaking): there is no one connection to give. For queries of its own an application opens its own connection.
 
 A process now uses up to 5 server connections, not 1: count them against the server's limit.
 
-There is **no `results` table and no Postgres result store**: with a `PostgresDatabase` the runner has no default store, so pass
+There is **no `results` table and no Postgres result store**: with a `PostgresMetadataStore` the runner has no default store, so pass
 `results=` (or resume is unavailable).
 
-**Testing:** the `Database` conformance kit, the migration tests and the type checks run against Postgres. A `postgres` service in
+**Testing:** the `MetadataStore` conformance kit, the migration tests and the type checks run against Postgres. A `postgres` service in
 `compose.yaml` (a healthy dependency of the `featherweight` service, and on `127.0.0.1:5432`) makes the Docker unit tests run them
 with `FTW_TEST_POSTGRES_URL` set; without it those tests are skipped, so a plain `pytest` still runs. Each test gets a schema of
 its own and drops it.
@@ -406,7 +405,7 @@ by tenant from the job id only for jobs whose id you chose; otherwise it is one 
 - **Hashes where names or content could show:** `tools_hash` instead of `tool_names`, `error_type` and `error_hash` instead of the text.
 - **Pydantic for every typed class** (records, rows, keys, settings), not dataclasses: one way to define a typed object, with
   validation for free. (The three dataclasses that exist today are internal runtime objects, left as they are.)
-- **Abstract classes** (`Database`, `ResultStore`), not protocols: an implementation that misses a method cannot be built. A conformance
+- **Abstract classes** (`MetadataStore`, `ResultStore`), not protocols: an implementation that misses a method cannot be built. A conformance
   kit checks behaviour, which neither a protocol nor an abstract class can.
 - **A result store only for sqlite, opt-in per job,** keyed by `(job, agent hash, input hash)`, with the result copied forward.
 - **A retry is a new job** that points to the old one; resuming from a job that was not resumable is an error.
@@ -432,7 +431,7 @@ by tenant from the job id only for jobs whose id you chose; otherwise it is one 
 
 No live model call. Fake models, and the dict store.
 
-- **Conformance kits:** the `Database` contract against sqlite and, when a URL is set, Postgres; the `ResultStore` contract against
+- **Conformance kits:** the `MetadataStore` contract against sqlite and, when a URL is set, Postgres; the `ResultStore` contract against
   the sqlite store and the dict store.
 - **A newer schema:** with a column added to `jobs`, `job_events` and `attempts` while a connection is open, it still reads and writes, on
   sqlite and Postgres.
@@ -445,7 +444,7 @@ No live model call. Fake models, and the dict store.
   results deleted, no store, a non-resumable old job, nothing stored for the cases listed above.
 - **The agent hash:** a change to either schema changes it.
 - **The rest of the suite** moves to the new records and rows.
-- **Calls made together:** `check_database` makes them, and each of those checks fails on one shared connection.
+- **Calls made together:** `check_metadata_store` makes them, and each of those checks fails on one shared connection.
 - **The pool,** on Postgres: what is written is read from a second connection; every connection is set up alike; a terminated connection is replaced;
   a call cancelled once and twice leaves nothing written and the pool usable; a full pool makes a call wait, warn and in the end fail; the pool never
   has more than its size; a wrong connection string raises its own error; and a migration that fails releases its lock.
@@ -457,8 +456,8 @@ No live model call. Fake models, and the dict store.
 | [#58](https://github.com/aadhithya/featherweight/issues/58) | The epic |
 | [#59](https://github.com/aadhithya/featherweight/issues/59) | The agent hash includes the input and output schemas |
 | [#60](https://github.com/aadhithya/featherweight/issues/60) | Resumable jobs and the `ResultStore`; resume through it |
-| [#61](https://github.com/aadhithya/featherweight/issues/61) | The `Database` abstract class, typed records and rows, `SqliteDatabase`, migrations, the metadata-only schema |
-| [#62](https://github.com/aadhithya/featherweight/issues/62) | `PostgresDatabase` |
+| [#61](https://github.com/aadhithya/featherweight/issues/61) | The `MetadataStore` abstract class, typed records and rows, `SqliteMetadataStore`, migrations, the metadata-only schema |
+| [#62](https://github.com/aadhithya/featherweight/issues/62) | `PostgresMetadataStore` |
 | [#63](https://github.com/aadhithya/featherweight/issues/63) | The guide, an example and the skill reference |
 | [#286](https://github.com/aadhithya/featherweight/issues/286) | Older code reads newer rows; the trigger columns and operations (of the epic [#285](https://github.com/aadhithya/featherweight/issues/285)) |
-| [#296](https://github.com/aadhithya/featherweight/issues/296) | The connection pool of `PostgresDatabase`, and calls made at the same time in the kit |
+| [#296](https://github.com/aadhithya/featherweight/issues/296) | The connection pool of `PostgresMetadataStore`, and calls made at the same time in the kit |

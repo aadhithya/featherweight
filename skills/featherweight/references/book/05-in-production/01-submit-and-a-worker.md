@@ -18,17 +18,19 @@ from pathlib import Path
 
 from digest import Digest, Reports, summarise_all
 
-from featherweight import AgentRunner, JobClient, JobWorker, SqliteDatabase, SqliteQueue, default_db_path
+from featherweight import AgentRunner, JobClient, JobWorker, SqliteMetadataStore, SqliteQueue, default_db_path
 
 
 async def main() -> None:
     paths = sorted(str(p) for p in Path("reports").glob("*.txt"))
-    async with SqliteDatabase(default_db_path()) as db:
-        queue = SqliteQueue(db)  # the queue: sqlite for local work, yours in production (Part 6)
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[summarise_all])  # a worker runs only the jobs you list
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        queue = SqliteQueue(metadata_store)  # the queue: sqlite for local work, yours in production (Part 6)
+        worker = JobWorker(
+            metadata_store, queue, AgentRunner(metadata_store), jobs=[summarise_all]
+        )  # a worker runs only the jobs you list
         running = asyncio.create_task(worker.run())  # in real life a process of its own: worker.py
 
-        client = JobClient(db, queue)  # the client only writes to the queue and the database
+        client = JobClient(metadata_store, queue)  # the client only writes to the queue and the database
         job_id = await client.submit(summarise_all, Reports(paths=paths))
         async for event in client.events(job_id):  # until the job is final
             print(event.type)  # queued, running, succeeded
@@ -42,6 +44,8 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+```
+
 ```
 queued
 running
@@ -59,18 +63,19 @@ import asyncio
 
 from digest import summarise_all
 
-from featherweight import AgentRunner, JobWorker, SqliteDatabase, SqliteQueue, default_db_path
+from featherweight import AgentRunner, JobWorker, SqliteMetadataStore, SqliteQueue, default_db_path
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
         # takes jobs from the queue until it is stopped
-        await JobWorker(db, SqliteQueue(db), AgentRunner(db), jobs=[summarise_all]).run()
+        await JobWorker(
+            metadata_store, SqliteQueue(metadata_store), AgentRunner(metadata_store), jobs=[summarise_all]
+        ).run()
 
 
 if __name__ == "__main__":
     asyncio.run(main())
-```python
 ```
 
 ```
@@ -91,7 +96,7 @@ docker compose run --rm --no-deps book python 5-1/submit.py     # terminal 2
 - **It is the same job as in Part 3.** `run_job(runner, summarise_all, ...)` runs it here, and `client.submit(summarise_all, ...)` has a worker run it: only who runs it, and where, differs.
 
 > **Why a queue and a database.** Nothing connects the two sides directly, so either can restart or move without the other. featherweight ships a sqlite queue for local
-> work; in production the queue is yours. The database is shared too: `SqliteDatabase` on one machine, and `PostgresDatabase`, which ships in the package, across machines ([Part 6](../06-bring-your-own-storage/01-postgres.md)). See [submitted jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#the-principle) and [the guide](../../submitted-jobs.md).
+> work; in production the queue is yours. The database is shared too: `SqliteMetadataStore` on one machine, and `PostgresMetadataStore`, which ships in the package, across machines ([Part 6](../06-bring-your-own-storage/01-postgres.md)). See [submitted jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#the-principle) and [the guide](../../submitted-jobs.md).
 
 **Also possible**
 

@@ -15,7 +15,7 @@ from featherweight import (
     AgentRunner,
     Gemini,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -67,7 +67,7 @@ class Coordinator(AgentBase):
 
 async def main() -> None:
     request = "Thank the team for Friday's release. We shipped after the payment bug was fixed. Keep it short."
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         result = await runner.run(Coordinator, Request(request=request))
         print(result.output)
 

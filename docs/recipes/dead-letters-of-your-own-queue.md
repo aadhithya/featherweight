@@ -10,7 +10,16 @@ import asyncio
 
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobClient, JobContext, JobWorker, SqliteDatabase, Status, default_db_path, job
+from featherweight import (
+    AgentRunner,
+    JobClient,
+    JobContext,
+    JobWorker,
+    SqliteMetadataStore,
+    Status,
+    default_db_path,
+    job,
+)
 from featherweight.testing import MemoryQueue
 
 
@@ -44,9 +53,9 @@ async def file_report(ctx: JobContext, input: Report) -> Filed:  # your pipeline
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
         queue = MemoryQueue()
-        client = JobClient(db, queue)
+        client = JobClient(metadata_store, queue)
 
         # the queue gives up on a message before any worker has run its job
         lost = await client.submit(file_report, Report(text="the numbers"), resumable=True)
@@ -57,7 +66,7 @@ async def main() -> None:
         print(row.status.value, row.error_type)
 
         # a dead letter for a job that a worker is running
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[file_report])
+        worker = JobWorker(metadata_store, queue, AgentRunner(metadata_store), jobs=[file_report])
         running = asyncio.create_task(worker.run())  # in real life a process of its own
         busy = await client.submit(file_report, Report(text="the week"))
         await started.wait()

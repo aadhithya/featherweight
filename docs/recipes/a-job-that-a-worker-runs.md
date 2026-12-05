@@ -12,7 +12,7 @@ from featherweight import (
     JobClient,
     JobContext,
     JobWorker,
-    SqliteDatabase,
+    SqliteMetadataStore,
     SqliteQueue,
     default_db_path,
     job,
@@ -33,12 +33,14 @@ async def shout(ctx: JobContext, input: Text) -> Shouted:
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
-        queue = SqliteQueue(db)
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[shout])  # a worker runs only the jobs you list
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        queue = SqliteQueue(metadata_store)
+        worker = JobWorker(
+            metadata_store, queue, AgentRunner(metadata_store), jobs=[shout]
+        )  # a worker runs only the jobs you list
         running = asyncio.create_task(worker.run())  # in real life a process of its own
 
-        client = JobClient(db, queue)  # the client only writes to the queue and the database
+        client = JobClient(metadata_store, queue)  # the client only writes to the queue and the database
         job_id = await client.submit(shout, Text(text="hello"))
         async for event in client.events(job_id):  # until the job is final; or sse.encode(...) from a web handler
             print(event.type)  # queued, running, succeeded

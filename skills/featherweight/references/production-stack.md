@@ -9,7 +9,7 @@ and what to reach for in each place.
 
 > **This is a suggestion, and one way of many.** Every component here can be swapped for whatever you want or already run, and your own
 > stack always wins over this page. featherweight requires none of these choices: it asks only that what you plug in implements its interface
-> (a `Database`, a `JobQueue`, a `ResultStore`, an `Observer`). Use Redis where it says Postgres, keep results in object storage, run workers on a
+> (a `MetadataStore`, a `JobQueue`, a `ResultStore`, an `Observer`). Use Redis where it says Postgres, keep results in object storage, run workers on a
 > platform of your choice: it is all your call.
 
 ```mermaid
@@ -17,8 +17,8 @@ flowchart LR
     user([your users]) --> api["your API<br/>JobClient"]
     api -->|enqueue| queue[("job queue<br/>yours")]
     queue -->|receive| w["workers (as many as you need)<br/>JobWorker + AgentRunner"]
-    api -->|status, events| db[("metadata database<br/>PostgresDatabase")]
-    w -->|status, events, leases| db
+    api -->|status, events| metadata_store[("metadata store<br/>PostgresMetadataStore")]
+    w -->|status, events, leases| metadata_store
     w -->|results| store[("result store<br/>yours")]
     api -->|results| store
     w -->|model calls| models["model providers"]
@@ -30,7 +30,7 @@ flowchart LR
 
 | Piece | What featherweight ships | A good choice (swap it freely) |
 |---|---|---|
-| **Metadata database** (jobs, events, the run log, leases) | `SqliteDatabase` and `PostgresDatabase` | **Postgres**, in anything that is not a toy. The API and every worker point at the same one, and each process holds up to 5 server connections ([the connection pool](persistence.md#the-connection-pool-of-postgres)): count them against the server's limit. sqlite is for local work: one machine, one file. |
+| **Metadata store** (jobs, events, the run log, leases) | `SqliteMetadataStore` and `PostgresMetadataStore` | **Postgres**, in anything that is not a toy. The API and every worker point at the same one, and each process holds up to 5 server connections ([the connection pool](persistence.md#the-connection-pool-of-postgres)): count them against the server's limit. sqlite is for local work: one machine, one file. |
 | **Job queue** | `SqliteQueue` (one machine) and `MemoryQueue` (tests) | **Implement `JobQueue`** over what your environment already runs. Good choices: Postgres (a table with `SELECT ... FOR UPDATE SKIP LOCKED`, and `LISTEN/NOTIFY` to wake a worker), Redis streams, or a cloud queue (SQS, Pub/Sub). We do not ship these: they are thin and specific to where you run. The interface asks for a lease, `extend` and a delivery count, which these already have: see [your own queue](submitted-jobs.md#your-own-queue). |
 | **Result store** | `SqliteResultStore` | **You own the schema.** Keep only what you need for resume, audit and your product. A table in Postgres is the usual start. For large outputs, keep the output in object storage (S3, GCS) and store a reference. See [persistence](persistence.md). |
 | **The API** | none: featherweight runs no server | Your web framework (FastAPI, for example). It submits with `JobClient` and streams a job's events to the browser over SSE (`sse.encode`). |
@@ -45,21 +45,21 @@ A sketch. `MyQueue` and `MyResultStore` are the two classes you write.
 ```python
 import os
 
-from featherweight import AgentRunner, JobClient, JobWorker, OTelObserver, PostgresDatabase
+from featherweight import AgentRunner, JobClient, JobWorker, OTelObserver, PostgresMetadataStore
 
 # the same in every process
 queue = MyQueue(...)  # your JobQueue
 results = MyResultStore(...)  # your ResultStore
 
 # the API process
-async with PostgresDatabase(os.environ["DATABASE_URL"]) as db:
-    client = JobClient(db, queue, results, observers=[OTelObserver()])
+async with PostgresMetadataStore(os.environ["DATABASE_URL"]) as metadata_store:
+    client = JobClient(metadata_store, queue, results, observers=[OTelObserver()])
     job_id = await client.submit(summarise, Report(text=text))  # then follow it: client.events(job_id)
 
 # a worker process
-async with PostgresDatabase(os.environ["DATABASE_URL"]) as db:
-    runner = AgentRunner(db, results=results, observers=[OTelObserver()])
-    await JobWorker(db, queue, runner, jobs=[summarise], results=results).run()
+async with PostgresMetadataStore(os.environ["DATABASE_URL"]) as metadata_store:
+    runner = AgentRunner(metadata_store, results=results, observers=[OTelObserver()])
+    await JobWorker(metadata_store, queue, runner, jobs=[summarise], results=results).run()
 ```
 
 If your tools act for a user, declare the `identity_type` on the runner and on the worker (the runner's must accept the worker's; the client's is optional), and pass `identity=` to `submit`: the identity travels in the queue message, so keep it small and keep
@@ -71,7 +71,7 @@ If a webhook, an inbox or a schedule starts the job, call `client.trigger` in pl
 ## Before you rely on it
 
 - **Check what you wrote.** Each piece you implement has a conformance kit in `featherweight.testing`: `check_queue`, `check_result_store`
-  (and `check_database` and `check_observer`). Run them in your own tests.
+  (and `check_metadata_store` and `check_observer`). Run them in your own tests.
 - **Sweep for stuck jobs.** A job whose message was never sent, or whose dead worker's message never came back, stays unfinished until you fail it: run [`list_stuck` and `fail_stuck`](submitted-jobs.md#stuck-jobs) on a schedule.
 - **A job must be safe to run twice.** A queue delivers at least once, and a worker can be lost mid-job: see
   [several workers](submitted-jobs.md#several-workers).

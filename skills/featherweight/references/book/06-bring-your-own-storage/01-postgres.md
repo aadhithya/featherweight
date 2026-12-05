@@ -4,7 +4,7 @@
 
 Switch the run log to Postgres.
 
-The run log is a `Database`. `SqliteDatabase` is for local work and `PostgresDatabase` is for a deployment. They share one interface, so
+The run log is a `MetadataStore`. `SqliteMetadataStore` is for local work and `PostgresMetadataStore` is for a deployment. They share one interface, so
 one line changes. The runner, the jobs and the agents do not.
 
 The book's container starts no database and does not install the Postgres driver, so run this chapter in a venv on your machine:
@@ -22,16 +22,20 @@ DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres python 6-1/a
 import asyncio
 import os
 
-from featherweight import PostgresDatabase
+from featherweight import PostgresMetadataStore
 
 DSN = os.environ.get("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/postgres")
 
 
 async def main() -> None:
-    # Databases: SqliteDatabase (local), PostgresDatabase (a deployment), or your own (Chapter 6-4). The runner does not change.
-    async with PostgresDatabase(DSN) as db:  # it was SqliteDatabase(...): the tables are made in a schema of their own
-        job_id = await db.create_job("incident-report")  # a job's row, written to Postgres: no model is needed
-        job = await db.get_job(job_id)
+    # Databases: SqliteMetadataStore (local), PostgresMetadataStore (a deployment), or your own (Chapter 6-4). The runner does not change.
+    async with PostgresMetadataStore(
+        DSN
+    ) as metadata_store:  # it was SqliteMetadataStore(...): the tables are made in a schema of their own
+        job_id = await metadata_store.create_job(
+            "incident-report"
+        )  # a job's row, written to Postgres: no model is needed
+        job = await metadata_store.get_job(job_id)
         print(job.status.value if job else "no job")  # INIT
 
 
@@ -45,11 +49,11 @@ INIT
 
 ## What to notice
 
-- The databases are `SqliteDatabase` (local), `PostgresDatabase` (a deployment) and your own ([a database](04-a-database.md)).
+- The metadata stores are `SqliteMetadataStore` (local), `PostgresMetadataStore` (a deployment) and your own ([a metadata store](04-a-database.md)).
 - The tables go in a schema of their own (`featherweight` by default), made by the same numbered migrations as in sqlite.
 - Each process holds a pool of up to 5 connections (`pool_size=`, or `FTW_PG_POOL_SIZE`), and each call takes one of its own
   ([the connection pool](../../persistence.md#the-connection-pool-of-postgres)).
 - Two things stay sqlite: `SqliteQueue` and the default result store need the sqlite database. With Postgres, bring a queue ([a job queue](03-a-job-queue.md))
-  and pass a result store (`AgentRunner(db, results=...)`: [a result store](02-a-result-store.md)).
+  and pass a result store (`AgentRunner(metadata_store, results=...)`: [a result store](02-a-result-store.md)).
 
 > **Why** there is no Postgres result store: where results live is your decision, so featherweight asks you for one. See [persistence](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#postgres).

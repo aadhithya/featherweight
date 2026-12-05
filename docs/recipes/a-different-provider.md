@@ -13,7 +13,7 @@ from featherweight import (
     AgentRunner,
     Claude,  # or Gemini, or OpenAI
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -37,7 +37,7 @@ class Triager(AgentBase):
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         result = await runner.run(Triager, Ticket(text="The checkout page is down for everyone."))
         print(result.output)
 

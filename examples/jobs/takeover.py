@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))  # so that 
 
 from pydantic import BaseModel  # noqa: E402
 
-from featherweight import AgentRunner, JobClient, JobContext, JobWorker, SqliteDatabase, SqliteQueue, job  # noqa: E402
+from featherweight import AgentRunner, JobClient, JobContext, JobWorker, SqliteMetadataStore, SqliteQueue, job  # noqa: E402
 
 LEASE = 1.0  # seconds: short, so that this takes seconds. The default is 60.
 os.environ["FTW_JOB_LEASE"] = os.environ["FTW_QUEUE_LEASE"] = str(
@@ -40,16 +40,16 @@ async def nap(ctx: JobContext, input: Nap) -> Rested:
 
 
 async def worker(path: str) -> None:
-    async with SqliteDatabase(path) as db:
-        queue = SqliteQueue(db)
-        await JobWorker(db, queue, AgentRunner(db), jobs=[nap]).run()
+    async with SqliteMetadataStore(path) as metadata_store:
+        queue = SqliteQueue(metadata_store)
+        await JobWorker(metadata_store, queue, AgentRunner(metadata_store), jobs=[nap]).run()
 
 
 async def main() -> None:
     path = str(Path(tempfile.mkdtemp()) / "takeover.db")
-    async with SqliteDatabase(path) as db:
-        queue = SqliteQueue(db)
-        client = JobClient(db, queue)
+    async with SqliteMetadataStore(path) as metadata_store:
+        queue = SqliteQueue(metadata_store)
+        client = JobClient(metadata_store, queue)
         a = subprocess.Popen([sys.executable, __file__, "worker", path])  # worker A, a process of its own
         job_id = await client.submit(nap, Nap(seconds=2))
         b = None

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from featherweight import AgentRunner, AttachmentLimitError, BadRequest, SqliteDatabase, StreamingAgent
+from featherweight import AgentRunner, AttachmentLimitError, BadRequest, SqliteMetadataStore, StreamingAgent
 from featherweight.adapters import vercel
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -195,7 +195,7 @@ def test_the_search_for_coding_agents_looks_for_every_removed_name_and_argument(
 def test_an_old_name_of_a_limit_is_ignored_as_the_guide_says(monkeypatch):
     for name, value in (("MAX_AGENT_DEPTH", "1"), ("MAX_AGENT_LAUNCHES", "2"), ("MAX_CONCURRENT_AGENT_RUNS", "1")):
         monkeypatch.setenv(name, value)
-    runner = AgentRunner(SqliteDatabase(":memory:"))  # never connected: only the limits are read
+    runner = AgentRunner(SqliteMetadataStore(":memory:"))  # never connected: only the limits are read
     assert (runner.max_depth, runner.max_launches, runner.max_concurrent) == (3, 10, 10)
     assert all(f"`{limit}`" in PAGE for limit in ("runner.max_depth", "runner.max_background_jobs"))
 

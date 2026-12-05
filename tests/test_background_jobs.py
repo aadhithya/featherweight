@@ -482,7 +482,7 @@ async def run_on_a_worker(db, results, queue):
 @pytest.mark.parametrize("make_queue", [MemoryQueue, None])
 async def test_a_child_on_a_worker_is_the_same_job_as_a_child_here(db, make_queue):
     if make_queue is None:
-        if not hasattr(db, "conn") or type(db).__name__ != "SqliteDatabase":
+        if not hasattr(db, "conn") or type(db).__name__ != "SqliteMetadataStore":
             pytest.skip("SqliteQueue needs the sqlite database")
         queue = SqliteQueue(db)
     else:

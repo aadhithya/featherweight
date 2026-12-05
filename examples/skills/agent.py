@@ -28,7 +28,7 @@ from featherweight import (  # noqa: E402
     Gemini,
     ModelSettings,
     Skill,
-    SqliteDatabase,
+    SqliteMetadataStore,
     Status,
     default_db_path,
     setup_logging,
@@ -89,8 +89,8 @@ async def main(requests: list[str]) -> int:
     runner_log.setLevel(logging.INFO)
     runner_log.addHandler(ShowSkillReads())
     failed = 0
-    async with SqliteDatabase(default_db_path()) as db:
-        runner = AgentRunner(db)
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        runner = AgentRunner(metadata_store)
         for request in requests:
             print(f"\n> {request}")
             result = await runner.run(Assistant, AssistantInput(request=request))

@@ -1,6 +1,6 @@
-"""`PostgresDatabase`: the run log in Postgres, for a deployment. `SqliteDatabase` is the one for local development.
+"""`PostgresMetadataStore`: the run log in Postgres, for a deployment. `SqliteMetadataStore` is the one for local development.
 
-It implements the same `Database` abstract class with the same records and rows, with native types (timestamptz, jsonb,
+It implements the same `MetadataStore` abstract class with the same records and rows, with native types (timestamptz, jsonb,
 boolean, an identity column). The tables live in their own schema (default `featherweight`), so they never collide with an
 application's tables. There is no result store for Postgres: where a deployment keeps the outputs that resuming needs is for
 the user to decide, so pass `results=` to the runner. Needs the extra `featherweight[postgres]` (`psycopg`, version 3, and
@@ -25,13 +25,13 @@ from featherweight.db import (
     AttemptFinish,
     AttemptRecord,
     AttemptRow,
-    Database,
     EventType,
     JobEvent,
     JobLost,
     JobOwner,
     JobRecord,
     JobRow,
+    MetadataStore,
     StuckReason,
     now,
 )
@@ -71,7 +71,7 @@ _LIST_STUCK = (
 )
 
 
-class PostgresDatabase(Database):
+class PostgresMetadataStore(MetadataStore):
     def __init__(self, dsn: str, schema: str = "featherweight", pool_size: int | None = None):
         """`pool_size` is the most connections that the pool holds (`FTW_PG_POOL_SIZE`, else 5). One of them is kept when
         idle."""
@@ -119,7 +119,7 @@ class PostgresDatabase(Database):
     async def _connection(self) -> AsyncGenerator[Any]:
         """A connection of the pool for one call, which gives it back at the end."""
         if self._pool is None:
-            raise RuntimeError("Database is not connected; call connect() first")
+            raise RuntimeError("MetadataStore is not connected; call connect() first")
         asked = monotonic()
         waiting = True
         try:

@@ -21,10 +21,10 @@ from pydantic import BaseModel, ValidationError
 from featherweight import config
 from featherweight.db import (
     FINAL,
-    Database,
     JobLost,
     JobOwner,
     JobRow,
+    MetadataStore,
     cancel_unfinished_attempts,
     new_id,
 )
@@ -35,7 +35,7 @@ from featherweight.models import AgentBase, Status
 from featherweight.queue import Delivery, JobQueue
 from featherweight.results import ResultStore, SqliteResultStore
 from featherweight.runner import AgentRunner
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +63,10 @@ JobsLookup = Callable[[str, "str | None", Any], Awaitable["type[Job] | type[Agen
 
 
 class JobWorker:
-    """`JobWorker(db, queue, runner, jobs, results)`: `jobs` are the `Job` classes (or plain agent classes) it can run, by name.
+    """`JobWorker(metadata_store, queue, runner, jobs, results)`: `jobs` are the `Job` classes (or plain agent classes) it can run, by name.
 
     `results` is where the output of a job is written (a `ResultStore`; the default is a sqlite store in the run log's file
-    for a `SqliteDatabase`, and none for another database; `None` keeps nothing). `concurrency` is how many jobs run at once
+    for a `SqliteMetadataStore`, and none for another database; `None` keeps nothing). `concurrency` is how many jobs run at once
     (`FTW_WORKER_CONCURRENCY`, else 10).
 
     The job's lease is how long, in seconds, the worker's claim on a job lasts without being renewed (`FTW_JOB_LEASE`, 60 by default).
@@ -91,13 +91,13 @@ class JobWorker:
     name that was asked for and the recorded hash, and caches nothing. `None` is `UnknownJob`; a lookup that raises, a result that is
     not a job, another name and another hash fail the job with `JobLookupError`. `jobs` may be empty. See docs/specs/submitted-jobs.md.
 
-        worker = JobWorker(db, queue, runner, jobs=[Summarise])
+        worker = JobWorker(metadata_store, queue, runner, jobs=[Summarise])
         await worker.run()           # until `await worker.stop()` is called, from another task
     """
 
     def __init__(
         self,
-        db: Database,
+        metadata_store: MetadataStore,
         queue: JobQueue,
         runner: AgentRunner,
         jobs: Sequence[type[Job] | type[AgentBase]],
@@ -108,13 +108,13 @@ class JobWorker:
         identity_type: Any = None,
         jobs_lookup: JobsLookup | None = None,
     ):
-        self.db = db
+        self.metadata_store = metadata_store
         self.queue = queue
         self.runner = runner
         self.results: ResultStore | None = (
             results
             if not isinstance(results, str)
-            else (SqliteResultStore(db) if isinstance(db, SqliteDatabase) else None)
+            else (SqliteResultStore(metadata_store) if isinstance(metadata_store, SqliteMetadataStore) else None)
         )
         self.concurrency = int(config.WORKER_CONCURRENCY.read(concurrency) or 0)
         self.receive_timeout = float(config.WORKER_RECEIVE_TIMEOUT.read() or 0)
@@ -244,7 +244,7 @@ class JobWorker:
             logger.exception("worker_message_failed job_id=%s", job_id)
             if self._taking:  # the job may be this worker's, whether the step that takes it returned or raised
                 try:
-                    row = await self.db.get_job(job_id)
+                    row = await self.metadata_store.get_job(job_id)
                 except Exception:
                     logger.exception("job_not_put_back job_id=%s: the message is left alone", job_id)
                     return
@@ -275,21 +275,21 @@ class JobWorker:
         left alone: it comes back, and the job is taken over once its lease ends."""
         put_back = True
         try:
-            await self.db.set_job_status(job_id, Status.INIT, owner=owner)
+            await self.metadata_store.set_job_status(job_id, Status.INIT, owner=owner)
         except JobLost:
             self._log_lost(job_id, owner)
             return
         except Exception:
             logger.exception("job_not_put_back job_id=%s: the message is left alone", job_id)
             put_back = False  # or the write went through and its answer was lost: this execution is over either way
-        await cancel_unfinished_attempts(self.db, job_id, owner.executions)
+        await cancel_unfinished_attempts(self.metadata_store, job_id, owner.executions)
         if put_back:
             await self._nack(delivery)
             logger.warning("job_requeued job_id=%s", job_id)
 
     async def _start(self, delivery: Delivery) -> None:
         message = delivery.message
-        row = await self.db.get_job(message.job_id)
+        row = await self.metadata_store.get_job(message.job_id)
         if row is None:
             logger.warning("worker_unknown_job_row job_id=%s: the message is dropped", message.job_id)
             await self._ack(delivery)
@@ -323,20 +323,22 @@ class JobWorker:
         taken: JobOwner | None = None  # set when this worker took the job over
         if row.status is Status.RUNNING:
             self._taking = True
-            if not await self.db.take_over_job(row.job_id, self.worker_id, self.lease, input_hash=sent_hash):
+            if not await self.metadata_store.take_over_job(
+                row.job_id, self.worker_id, self.lease, input_hash=sent_hash
+            ):
                 logger.info("worker_duplicate job_id=%s: not taken over: another worker has it", row.job_id)
                 await self._ack_if_nothing_left(row.job_id, delivery, sent_hash)
                 return
-            current = await self.db.get_job(row.job_id)
+            current = await self.metadata_store.get_job(row.job_id)
             if current is None:  # deleted under us: nothing to run
                 await self._ack(delivery)
                 return
             taken = JobOwner(worker_id=self.worker_id, executions=current.executions)
             before = taken.executions - 1  # the attempts of the executions before this one were never finished
-            await cancel_unfinished_attempts(self.db, row.job_id, before)
+            await cancel_unfinished_attempts(self.metadata_store, row.job_id, before)
             if current.cancel_requested:  # the lost worker never got to it: do not run it
                 try:
-                    await self.db.set_job_status(row.job_id, Status.CANCELLED, owner=taken)
+                    await self.metadata_store.set_job_status(row.job_id, Status.CANCELLED, owner=taken)
                 except JobLost:
                     await self._ack_if_nothing_left(row.job_id, delivery, sent_hash)
                     return
@@ -386,24 +388,24 @@ class JobWorker:
         # Take the job in one atomic step: it succeeds only if the job is still queued and nobody asked to cancel it. A client
         # that cancels at the same moment loses or wins cleanly, and a job is never both cancelled and run.
         self._taking = True
-        if taken is None and not await self.db.start_job(
+        if taken is None and not await self.metadata_store.start_job(
             row.job_id, worker_id=self.worker_id, lease=self.lease, input_hash=sent_hash
         ):
-            current = await self.db.get_job(row.job_id)
+            current = await self.metadata_store.get_job(row.job_id)
             if (
                 current is not None
                 and current.status is Status.INIT
                 and current.cancel_requested
                 and sent_hash in (None, current.input_hash)  # an outdated message changes nothing
             ):
-                await self.db.cancel_queued_job(row.job_id)  # asked to cancel before it started
+                await self.metadata_store.cancel_queued_job(row.job_id)  # asked to cancel before it started
             logger.info(
                 "worker_skipped job_id=%s: it was cancelled, is not queued any more, or the message is outdated",
                 row.job_id,
             )
             await self._ack_if_nothing_left(row.job_id, delivery, sent_hash)
             return
-        started = await self.db.get_job(row.job_id)
+        started = await self.metadata_store.get_job(row.job_id)
         if started is None:  # deleted under us: nothing to run
             await self._ack(delivery)
             return
@@ -458,8 +460,12 @@ class JobWorker:
         does not go through acknowledges the message only if it has nothing left to do."""
         error_type, error_hash = error_fields(exc)  # the text goes to the log, not the run log
         if sent_hash is None:
-            await self.db.set_job_status(job_id, Status.FAILED, error_type=error_type, error_hash=error_hash)
-        elif not await self.db.fail_job_from_message(job_id, sent_hash, error_type, error_hash, owner=owner):
+            await self.metadata_store.set_job_status(
+                job_id, Status.FAILED, error_type=error_type, error_hash=error_hash
+            )
+        elif not await self.metadata_store.fail_job_from_message(
+            job_id, sent_hash, error_type, error_hash, owner=owner
+        ):
             logger.info(
                 "worker_skipped job_id=%s: not failed (%s): the job changed, ended or is another worker's",
                 job_id,
@@ -474,7 +480,7 @@ class JobWorker:
         """After a step on the job that did not go through: acknowledge the message only if its job is over or unknown, or the
         message is outdated. Otherwise leave it alone (a job that is `RUNNING`, or back in `INIT`): it comes back by the queue's
         lease."""
-        current = await self.db.get_job(job_id)
+        current = await self.metadata_store.get_job(job_id)
         if current is None or current.status in FINAL or sent_hash not in (None, current.input_hash):
             await self._ack(delivery)
 
@@ -496,7 +502,7 @@ class JobWorker:
                 await self._give_back(delivery, job_id, owner)
                 return
             try:  # a client asked, or `cancel()` was called
-                await write_final_status(self.db, job_id, Status.CANCELLED, owner=owner)
+                await write_final_status(self.metadata_store, job_id, Status.CANCELLED, owner=owner)
             except JobLost:
                 self._log_lost(job_id)
                 return
@@ -555,7 +561,7 @@ class JobWorker:
             if not held:
                 continue
             try:
-                owned = await self.db.renew_job_leases(self.worker_id, held, self.lease)
+                owned = await self.metadata_store.renew_job_leases(self.worker_id, held, self.lease)
             except Exception:
                 logger.exception("worker_heartbeat_failed")
                 continue
@@ -579,7 +585,7 @@ class JobWorker:
             if not self._tasks:
                 continue
             try:
-                for job_id in await self.db.list_cancel_requested(list(self._tasks)):
+                for job_id in await self.metadata_store.list_cancel_requested(list(self._tasks)):
                     self.cancel(job_id)
             except Exception:
                 logger.exception("worker_cancel_poll_failed")

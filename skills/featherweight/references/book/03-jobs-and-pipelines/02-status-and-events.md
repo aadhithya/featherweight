@@ -14,7 +14,7 @@ from pathlib import Path
 from incident import IncidentSummariser, Report, Summary
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, SqliteDatabase, default_db_path, job, run_job
+from featherweight import AgentRunner, JobContext, SqliteMetadataStore, default_db_path, job, run_job
 
 
 class Reports(BaseModel):
@@ -37,13 +37,15 @@ async def summarise_all(ctx: JobContext, input: Reports) -> Digest:
 
 async def main() -> None:
     paths = sorted(str(p) for p in Path("reports").glob("*.txt"))
-    async with SqliteDatabase(default_db_path()) as db:
-        outcome = await run_job(AgentRunner(db), summarise_all, Reports(paths=paths))
-        job_row = await db.get_job(outcome.job_id)
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        outcome = await run_job(AgentRunner(metadata_store), summarise_all, Reports(paths=paths))
+        job_row = await metadata_store.get_job(outcome.job_id)
         assert job_row  # the job is there
         print("job:", job_row.name, job_row.status.value, f"version {job_row.job_version}")
-        print("events:", [event.type for event in await db.list_job_events(outcome.job_id)])
-        for attempt in await db.list_attempts(job_id=outcome.job_id):  # one row for each attempt of each run
+        print("events:", [event.type for event in await metadata_store.list_job_events(outcome.job_id)])
+        for attempt in await metadata_store.list_attempts(
+            job_id=outcome.job_id
+        ):  # one row for each attempt of each run
             print(
                 f"  {attempt.agent_name} attempt {attempt.attempt}: {attempt.status.value}, tokens={attempt.input_tokens}+{attempt.output_tokens}"
             )
@@ -64,10 +66,10 @@ events: ['queued', 'running', 'succeeded']
 
 **What to notice**
 
-- **The job row** has its name, its status and its version. Reading it is `db.get_job(job_id)`.
+- **The job row** has its name, its status and its version. Reading it is `metadata_store.get_job(job_id)`.
 - **Events** are the history of the job's status, one for each change: `queued`, `running`, then `succeeded` or `failed`. The database writes each event in the
   same step as the change, so they cannot disagree. A client in another process follows them as a stream (Part 5).
-- **The run log** (`db.list_attempts(job_id=...)`) has one row for each attempt of each run in the job: status, model, tokens, time and hashes.
+- **The run log** (`metadata_store.list_attempts(job_id=...)`) has one row for each attempt of each run in the job: status, model, tokens, time and hashes.
 - **Metadata and nothing else.** No report, no summary and no error text is in any of it: the framework stores metadata, and you bring the storage.
 
 > **Why metadata.** What went through the job is yours, and so is how it is kept. See [the rule](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#the-rule) and

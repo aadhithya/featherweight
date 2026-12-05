@@ -17,7 +17,15 @@ from pathlib import Path
 from ag_ui.core import TextMessageContentEvent
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
-from featherweight import AgentRunner, ChatInput, Gemini, ModelSettings, SqliteDatabase, StreamingAgent, default_db_path
+from featherweight import (
+    AgentRunner,
+    ChatInput,
+    Gemini,
+    ModelSettings,
+    SqliteMetadataStore,
+    StreamingAgent,
+    default_db_path,
+)
 
 
 class IncidentAssistant(StreamingAgent):  # a streaming agent answers in a chat: no output model, no retries
@@ -46,7 +54,7 @@ async def main(path: str = "reports/01-checkout-outage.txt") -> None:
     greeting = "I have the report. Ask me anything about it."
     history: list[BaseMessage] = [HumanMessage(Path(path).read_text()), AIMessage(greeting)]  # featherweight keeps none
     print(greeting)
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         while text := await read_line("\nyou> "):  # an empty line leaves
             user = HumanMessage(text)
             # the conversation is yours: the whole history goes in at each turn

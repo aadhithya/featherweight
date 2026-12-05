@@ -14,7 +14,7 @@ from featherweight import (
     Gemini,
     HttpMCPServer,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     default_db_path,
 )
 
@@ -47,8 +47,8 @@ class RepoReader(AgentBase):
 
 async def main() -> None:
     async with (
-        SqliteDatabase(default_db_path()) as db,
-        AgentRunner(db) as runner,
+        SqliteMetadataStore(default_db_path()) as metadata_store,
+        AgentRunner(metadata_store) as runner,
     ):  # keeps the server connections open between runs
         result = await runner.run(RepoReader, Question(question="What does aadhithya/featherweight do?"))
         print(result.output)

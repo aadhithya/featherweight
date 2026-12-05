@@ -94,10 +94,10 @@ every log line, span attribute and observer field; every setting; and every page
 | `RunContext.agent_run_id` | `RunContext.attempt_id` | The attempt that is running. `RunContext` also gets `run_id`. The class keeps its name. |
 | `CURRENT_AGENT_RUN_ID` | `CURRENT_ATTEMPT_ID` | The context variable (and the string of its name). |
 | `AgentRunRow` | `AttemptRow` | In `featherweight.db`, and exported from `featherweight`. |
-| `RunStart`, `RunEnd` | `AttemptRecord`, `AttemptFinish` | In `featherweight.db`, and exported from `featherweight`: what a `Database` is given to create and to finish an attempt. Decided. |
-| `Database.create_run`, `mark_run_running`, `finish_run`, `get_run`, `list_runs` | `create_attempt`, `start_attempt`, `finish_attempt`, `get_attempt`, `list_attempts` | A `Database` you wrote renames them too. |
-| `Database.list_runs(invocation_id=)` | `list_attempts(run_id=)` | |
-| `Database.find_reusable_run` | `find_reusable_attempt` | It returns the attempt row of a step that finished. |
+| `RunStart`, `RunEnd` | `AttemptRecord`, `AttemptFinish` | In `featherweight.db`, and exported from `featherweight`: what a `MetadataStore` is given to create and to finish an attempt. Decided. |
+| `MetadataStore.create_run`, `mark_run_running`, `finish_run`, `get_run`, `list_runs` | `create_attempt`, `start_attempt`, `finish_attempt`, `get_attempt`, `list_attempts` | A `MetadataStore` you wrote renames them too. |
+| `MetadataStore.list_runs(invocation_id=)` | `list_attempts(run_id=)` | |
+| `MetadataStore.find_reusable_run` | `find_reusable_attempt` | It returns the attempt row of a step that finished. |
 | `JobRow.parent_agent_run_id`, `AttemptRow.parent_agent_run_id` | `parent_attempt_id` | The attempt that launched the agent, or started the job. |
 | `AttemptRow.reused_from_agent_run_id` | `reused_from_attempt_id` | |
 | `AttemptRow.invocation_id` | `run_id` | |
@@ -189,7 +189,7 @@ attempt) and checks that they come back under the new names.
 - **`RunStatus` is `Status`.** It is the status of a job, an attempt and a result, none of them a run in these words. It is exported as `Status` (and the module-level uses follow), with the same members:
   `INIT`, `RUNNING`, `SUCCESS`, `FAILED` and `CANCELLED`.
 - **The database record classes are `AttemptRecord` and `AttemptFinish`** (they were `RunStart` and `RunEnd`), because `featherweight.observers` has `AttemptStart` and `AttemptEnd`, which are something else
-  (what an observer hears). A person who writes a `Database` does not meet two classes of one name.
+  (what an observer hears). A person who writes a `MetadataStore` does not meet two classes of one name.
 - **The verb `run_job` stays,** with the rule above that the verb "run" starts anything and the noun "a run" is one call of an agent.
 - **The doclearn example's run folder is the output folder.**
 
@@ -200,7 +200,7 @@ A scan of the public names, after the renames above, found three that are not pa
 | Today | After | Why |
 |---|---|---|
 | `ReusedRun` (observer record) | `RunReused` | The other records of an event are `<Unit><Event>`: `JobSubmitted`, `JobStart`, `AttemptEnd`. |
-| `Database.mark_run_running` | `Database.start_attempt` | A job's `start_job` and an attempt's start are the same step, and the lifecycle reads `create_attempt`, `start_attempt`, `finish_attempt`. |
+| `MetadataStore.mark_run_running` | `MetadataStore.start_attempt` | A job's `start_job` and an attempt's start are the same step, and the lifecycle reads `create_attempt`, `start_attempt`, `finish_attempt`. |
 | `AgentRunner(max_background=)` | `max_background_jobs` (and the setting `FTW_MAX_BACKGROUND_JOBS`: [configuration](configuration.md)) | The other limits name what they count: `max_launches`, `max_depth`, `max_concurrent`; and the field is `background_jobs`. |
 
 **Considered, and left as they are:** `AgentResult` (the result of a run) and `JobOutcome` (the outcome of a job) use two words for two similar things, and `outcome.result` holds what `result.output` holds. They are the two types
@@ -208,7 +208,7 @@ that users meet most, the difference between a result and an outcome is a real o
 
 ## Tests
 
-- **The database migration:** a database made by 0.1 with rows migrates to 4 and keeps them under the new names, on sqlite and on Postgres; `testing.check_database` uses the new names.
+- **The database migration:** a database made by 0.1 with rows migrates to 4 and keeps them under the new names, on sqlite and on Postgres; `testing.check_metadata_store` uses the new names.
 - **No old name remains:** a test greps `src`, `examples` and the book's code for every name in the tables above and fails on a hit (the migration document is the one place that lists them).
 - **The ids:** an `AgentResult` has a `run_id` that is the `run_id` of its attempts' rows and an `attempt_id` that is its last attempt's; a retry has the same `run_id` and another `attempt_id`;
   a streamed run's events carry its `run_id`; the spans carry `ftw.run.id` and `ftw.attempt.id`.

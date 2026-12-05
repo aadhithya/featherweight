@@ -74,5 +74,5 @@ await testing.check_queue(lambda lease: SqsQueue(client, url, lease=int(lease)))
 <!-- nav:bottom -->
 ---
 
-[← A result store](02-a-result-store.md) · [Part 6: Bring your own storage](../README.md#part-6-bring-your-own-storage) · [A database →](04-a-database.md)
+[← A result store](02-a-result-store.md) · [Part 6: Bring your own storage](../README.md#part-6-bring-your-own-storage) · [A metadata store →](04-a-database.md)
 <!-- /nav:bottom -->

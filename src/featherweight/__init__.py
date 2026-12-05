@@ -3,7 +3,7 @@
     from featherweight import AgentBase, AgentRunner
 
     class Summariser(AgentBase): ...
-    runner = AgentRunner(db)
+    runner = AgentRunner(metadata_store)
 
 The public names are available on the package. Each is loaded when it is first used, so that `import featherweight` stays
 light and imports no model provider. The modules are there too (`featherweight.model_settings`, ...), and the two adapters are `featherweight.adapters.agui` and `featherweight.adapters.vercel`.
@@ -37,9 +37,9 @@ _EXPORTS = {
     "Claude": "model_settings",
     "OpenAI": "model_settings",
     # the run log and jobs
-    "Database": "db",
-    "SqliteDatabase": "sqlite",
-    "PostgresDatabase": "postgres",
+    "MetadataStore": "db",
+    "SqliteMetadataStore": "sqlite",
+    "PostgresMetadataStore": "postgres",
     "AttemptRecord": "db",
     "AttemptFinish": "db",
     "JobRecord": "db",
@@ -141,12 +141,12 @@ if TYPE_CHECKING:  # for editors and type checkers: the same names, imported
     from featherweight.db import AttemptFinish as AttemptFinish
     from featherweight.db import AttemptRecord as AttemptRecord
     from featherweight.db import AttemptRow as AttemptRow
-    from featherweight.db import Database as Database
     from featherweight.db import JobEvent as JobEvent
     from featherweight.db import JobLost as JobLost
     from featherweight.db import JobOwner as JobOwner
     from featherweight.db import JobRecord as JobRecord
     from featherweight.db import JobRow as JobRow
+    from featherweight.db import MetadataStore as MetadataStore
     from featherweight.db import StuckReason as StuckReason
     from featherweight.db import default_db_path as default_db_path
     from featherweight.errors import AttachmentLimitError as AttachmentLimitError
@@ -191,7 +191,7 @@ if TYPE_CHECKING:  # for editors and type checkers: the same names, imported
     from featherweight.observers import ToolCallEnd as ToolCallEnd
     from featherweight.observers import ToolCallStart as ToolCallStart
     from featherweight.otel import OTelObserver as OTelObserver
-    from featherweight.postgres import PostgresDatabase as PostgresDatabase
+    from featherweight.postgres import PostgresMetadataStore as PostgresMetadataStore
     from featherweight.queue import Delivery as Delivery
     from featherweight.queue import JobMessage as JobMessage
     from featherweight.queue import JobQueue as JobQueue
@@ -201,7 +201,7 @@ if TYPE_CHECKING:  # for editors and type checkers: the same names, imported
     from featherweight.results import SqliteResultStore as SqliteResultStore
     from featherweight.runner import AgentRunner as AgentRunner
     from featherweight.skills import Skill as Skill
-    from featherweight.sqlite import SqliteDatabase as SqliteDatabase
+    from featherweight.sqlite import SqliteMetadataStore as SqliteMetadataStore
     from featherweight.streaming import ChatInput as ChatInput
     from featherweight.streaming import StreamingAgent as StreamingAgent
     from featherweight.streaming import StreamingRun as StreamingRun

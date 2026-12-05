@@ -11,7 +11,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel
 
-from featherweight import AgentRunner, JobContext, OTelObserver, SqliteDatabase, job, run_job
+from featherweight import AgentRunner, JobContext, OTelObserver, SqliteMetadataStore, job, run_job
 
 exporter = InMemorySpanExporter()
 provider = TracerProvider()
@@ -36,8 +36,10 @@ async def summarise_file(ctx: JobContext, input: ReportFile) -> Summary:
 
 
 async def main(path: str = "reports/01-checkout-outage.txt") -> None:
-    async with SqliteDatabase(":memory:") as db:
-        runner = AgentRunner(db, observers=[OTelObserver()])  # content stays off: capture_content=True turns it on
+    async with SqliteMetadataStore(":memory:") as metadata_store:
+        runner = AgentRunner(
+            metadata_store, observers=[OTelObserver()]
+        )  # content stays off: capture_content=True turns it on
         await run_job(runner, summarise_file, ReportFile(path=path))
     depth: dict[int, int] = {}
     for span in sorted(exporter.get_finished_spans(), key=lambda s: s.start_time or 0):

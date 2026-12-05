@@ -8,14 +8,14 @@ import pytest
 from fakes import Echo, EchoInput, Reactive, runner_with, settings, structured_reply
 from pydantic import BaseModel
 
-from featherweight.db import Database
+from featherweight.db import MetadataStore
 from featherweight.events import wait_for_job
 from featherweight.fingerprint import error_fields, input_hash
 from featherweight.jobs import Job, JobContext
 from featherweight.models import Status
 from featherweight.queue import JobMessage, JobQueue, SqliteQueue
 from featherweight.results import ResultKey, SqliteResultStore
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 from featherweight.testing import MemoryQueue, MemoryResultStore
 from featherweight.worker import JobWorker
 
@@ -96,7 +96,7 @@ def fresh_gate():
     GATE = Gate()
 
 
-async def submit(db: Database, queue: JobQueue, job: type[Job], text: str = "hi") -> str:
+async def submit(db: MetadataStore, queue: JobQueue, job: type[Job], text: str = "hi") -> str:
     """What the client does (it is built elsewhere): create the job row, and put the message on the queue."""
     job_input = In(text=text)
     job_id = await db.create_job(job.name, job_hash=job.job_hash(), input_hash=input_hash(job_input))
@@ -336,7 +336,7 @@ async def test_cancel_in_the_same_process_cancels_the_running_job_at_once(db, qu
 
 async def test_cancel_from_another_process_is_found_by_the_poll(tmp_path):
     path = tmp_path / "shared.db"
-    async with SqliteDatabase(path) as worker_db, SqliteDatabase(path) as client_db:
+    async with SqliteMetadataStore(path) as worker_db, SqliteMetadataStore(path) as client_db:
         queue = SqliteQueue(worker_db)
         job_id = await submit(worker_db, queue, Slow)
         async with Running(make(worker_db, queue, [Slow])):

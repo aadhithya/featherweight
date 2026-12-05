@@ -8,7 +8,15 @@ from contextlib import aclosing
 
 from langchain_core.messages import BaseMessage, HumanMessage
 
-from featherweight import AgentRunner, ChatInput, Claude, ModelSettings, SqliteDatabase, StreamingAgent, default_db_path
+from featherweight import (
+    AgentRunner,
+    ChatInput,
+    Claude,
+    ModelSettings,
+    SqliteMetadataStore,
+    StreamingAgent,
+    default_db_path,
+)
 from featherweight.adapters import agui
 
 
@@ -35,7 +43,7 @@ async def answer(runner: AgentRunner, user_message: HumanMessage):
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         async for piece in answer(runner, HumanMessage("Where is my order?")):
             print(piece, end="")
 

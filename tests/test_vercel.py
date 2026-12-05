@@ -39,7 +39,7 @@ from featherweight.adapters.vercel import (
     to_agui_messages,
     translate,
 )
-from featherweight.db import Database
+from featherweight.db import MetadataStore
 from featherweight.model_settings import ModelSettings
 from featherweight.models import Status
 from featherweight.streaming import StreamingAgent
@@ -204,7 +204,7 @@ async def test_a_run_that_fails_ends_with_an_error_part_and_the_end_marker(db):
     assert out[-1]["type"] == "error" and "provider down" in out[-1]["errorText"]
 
 
-async def test_stopping_the_iteration_stops_the_run(db: Database):
+async def test_stopping_the_iteration_stops_the_run(db: MetadataStore):
     runner = runner_with(db, Streams(turns=[["a", "b", "c", "d"]], delay_s=0.02), max_concurrent=1)
     run = runner.stream(Chat, parse_request([user("hi")]))
     stream = encode(run)

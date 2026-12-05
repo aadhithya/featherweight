@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 
 from doclearn.models import DocumentTemplate, FactsSchema, LearnedTree
-from featherweight import Database
+from featherweight import MetadataStore
 from featherweight.db import new_id
 
 logger = logging.getLogger(__name__)
@@ -41,15 +41,15 @@ class LearnedDocument(BaseModel):
 
 
 class LearnedStore:
-    def __init__(self, db: Database):
-        self.db = db
+    def __init__(self, metadata_store: MetadataStore):
+        self.metadata_store = metadata_store
 
     @classmethod
-    async def open(cls, db: Database) -> "LearnedStore":
+    async def open(cls, metadata_store: MetadataStore) -> "LearnedStore":
         """Create the table if needed and return the store."""
-        await db.conn.executescript(SCHEMA)
-        await db.conn.commit()
-        return cls(db)
+        await metadata_store.conn.executescript(SCHEMA)
+        await metadata_store.conn.commit()
+        return cls(metadata_store)
 
     async def save(
         self,
@@ -61,7 +61,7 @@ class LearnedStore:
         job_id: str | None = None,
     ) -> str:
         learned_id = new_id()
-        await self.db.conn.execute(
+        await self.metadata_store.conn.execute(
             """INSERT INTO learned_documents (learned_id, job_id, category, template, tree, facts_schema, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
@@ -74,7 +74,7 @@ class LearnedStore:
                 datetime.now(UTC).isoformat(),
             ),
         )
-        await self.db.conn.commit()
+        await self.metadata_store.conn.commit()
         logger.info(
             "learned_saved learned_id=%s job_id=%s category=%s units=%d schema_fields=%d",
             learned_id,
@@ -86,13 +86,15 @@ class LearnedStore:
         return learned_id
 
     async def get(self, learned_id: str) -> LearnedDocument | None:
-        async with self.db.conn.execute("SELECT * FROM learned_documents WHERE learned_id = ?", (learned_id,)) as cur:
+        async with self.metadata_store.conn.execute(
+            "SELECT * FROM learned_documents WHERE learned_id = ?", (learned_id,)
+        ) as cur:
             row = await cur.fetchone()
         return self._to_model(row) if row else None
 
     async def latest(self, category: str) -> LearnedDocument | None:
         """The most recent learning result for a category."""
-        async with self.db.conn.execute(
+        async with self.metadata_store.conn.execute(
             "SELECT * FROM learned_documents WHERE category = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (category,),
         ) as cur:
@@ -104,7 +106,7 @@ class LearnedStore:
         sql, params = "SELECT * FROM learned_documents", []
         if category is not None:
             sql, params = sql + " WHERE category = ?", [category]
-        async with self.db.conn.execute(sql + " ORDER BY rowid", params) as cur:
+        async with self.metadata_store.conn.execute(sql + " ORDER BY rowid", params) as cur:
             rows = await cur.fetchall()
         return [self._to_model(row) for row in rows]
 

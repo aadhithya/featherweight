@@ -62,7 +62,7 @@ class HmacQueue(JobQueue):
 Check it like any queue, with the kit, and give the client and the worker the wrapper, with the same key:
 
 ```python
-# yours: db (the database), runner (an AgentRunner) and key (a secret from your vault)
+# yours: metadata_store (an open MetadataStore), runner (an AgentRunner) and key (a secret from your vault)
 from featherweight import JobClient, JobWorker, testing
 from featherweight.queue import SqliteQueue
 from featherweight.testing import MemoryQueue
@@ -72,8 +72,8 @@ await testing.check_queue(
     lambda lease: HmacQueue(MemoryQueue(lease=lease, nack_delay=0.1), key=b"a secret from your vault")
 )
 
-queue = HmacQueue(SqliteQueue(db), key)
-client, worker = JobClient(db, queue), JobWorker(db, queue, runner, jobs=[...])
+queue = HmacQueue(SqliteQueue(metadata_store), key)
+client, worker = JobClient(metadata_store, queue), JobWorker(metadata_store, queue, runner, jobs=[...])
 ```
 
 <!-- skill:omit -->

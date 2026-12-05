@@ -65,9 +65,9 @@ class Teacher(BaseModel):
 The application declares the type once, where the framework needs it to check and to rebuild the identity:
 
 ```python
-runner = AgentRunner(db, identity_type=Teacher)
-worker = JobWorker(db, queue, runner, jobs=[...], identity_type=Teacher)
-client = JobClient(db, queue, results, identity_type=Teacher)  # optional
+runner = AgentRunner(metadata_store, identity_type=Teacher)
+worker = JobWorker(metadata_store, queue, runner, jobs=[...], identity_type=Teacher)
+client = JobClient(metadata_store, queue, results, identity_type=Teacher)  # optional
 
 result = await runner.run(Summarise, summarise_input, identity=teacher)
 ```
@@ -252,13 +252,13 @@ The identity cases of `Skill.aread` are in [skills](skills.md#tests), and those 
 - **Never:** the hash of an agent does not change with it; it is not in the prompt, the log, the run log or a span.
 - **Inheritance:** a launched agent and an in-process background job have it; a background job submitted to a worker carries it.
 - **A job is for one identity:** a second run of a job for another identity raises before the model is called and writes nothing, for `run`, `run_many` (also with no inputs) and `stream`; the same identity twice is fine; none then an identity
-  and the reverse are refused; a run in no job is not checked, in a group or not; a resume under another identity is a new job and works; the `Database` kit on sqlite and Postgres.
+  and the reverse are refused; a run in no job is not checked, in a group or not; a resume under another identity is a new job and works; the `MetadataStore` kit on sqlite and Postgres.
 - **Excluded fields:** one with no default is refused when the runner, the worker and the client are built (for a model, and for a member of a union); a tool sees the value in a process and the default on a worker.
 - **The kind:** a union of two models with the same fields is rebuilt as the model that was sent, in both orders of the union; a single declared type refuses the data of another model; a kind that the type does not have, and an
   identity with no kind, fail the job; two members with one class name are refused when built; the worker's type is checked against its runner's (accepted and refused cases).
 - **The queue:** `check_queue` against `SqliteQueue` and `MemoryQueue` (a queue that drops a field fails it); a job submitted with an identity whose tool reads it on a worker; a
   message without an identity for a worker that requires one, and a message that does not validate, fail the job and are not run.
-- **Resume:** the same identity reuses, another one reruns, `NULL` matches only `NULL`; a job that failed on a worker and is resumed on a worker, and a takeover, reuse a step of the same identity only; the hash is the same in a process and on a worker, two models with the same data have two hashes, and a field marked `exclude=True` is not in it; the `Database`
+- **Resume:** the same identity reuses, another one reruns, `NULL` matches only `NULL`; a job that failed on a worker and is resumed on a worker, and a takeover, reuse a step of the same identity only; the hash is the same in a process and on a worker, two models with the same data have two hashes, and a field marked `exclude=True` is not in it; the `MetadataStore`
   kit on sqlite and Postgres.
 
 ## The work

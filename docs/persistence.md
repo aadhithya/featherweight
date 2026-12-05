@@ -10,10 +10,10 @@ data has to be kept for a feature ([resuming a job](jobs.md#resuming-a-job)), yo
 
 - [What the run log holds](#what-the-run-log-holds)
 - [A result store of your own](#a-result-store-of-your-own)
-- [Choosing a database](#choosing-a-database)
+- [Choosing a metadata store](#choosing-a-metadata-store)
 - [The connection pool of Postgres](#the-connection-pool-of-postgres)
 - [Migrations](#migrations)
-- [Adding another database](#adding-another-database)
+- [Adding another metadata store](#adding-another-metadata-store)
 - [Tenants](#tenants)
 
 ## What the run log holds
@@ -69,7 +69,7 @@ has `trigger_source`, `trigger_id` and `scheduled_for`, stored as you gave them.
 sqlite3 featherweight.db "select agent_name, attempt, status, depth, error_type from attempts where job_id = '<job id>' order by seq"
 ```
 
-`db.list_attempts` filters by `job_id`, `run_id` and `group_id`, and `db.list_jobs(group_id=...)` lists the [background jobs of a group](background-jobs.md#the-jobs-a-chat-or-a-pipeline-started).
+`metadata_store.list_attempts` filters by `job_id`, `run_id` and `group_id`, and `metadata_store.list_jobs(group_id=...)` lists the [background jobs of a group](background-jobs.md#the-jobs-a-chat-or-a-pipeline-started).
 
 A failed pipeline can be diagnosed from those rows (which step failed, and with what kind of error), and resumed from them
 ([resuming a job](jobs.md#resuming-a-job)). To see what went in and out of a step, use the logs, or keep the content yourself.
@@ -97,14 +97,14 @@ await testing.check_result_store(lambda: FileResultStore(folder))  # raises Asse
 `testing.MemoryResultStore` is the smallest, for tests. There is no Postgres result store: how results are kept in a
 deployment is for you to decide.
 
-## Choosing a database
+## Choosing a metadata store
 
-`Database` is an abstract class, and choosing one is a line of code; the runner does not change:
+`MetadataStore` is an abstract class, and choosing one is a line of code; the runner does not change:
 
 ```python
-db = SqliteDatabase("featherweight.db")  # local development
-db = PostgresDatabase("postgresql://...", schema="featherweight")  # deployment
-runner = AgentRunner(db)
+metadata_store = SqliteMetadataStore("featherweight.db")  # local development
+metadata_store = PostgresMetadataStore("postgresql://...", schema="featherweight")  # deployment
+runner = AgentRunner(metadata_store)
 ```
 
 - **sqlite** is for local development. Its tables are made by numbered migrations when you connect, and a database from before
@@ -112,17 +112,17 @@ runner = AgentRunner(db)
 - **Postgres** (`pip install 'featherweight[postgres]'`, `psycopg` 3) is the deployment choice. It uses native types
   (`timestamptz`, `jsonb`) and keeps its tables in their own schema, so they never collide with your application's. It has no
   default result store: pass `results=`. To try it, `docker compose up -d postgres` starts one (`postgresql://postgres:postgres@localhost:5432/postgres`),
-  and `make test` runs the tests of `PostgresDatabase` against it.
+  and `make test` runs the tests of `PostgresMetadataStore` against it.
 
 Rows come back as Pydantic models (`JobRow`, `AttemptRow`) with timezone-aware `datetime`s, whichever database it is.
 
 ## The connection pool of Postgres
 
-A `PostgresDatabase` keeps a pool of connections ([`psycopg_pool`](https://www.psycopg.org/psycopg3/docs/advanced/pool.html), which the
+A `PostgresMetadataStore` keeps a pool of connections ([`psycopg_pool`](https://www.psycopg.org/psycopg3/docs/advanced/pool.html), which the
 `postgres` extra installs), and each call takes one of its own, so that the calls of a worker that runs several jobs do not share a transaction.
 
 ```python
-db = PostgresDatabase("postgresql://...", pool_size=10)  # else FTW_PG_POOL_SIZE, else 5
+metadata_store = PostgresMetadataStore("postgresql://...", pool_size=10)  # else FTW_PG_POOL_SIZE, else 5
 ```
 
 - **Up to 5 server connections a process,** 1 kept when idle. Count them against the server's limit: every process that uses the database
@@ -133,14 +133,14 @@ db = PostgresDatabase("postgresql://...", pool_size=10)  # else FTW_PG_POOL_SIZE
   more logs the warning `db_pool_wait`: the pool is too small for the process, or Postgres is slow. A pool that stays full for most of a job's lease
   can delay a worker's heartbeat, and the job is then taken over.
 - **A network that goes silent** is for the settings of your connection string (keepalives and timeouts).
-- **There is no `db.conn`.** For queries of your own, open a connection of your own with `psycopg`.
+- **There is no `metadata_store.conn`.** For queries of your own, open a connection of your own with `psycopg`.
 
 ## Migrations
 
 The tables are made by **numbered migrations**, written by hand for each dialect (`featherweight/migrations.py`): a version, a name, and the SQL
 for sqlite and for Postgres.
 
-- **They run when you connect.** `async with SqliteDatabase(...)` or `async with PostgresDatabase(...)` applies every migration that is not
+- **They run when you connect.** `async with SqliteMetadataStore(...)` or `async with PostgresMetadataStore(...)` applies every migration that is not
   applied yet, in order, in whichever process connects. There is no separate command and no CLI, and a connection cannot skip them.
 - **They are recorded.** Each applied migration is a row in the `schema_migrations` table (`version`, `name`, `applied_at`), so a later connect
   skips it. Each one runs in a transaction: a failing migration leaves nothing behind.
@@ -156,12 +156,12 @@ for sqlite and for Postgres.
 
 The rules and the reasons are in the [spec](specs/persistence.md#migrations).
 
-## Adding another database
+## Adding another metadata store
 
-Implement `Database` (write every abstract method) and run the conformance kit against it:
+Implement `MetadataStore` (write every abstract method) and run the conformance kit against it:
 
 ```python
-await testing.check_database(lambda: MyDatabase(...))  # an unopened database; the kit opens and closes it
+await testing.check_metadata_store(lambda: MyMetadataStore(...))  # an unopened database; the kit opens and closes it
 ```
 
 The methods include those of a [trigger](specs/submitted-jobs.md#what-changes), and the worker needs them even if you never call `trigger`, the two

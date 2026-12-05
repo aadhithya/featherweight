@@ -4,7 +4,7 @@ Status: implemented, including [several workers](#several-workers) ([epic #103](
 its own issue (listed [at the end](#the-work)). When a part is built, this page says so, and the guide `docs/submitted-jobs.md`
 shows how to use it. The [`jobs_lookup` fallback](#jobs-that-are-not-declared-in-code) is implemented too ([#199](https://github.com/aadhithya/featherweight/issues/199), in epic [#190](https://github.com/aadhithya/featherweight/issues/190)).
 
-It builds on [the persistence spec](persistence.md) (the `Database`, the result store, the rule that featherweight keeps no
+It builds on [the persistence spec](persistence.md) (the `MetadataStore`, the result store, the rule that featherweight keeps no
 data). It changes [jobs](jobs.md) (the job columns, the `CANCELLED` status, the job events),
 [the runner](runner.md) (a job context runs agents in the job) and [agents](agents.md) (jobs).
 
@@ -85,7 +85,7 @@ Decided on 2026-12-05, built in [#322](https://github.com/aadhithya/featherweigh
 | `job_id`, `identity` | The job's id, and who it is for |
 | `run(...)`, `run_many(...)` | A run in this job, with its identity |
 | `stream(agent, chat_input)` | A streaming run in this job, with its identity. As any streaming run, it is not reused by a resume |
-| `db` | The runner's `Database`. A property: it cannot be replaced |
+| `metadata_store` | The runner's `MetadataStore`. A property: it cannot be replaced |
 | `results` | The runner's `ResultStore`, or `None`. A property too |
 | `cancel(run_id)` | `runner.cancel`, as it is: it stops any streaming run of the runner with that id, of this job or not |
 | `background_message(job_id)` | `runner.background_message`, as it is |
@@ -106,7 +106,7 @@ inside its job.** `run`, `run_many` and `stream` of a context raise `RuntimeErro
 What the job starts is inside it: its tasks (`asyncio.create_task`, `gather`) and `asyncio.to_thread` carry the variable. Code that does not carry it is refused, such as a thread the application starts
 itself, or a long-lived task made before the job that calls `ctx.run` on its behalf. Accepted: the other mistake is silent, and can act as the wrong user.
 
-`stream` checks at the call and again when its loop starts. `db`, `results`, `cancel` and `background_message` are not guarded: they start no run, so nothing is filed under a job. A run that is already
+`stream` checks at the call and again when its loop starts. `metadata_store`, `results`, `cancel` and `background_message` are not guarded: they start no run, so nothing is filed under a job. A run that is already
 in progress when the job ends carries on. A context that was built by hand, as in a test, was made for no execution: it works, and is refused only inside a running job that is not its own.
 
 ## The queue
@@ -149,8 +149,8 @@ what real brokers already have (SQS's visibility timeout, `ChangeMessageVisibili
 over one is thin. How many redeliveries are allowed is the queue's business. `featherweight.testing.check_queue(make_queue)` runs the contract against any queue; `make_queue(lease)` makes a fresh queue with that lease in seconds, and the kit uses a short one to see a message come back.
 
 **What we ship:**
-- **`SqliteQueue(db)`**: a `job_queue` table in the run log's sqlite file, for local development, and our only product
-  implementation. A message is claimed atomically, `ack` deletes the row, `nack` gives it back, to be delivered again after a delay (`FTW_QUEUE_NACK_DELAY`, 30 seconds). With the lease (`FTW_QUEUE_LEASE`, 60 seconds, and `FTW_QUEUE_MAX_DELIVERIES`, 3: [configuration](configuration.md)): `SqliteQueue(db)`; a message whose lease ends is delivered again (`ready` or `claimed` with an expired lease, in the order it went in), and one that was delivered `FTW_QUEUE_MAX_DELIVERIES` times and whose lease ends again is marked `dead`, kept in the table for inspection, and logged (`queue_message_dead`). Its job is then failed (`DeadLettered`, [#106](https://github.com/aadhithya/featherweight/issues/106)). A delivery's token names its claim (`<seq>:<delivery count>`), so that a stale `ack`, `nack` or `extend` cannot touch a message that was delivered again. **Every delivery counts** against `max_deliveries`, however the message came back (a `nack`, a shutdown's included, or a lease that ended): a `nack` of the last allowed delivery marks it `dead` too. The payload is in the table
+- **`SqliteQueue(metadata_store)`**: a `job_queue` table in the run log's sqlite file, for local development, and our only product
+  implementation. A message is claimed atomically, `ack` deletes the row, `nack` gives it back, to be delivered again after a delay (`FTW_QUEUE_NACK_DELAY`, 30 seconds). With the lease (`FTW_QUEUE_LEASE`, 60 seconds, and `FTW_QUEUE_MAX_DELIVERIES`, 3: [configuration](configuration.md)): `SqliteQueue(metadata_store)`; a message whose lease ends is delivered again (`ready` or `claimed` with an expired lease, in the order it went in), and one that was delivered `FTW_QUEUE_MAX_DELIVERIES` times and whose lease ends again is marked `dead`, kept in the table for inspection, and logged (`queue_message_dead`). Its job is then failed (`DeadLettered`, [#106](https://github.com/aadhithya/featherweight/issues/106)). A delivery's token names its claim (`<seq>:<delivery count>`), so that a stale `ack`, `nack` or `extend` cannot touch a message that was delivered again. **Every delivery counts** against `max_deliveries`, however the message came back (a `nack`, a shutdown's included, or a lease that ended): a `nack` of the last allowed delivery marks it `dead` too. The payload is in the table
   until it is acknowledged, on the same terms as the sqlite result store: sqlite is for local development.
 - **`MemoryQueue(lease=60, nack_delay=30)`**, in `featherweight.testing`, for tests: the same lease and `nack` semantics (pass very short ones in a test), and no limit on redeliveries.
 
@@ -220,13 +220,13 @@ counted, so a job interrupted by three shutdowns is failed. `check_queue` waits 
   ends. Acknowledged then, nothing would take the job over, and it would stay `RUNNING`. Each time it comes back is a delivery, which a queue with a limit counts.
 - **One way to give up a job that did not finish,** for a shutdown and for an unexpected error alike: put the job back to `INIT`, then `nack`. It runs again after the queue's pause, with no lease to wait for. Only the worker that owns the job puts it back. If the database does not let the job be put back, the message is left alone, and the first rule recovers it (the attempts of that execution are still closed, as it is over: the write may have gone through and only its answer been lost).
   The write of a job's final status is retried first ([jobs](jobs.md#running-a-job-class), #299): the job is given back only if every try fails.
-  This includes an error of the run log (`Database`) while the job runs: it is not the job's failure. The runner lets such an error out, and does not return it as a failed run. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
+  This includes an error of the run log (`MetadataStore`) while the job runs: it is not the job's failure. The runner lets such an error out, and does not return it as a failed run. A result store that fails to keep the job's result still fails the job ([the worker](#the-worker)).
 
-**How a run log error is told from the job's own** ([#298](https://github.com/aadhithya/featherweight/issues/298)). featherweight **marks the exception** that comes out of a call of its own to the `Database`
-while a job or a run goes on, and the worker looks for the mark: on the exception, on what it was raised `from`, and in an exception group. The exception keeps its type and its text, and nothing new is asked of a `Database`.
-Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or a job's `except`, would no longer see the database's error), and a new exception that every `Database` has to raise.
+**How a run log error is told from the job's own** ([#298](https://github.com/aadhithya/featherweight/issues/298)). featherweight **marks the exception** that comes out of a call of its own to the `MetadataStore`
+while a job or a run goes on, and the worker looks for the mark: on the exception, on what it was raised `from`, and in an exception group. The exception keeps its type and its text, and nothing new is asked of a `MetadataStore`.
+Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or a job's `except`, would no longer see the database's error), and a new exception that every `MetadataStore` has to raise.
 
-- `LookupError`, `ValueError` and `JobLost` are not marked: they are answers of the `Database` contract (no such job, a job that cannot be resumed), and the job fails as before.
+- `LookupError`, `ValueError` and `JobLost` are not marked: they are answers of the `MetadataStore` contract (no such job, a job that cannot be resumed), and the job fails as before.
 - **Only our calls.** An error of a call that the job's own code makes to a database (the run log included) is the job's.
 - **What the job's code does with it counts.** One that it lets out, or raises another exception `from`, is the run log's. One that it catches is dealt with: what the job returns or raises afterwards is its own.
 - Where the runner already goes on after such an error, it still does: `start_background` tells the model, and a result that could not be kept for a resume is logged.
@@ -235,8 +235,8 @@ Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or 
 
 **Also** (built, [#298](https://github.com/aadhithya/featherweight/issues/298)):
 - **Attempts of a lost execution are closed.** An attempt that was never finished is finished as `CANCELLED` by the worker that gives the job
-  back after an error, by the worker that takes the job over, and by whatever fails the job when the queue gave up (`client.fail`, or `SqliteQueue` itself), with the operations `Database` already has (`list_attempts`, `finish_attempt`): nothing new is asked of a
-  `Database`. If that fails, it is logged and the job goes on. There is no sweeper. A worker closes the attempts of its own execution and earlier ones, never of a later one.
+  back after an error, by the worker that takes the job over, and by whatever fails the job when the queue gave up (`client.fail`, or `SqliteQueue` itself), with the operations `MetadataStore` already has (`list_attempts`, `finish_attempt`): nothing new is asked of a
+  `MetadataStore`. If that fails, it is logged and the job goes on. There is no sweeper. A worker closes the attempts of its own execution and earlier ones, never of a later one.
 - **A takeover honours a cancel request.** After it takes a job over, and before it runs it, the worker reads `cancel_requested`: if it is set, the job is
   marked `CANCELLED`, not run, and its message is acknowledged.
 - **A job's task is cancelled once.** Nothing (the cancel poll, `worker.cancel`, a shutdown) cancels a task again while it writes its end: a second cancel would cut off the write, and leave the job or an attempt
@@ -250,11 +250,11 @@ Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or 
 
 ## The client
 
-`JobClient(db, queue, results, observers=[...], identity_type=None)` submits and follows jobs, from any process. The observers are heard when a message is about to be sent (`submit` and [`trigger`](#triggers)) and nowhere else: each can return a
+`JobClient(metadata_store, queue, results, observers=[...], identity_type=None)` submits and follows jobs, from any process. The observers are heard when a message is about to be sent (`submit` and [`trigger`](#triggers)) and nowhere else: each can return a
 carrier (the trace context) that travels in the message ([the queue](#the-queue)), and an observer that raises changes nothing.
 
 ```python
-client = JobClient(db, queue, results)
+client = JobClient(metadata_store, queue, results)
 job_id = await client.submit(Summarise, SummariseInput(url="https://..."))
 async for event in client.events(job_id):
     ...  # queued, running, succeeded
@@ -281,7 +281,7 @@ finished steps exactly as `run_job(..., resume_from=...)` does. Nothing resumes 
 
 ## The worker
 
-`JobWorker(db, queue, runner, jobs, results, concurrency, jobs_lookup=None, identity_type=None)` is the process that runs jobs. It holds no state of its own: it is the
+`JobWorker(metadata_store, queue, runner, jobs, results, concurrency, jobs_lookup=None, identity_type=None)` is the process that runs jobs. It holds no state of its own: it is the
 database, the queue and the user's store. `jobs` are the jobs declared in code; `jobs_lookup` is an optional fallback for jobs that are not
 ([below](#jobs-that-are-not-declared-in-code)).
 
@@ -317,7 +317,7 @@ built into classes when they are needed, has jobs that a worker could not have b
 async def jobs_lookup(name: str, job_hash: str | None, identity: Any | None) -> type[Job] | type[AgentBase] | None: ...
 
 
-worker = JobWorker(db, queue, runner, jobs=[Summarise], jobs_lookup=jobs_lookup)
+worker = JobWorker(metadata_store, queue, runner, jobs=[Summarise], jobs_lookup=jobs_lookup)
 ```
 
 - **It is a fallback.** The worker looks the job name up in `jobs` first. If `jobs` has the name, `jobs_lookup` is **not called**, so
@@ -372,7 +372,7 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   (**one `UPDATE`, in place, no new rows**) and the queue lease of each of their messages (`extend`). It proves that the worker is alive,
   and not that a job makes progress: that is the timeout.
 - **Takeover** (built, [#106](https://github.com/aadhithya/featherweight/issues/106)). A message comes back after its lease ended and reaches a worker. If the job is `RUNNING` and its lease has expired, the
-  worker takes it over with one compare-and-set (`Database.take_over_job`): the job goes back to `INIT` (a `lost` event), and at once
+  worker takes it over with one compare-and-set (`MetadataStore.take_over_job`): the job goes back to `INIT` (a `lost` event), and at once
   to `RUNNING` with the new owner and `executions` higher by one (a `running` event), in one transaction. The worker then closes the attempts that were left, and does not run a job whose cancel was requested ([the worker's two rules](#nack-gives-the-message-back), #298). If the lease has not
   expired (a duplicate delivery of a job that is alive, or a dead worker's message that came back early), the worker leaves the job and the message alone; so it does for a
   message for a job that **this worker** is running (its heartbeat can still renew a lease that merely expired, because renewing needs only the
@@ -387,7 +387,7 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   nothing is copied forward. A job that is not resumable kept no results, and a takeover reruns it from the start.
 - **The owner is checked on every write** (built, #105). The writes of a running job (renewing the lease, the final status and its event) are conditional on
   `worker_id` and `executions` being the worker's own, and on the job being `RUNNING`, in the same statement (`set_job_status(..., owner=JobOwner(...))`;
-  `Database.owns_job` is the cheap read for the check before a result is written). A worker that was stalled and wakes up after a takeover finds
+  `MetadataStore.owns_job` is the cheap read for the check before a result is written). A worker that was stalled and wakes up after a takeover finds
   that its write changes no row, which is how it learns that it lost the job. There is no token and no timer in it: the database
   decides, and the stalled worker's clock does not matter.
 - **A lost job** (built, #105) is dropped quietly: the worker cancels the task at once (so that it stops spending), writes nothing to the job,
@@ -409,7 +409,7 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 
 ## Cancelling
 
-- **A queued job** (`INIT`): `cancel` marks it `CANCELLED` (a `cancelled` event), in **one atomic step that succeeds only if the job is still `INIT`** (`Database.cancel_queued_job`). The worker takes a job with the matching step (`Database.start_job`: `RUNNING` only if still `INIT` and no one asked to cancel it). The two cannot both succeed, so a job is never cancelled and run at once. A cancel that loses falls through to a running job's flag. Its message stays on the queue, because brokers
+- **A queued job** (`INIT`): `cancel` marks it `CANCELLED` (a `cancelled` event), in **one atomic step that succeeds only if the job is still `INIT`** (`MetadataStore.cancel_queued_job`). The worker takes a job with the matching step (`MetadataStore.start_job`: `RUNNING` only if still `INIT` and no one asked to cancel it). The two cannot both succeed, so a job is never cancelled and run at once. A cancel that loses falls through to a running job's flag. Its message stays on the queue, because brokers
   cannot remove by id; the worker sees the status when the message arrives, acknowledges it and skips it.
 - **A running job:** `cancel` sets `cancel_requested` (a `cancel_requested` event). Inside the worker each running job is an asyncio
   task, so cancelling it is `task.cancel()`, which is event-driven. **In the same process**, `worker.cancel(job_id)` does it at once.
@@ -481,7 +481,7 @@ Known, and unchanged by this: if a queue accepts a `submit` message and still ra
   The database enforces it, so two processes that report one event at once make one job.
 - **One unique index, which reads an empty `scheduled_for` as a fixed value** (a plain unique constraint treats each `NULL` as different, so one email could make two jobs). The column stays empty: empty means "not a scheduled run".
   Not taken: two partial indexes; a placeholder date stored in the column, which would look like a real time; and defaulting to "now", which would differ on every call and block nothing. When an event first arrived is the job's `created_at`.
-  The `Database` conformance kit checks two calls at once without a `scheduled_for`.
+  The `MetadataStore` conformance kit checks two calls at once without a `scheduled_for`.
 - The job name is part of it, so one event can start different jobs, each once.
 - featherweight compares these values and understands none of them. **Choosing them is the application's.** `source` is required, and it must tell apart whatever must not share a job:
   with plain `gmail`, two users whose messages have the same id share one job, and the second gets none. A user or connection id in `source` keeps them apart. The guide must say this.
@@ -520,7 +520,7 @@ of the trigger is queued.
 2. Send the message. The row is updated first so that a fast worker does not compare it with the old hash. If the send fails, the job stays `INIT` and the caller gets the error.
 3. Set `queued_at` as below. If nothing is updated, the call still returns the `job_id`.
 
-For a new job, step 1 is creating the row. **No lock is held across these steps:** each is a conditional update. A lock was considered, to stop two calls colliding, and not taken. A lock would have to cover the send, a network call: SQLite locks the whole database, a Database of ours uses one
+For a new job, step 1 is creating the row. **No lock is held across these steps:** each is a conditional update. A lock was considered, to stop two calls colliding, and not taken. A lock would have to cover the send, a network call: SQLite locks the whole database, a `MetadataStore` of ours uses one
 connection in a process, and a mark on the row would need an expiry for a caller that dies. A lock would not remove the crash cases either.
 
 **A call sets `queued_at` only if the job's `input_hash` is still the hash of the input it sent**, in one statement (the check and the update together), and only if `queued_at` is still empty, so that the first confirmation stays. Otherwise a call whose input another call has replaced would mark the job queued
@@ -591,9 +591,9 @@ could not cover a process that dies; it can be added later without breaking an o
 
 ### What changes
 
-The `jobs` table has `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, with a migration; [persistence](persistence.md#the-schema) owns the schema. The `Database` abstract class and its conformance kit
-changed, so a `Database` of a user's own must change too, even one whose application never calls `trigger`: the worker relies on the fourth operation. The migration guide says so. The operations, each covered by the conformance kit
-([their methods](persistence.md#the-database)):
+The `jobs` table has `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`, with a migration; [persistence](persistence.md#the-schema) owns the schema. The `MetadataStore` abstract class and its conformance kit
+changed, so a `MetadataStore` of a user's own must change too, even one whose application never calls `trigger`: the worker relies on the fourth operation. The migration guide says so. The operations, each covered by the conformance kit
+([their methods](persistence.md#the-metadata-store)):
 
 1. **Create or find** (`create_or_find_job`): create the job for a trigger, or return the one that exists, safely when two calls arrive at once.
 2. **Update a job that is not queued** (`update_unqueued_job`): only if it is still `INIT` with `queued_at` empty.
@@ -676,7 +676,7 @@ stalled has its writes refused.
 
 ### What the database does
 
-Two new `Database` methods, so a database of your own must add them ([persistence](persistence.md#the-database)):
+Two new `MetadataStore` methods, so a database of your own must add them ([persistence](persistence.md#the-metadata-store)):
 
 - `list_stuck_jobs(older_than, limit)`: the jobs of [the table above](#what-is-stuck), each as `(JobRow, StuckReason, stuck_before)`: its row, its reason and the time it was measured against. Where the database has a
   clock, it decides, as for a lease.
@@ -689,13 +689,13 @@ on Postgres the age of a `NOT_CONFIRMED_QUEUED` job is the database's clock agai
 **Why not `fail_queued_job`.** It ends any `INIT` job, queued or not. A job that was queued after the listing, or taken over and put back, would be failed while it is
 fine.
 
-`testing.check_database` covers both, a takeover at the same time as a fail among its cases.
+`testing.check_metadata_store` covers both, a takeover at the same time as a fail among its cases.
 
 ### Known limits
 
 - **`NOT_CONFIRMED_QUEUED` does not mean that no message exists.** If `submit` sends and then cannot write `queued_at`, or a job was queued by 0.2, which wrote none,
   a job that is waiting on the queue is listed, and failing it drops its message.
-- **A job that was created in your database and never submitted or started** (`db.create_job`, or a process that died before `run_job` started it) is listed too: nothing
+- **A job that was created in your database and never submitted or started** (`metadata_store.create_job`, or a process that died before `run_job` started it) is listed too: nothing
   sets it apart.
 - **A send that is slower than your limit** counts as stuck. Choose a limit well above the time that a send can take.
 - **Do not call `trigger` for a job while you fail it.** The fail can win while the message is on its way, and the message is then dropped.
@@ -724,7 +724,7 @@ class JobEvent(BaseModel):  # frozen
 **The database writes the event in the same transaction as the status change** (the outbox pattern), not the worker after it: a crash
 cannot leave a change without its event, and every change makes exactly one event whoever makes it. `insert_job` writes `queued`,
 `set_job_status` writes the event of the new status, and `request_job_cancel(job_id)` sets the flag and writes `cancel_requested`.
-`list_job_events(job_id, after, limit)` reads them, and `poll_job_events(job_ids, after)` reads those of several jobs in one query (what the one reader asks for). These are methods of the `Database` abstract class, and its conformance kit covers them. `insert_job` writes `queued`, and a job going back to `INIT` writes `queued` again. After the commit the database **publishes** the event to the listeners in its own process.
+`list_job_events(job_id, after, limit)` reads them, and `poll_job_events(job_ids, after)` reads those of several jobs in one query (what the one reader asks for). These are methods of the `MetadataStore` abstract class, and its conformance kit covers them. `insert_job` writes `queued`, and a job going back to `INIT` writes `queued` again. After the commit the database **publishes** the event to the listeners in its own process.
 
 **`client.events(job_id, after=0)`** is an async stream: it replays the stored events after a sequence number, then goes live, and
 ends after a final event. A listener that starts late misses nothing, and one that reconnects resumes from its last `seq`.
@@ -734,7 +734,7 @@ in `seq` order. It is not handed to the streams directly, because it could then 
 the stream would drop.
 `wait` reads the status and, if the job is not final, consumes the stream, so there is no gap between checking and listening.
 
-**How it is delivered.** **One reader task for each `Database` object** reads the events table, with one query for every open stream, and fans out
+**How it is delivered.** **One reader task for each `MetadataStore` object** reads the events table, with one query for every open stream, and fans out
 to them: a hundred open connections cost one query. In the same process the database wakes it when the transaction commits, so it reads at once,
 without waiting out its delay. Two reads are at least 10 ms apart, so a burst of commits is taken together and does not cost a read each. For events
 of other processes it polls, with a growing delay. A read that fails is tried again after the delay, or at the next wake. The polling is inside the library, in one place.
@@ -782,7 +782,7 @@ stream, no stream of all jobs.
 
 ## Later
 
-- **An event channel as an abstract class,** like `Database`: Postgres `LISTEN/NOTIFY`, Redis pub/sub or a cloud broker would remove
+- **An event channel as an abstract class,** like `MetadataStore`: Postgres `LISTEN/NOTIFY`, Redis pub/sub or a cloud broker would remove
   the polling across processes. Pub/sub is vendor-specific and not available everywhere, so we do not write one per vendor now.
   If it is wanted, it is one abstract class behind the same `events()`, with a conformance kit.
 - **A worker-level limit on redeliveries:** the queue's business, so there is none.
@@ -819,12 +819,12 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 - **A message of a trigger job** ([a second message](#a-second-message)): two messages for one job, with equal and with different inputs, one after the other and at the same
   time, and one run; an outdated message changes nothing, whatever would have failed the job, and also when the job's input changes between the check and the step; a start,
   a takeover and each failure set `queued_at`; a job without a trigger is not checked.
-- **Stuck jobs** (built, #314, [test_stuck.py](../../tests/test_stuck.py), and the `Database` conformance kit): each reason, and its age on both sides of the limit; a waiting job, a job in your process and one put back to `INIT` are not listed; the flags; `limit` and the order;
+- **Stuck jobs** (built, #314, [test_stuck.py](../../tests/test_stuck.py), and the `MetadataStore` conformance kit): each reason, and its age on both sides of the limit; a waiting job, a job in your process and one put back to `INIT` are not listed; the flags; `limit` and the order;
   `fail_stuck` after the job was queued, taken over, put back or finished (left alone); a takeover at the same time as a fail, on sqlite and Postgres; the event, the error type, the attempts, and `trigger`
   afterwards.
 - **Events:** every status change makes exactly one event, whoever makes it; a late listener replays; the same-process wake-up; a
   writer and a reader on one file in two processes; one reader serving many streams; the stream ends at a final event; the SSE
-  format and `Last-Event-ID`; the `Database` conformance kit on sqlite and Postgres.
+  format and `Last-Event-ID`; the `MetadataStore` conformance kit on sqlite and Postgres.
 - **Several workers:** `check_queue` with a short lease (built, #104: a message comes back with a higher count, `extend` keeps it, an acknowledged one
   does not, a stale delivery changes nothing); `SqliteQueue` with `FTW_QUEUE_MAX_DELIVERIES` (dead, and its job `FAILED`); two workers, one killed mid-job: the other takes the job over,
   `executions` is 2 and the events read queued, running, lost, running, succeeded; a duplicate delivery of a live job is left alone; a stalled

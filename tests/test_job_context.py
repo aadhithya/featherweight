@@ -59,9 +59,9 @@ async def test_a_context_gives_the_database_and_the_results_and_not_the_runner(d
     runner = runner_with(db, Scripted(script=[]), results=results)
     ctx = JobContext(runner=runner, job_id="j")
 
-    assert ctx.db is db and ctx.results is results
+    assert ctx.metadata_store is db and ctx.results is results
     assert not hasattr(ctx, "runner") and not hasattr(ctx, "aclose")
-    for name in ("db", "results"):  # properties: they cannot be replaced
+    for name in ("metadata_store", "results"):  # properties: they cannot be replaced
         with pytest.raises((AttributeError, ValueError)):
             setattr(ctx, name, None)
     assert JobContext(runner=runner_with(db, Scripted(script=[]), results=None), job_id="j").results is None
@@ -134,7 +134,7 @@ async def test_a_context_starts_nothing_once_its_execution_is_over(db, ending):
 
     await refused(kept[0], "is over")
     assert await db.list_attempts() == []
-    assert kept[0].db is db  # what starts no run is not guarded
+    assert kept[0].metadata_store is db  # what starts no run is not guarded
     assert kept[0].cancel("no-such-run") is False
 
 

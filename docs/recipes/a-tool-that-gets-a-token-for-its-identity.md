@@ -3,7 +3,7 @@
 A tool acts for the user whose identity the run has. featherweight carries the identity; the tool checks what it may do, and gets a credential with code of your own, at each call.
 
 ```python
-# yours: db, mail_api (the client of the mail service), and Mailer and MailerInput (an agent that sends mail)
+# yours: metadata_store, mail_api (the client of the mail service), and Mailer and MailerInput (an agent that sends mail)
 from langchain.tools import ToolRuntime, tool
 from pydantic import BaseModel, Field
 
@@ -36,7 +36,7 @@ def send_email_tool(tokens, directory):
     return send_email
 
 
-runner = AgentRunner(db, identity_type=Teacher)
+runner = AgentRunner(metadata_store, identity_type=Teacher)
 result = await runner.run(Mailer, MailerInput(...), identity=Teacher(user_id="u1", tenant="uni"))
 ```
 

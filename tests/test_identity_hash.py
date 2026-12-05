@@ -14,7 +14,7 @@ from featherweight.identity import IdentitySpec
 from featherweight.jobs import JobContext
 from featherweight.migrations import MIGRATIONS
 from featherweight.models import Status
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 
 
 class Teacher(BaseModel):
@@ -167,7 +167,7 @@ async def test_a_streamed_run_records_it_too(db):
 async def test_a_database_from_before_the_column_is_migrated_and_its_runs_have_no_identity(tmp_path, monkeypatch):
     path = tmp_path / "old.db"
     monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", MIGRATIONS[:1])  # a database made by the first release
-    async with SqliteDatabase(path):
+    async with SqliteMetadataStore(path):
         pass
     monkeypatch.undo()  # now the current migrations
     digest = hashlib.sha256(b"x").hexdigest()
@@ -182,7 +182,7 @@ async def test_a_database_from_before_the_column_is_migrated_and_its_runs_have_n
     assert "identity_hash" not in {r[1] for r in conn.execute("PRAGMA table_info(agent_runs)")}
     conn.close()
 
-    async with SqliteDatabase(path) as db:
+    async with SqliteMetadataStore(path) as db:
         row = await db.get_attempt("old-run")
         assert row is not None and row.identity_hash is None  # a run from before the column had no identity
         async with db.conn.execute("SELECT version, name FROM schema_migrations ORDER BY version") as cur:

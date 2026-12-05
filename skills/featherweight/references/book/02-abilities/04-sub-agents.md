@@ -27,7 +27,7 @@ from featherweight import (
     HttpMCPServer,
     ModelSettings,
     Skill,
-    SqliteDatabase,
+    SqliteMetadataStore,
     StdioMCPServer,
     default_db_path,
 )
@@ -107,9 +107,9 @@ class IncidentSummariser(AgentBase):
 
 async def main(path: str = "reports/02-sign-in-trouble.txt") -> None:
     report = Report(text=Path(path).read_text())
-    async with SqliteDatabase(default_db_path()) as db:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
         # the class, not an instance: the runner builds the agent
-        result = await AgentRunner(db).run(IncidentSummariser, report)
+        result = await AgentRunner(metadata_store).run(IncidentSummariser, report)
     print(result.status.value, result.model_name, result.output or result.error)
 
 

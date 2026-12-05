@@ -35,7 +35,7 @@ from doclearn.models import Document, FactsSchema, FieldValue
 from doclearn.pipeline import LearningResult, learn_document_tree
 from doclearn.report import GUIDANCE_KEY, form_file_content, overview, write_learned_files
 from doclearn.store import LearnedDocument, LearnedStore
-from featherweight import AgentRunner, JobContext, SqliteDatabase, Status, default_db_path, job, run_job
+from featherweight import AgentRunner, JobContext, SqliteMetadataStore, Status, default_db_path, job, run_job
 
 DONE, FAILED, STOPPED = 0, 1, 2
 DEFAULT_OUT_DIR = "out"
@@ -313,9 +313,9 @@ async def run(args: argparse.Namespace, console: Console, output_dir: Path) -> N
     documents = read_documents(args.folder)
     started = time.monotonic()
     console.say(f"Learning '{category}' from {len(documents)} documents in {args.folder}")
-    async with SqliteDatabase(default_db_path()) as db:
-        store = await LearnedStore.open(db)
-        runner = AgentRunner(db)
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        store = await LearnedStore.open(metadata_store)
+        runner = AgentRunner(metadata_store)
 
         learned, result = await learn(runner, store, documents, category, console)
         console.say(f"  ✓ Learned in {time.monotonic() - started:.0f}s\n")

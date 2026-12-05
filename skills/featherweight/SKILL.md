@@ -89,13 +89,13 @@ Run it from a pipeline:
 ```python
 import asyncio
 
-from featherweight import AgentRunner, Status, SqliteDatabase
+from featherweight import AgentRunner, Status, SqliteMetadataStore
 
 
 async def main():
-    async with SqliteDatabase("featherweight.db") as db:
+    async with SqliteMetadataStore("featherweight.db") as metadata_store:
         group = "demo"  # your own label: runs of one piece of work can be listed together
-        runner = AgentRunner(db)
+        runner = AgentRunner(metadata_store)
         result = await runner.run(PeopleExtractor, ExtractInput(text="Anna Berger met Tom Okafor."), group_id=group)
         if result.status == Status.SUCCESS:
             print(result.output.people)
@@ -117,7 +117,7 @@ asyncio.run(main())
 - **Inside a job, run agents with the job's context** (`ctx.run`, `ctx.run_many`, `ctx.stream`). It does not give the runner: a run on a runner of your own is not in the job, so for an
   agent that runs another use `subagents`. A context works only inside its job. `group_id` is `None` in a job today; `job_id` says that code is in one.
 - **featherweight keeps metadata only** (status, tokens, timing, hashes). Inputs, outputs and results go to stores you provide
-  (`ResultStore`, `Database`, `JobQueue` are interfaces you can implement), so never expect it to hold them.
+  (`ResultStore`, `MetadataStore`, `JobQueue` are interfaces you can implement), so never expect it to hold them.
 - **Pass the class to the runner, not an instance.** `runner.run(PeopleExtractor, input)`. The runner builds it.
 - **Check `result.status`.** It is a `Status`, a string enum: `Status.SUCCESS` or `Status.FAILED`. A failed run
   returns `FAILED` and `result.error`. It does not raise. A wrong input type does raise, and that is a bug in your code.

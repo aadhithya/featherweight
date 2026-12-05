@@ -59,7 +59,7 @@ make book-chapter N=6-2
 FileResultStore follows the ResultStore contract
 ```
 
-It needs no model and no key. Use it with `AgentRunner(db, results=FileResultStore(Path("results")))`.
+It needs no model and no key. Use it with `AgentRunner(metadata_store, results=FileResultStore(Path("results")))`.
 
 ## What to notice
 

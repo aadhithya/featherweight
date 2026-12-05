@@ -21,7 +21,7 @@ from featherweight.model_settings import ModelSettings
 from featherweight.models import AgentBase, AgentInput, AgentOutput, Status
 from featherweight.queue import JobMessage, SqliteQueue
 from featherweight.runner import AgentRunner
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 from featherweight.testing import MemoryQueue, MemoryResultStore, check_queue
 from featherweight.worker import JobWorker
 
@@ -423,7 +423,7 @@ async def test_a_queue_table_from_before_the_kind_is_migrated_and_its_waiting_me
     tmp_path,
 ):
     path = tmp_path / "old.db"
-    async with SqliteDatabase(path):
+    async with SqliteMetadataStore(path):
         pass
     conn = sqlite3.connect(path)
     conn.execute("ALTER TABLE job_queue DROP COLUMN identity_kind")  # the table as migration 4 left it
@@ -435,7 +435,7 @@ async def test_a_queue_table_from_before_the_kind_is_migrated_and_its_waiting_me
     conn.commit()
     conn.close()
 
-    async with SqliteDatabase(path) as db:  # connecting applies migration 5
+    async with SqliteMetadataStore(path) as db:  # connecting applies migration 5
         delivery = await SqliteQueue(db).receive(1.0)
         job_id = await message_for(db, SqliteQueue(db), {"user_id": "b"})  # and a new message has its kind
 
@@ -452,7 +452,7 @@ async def test_a_queue_table_from_before_the_column_is_migrated_and_its_waiting_
 ):
     path = tmp_path / "old.db"
     monkeypatch.setattr("featherweight.sqlite.MIGRATIONS", MIGRATIONS[:2])  # a database from before the column
-    async with SqliteDatabase(path):
+    async with SqliteMetadataStore(path):
         pass
     monkeypatch.undo()
     conn = sqlite3.connect(path)
@@ -464,7 +464,7 @@ async def test_a_queue_table_from_before_the_column_is_migrated_and_its_waiting_
     conn.commit()
     conn.close()
 
-    async with SqliteDatabase(path) as db:
+    async with SqliteMetadataStore(path) as db:
         delivery = await SqliteQueue(db).receive(1.0)
 
     assert delivery is not None and delivery.message.job_id == "old-job" and delivery.message.identity is None

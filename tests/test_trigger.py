@@ -18,11 +18,11 @@ from pydantic import BaseModel, ValidationError
 
 import featherweight
 from featherweight import JobAlreadyExists, JobClient, Trigger
-from featherweight.db import Database, JobOwner, JobRow
+from featherweight.db import JobOwner, JobRow, MetadataStore
 from featherweight.fingerprint import input_hash
 from featherweight.jobs import Job, JobContext
 from featherweight.models import Status
-from featherweight.postgres import PostgresDatabase
+from featherweight.postgres import PostgresMetadataStore
 from featherweight.queue import Delivery, JobMessage
 from featherweight.testing import MemoryQueue, MemoryResultStore, RecordingObserver
 from featherweight.worker import JobWorker
@@ -125,20 +125,20 @@ async def either(request, db):
         pytest.skip("needs FTW_TEST_POSTGRES_URL (docker compose up -d postgres)")
     schema = f"ftw_test_{uuid.uuid4().hex[:12]}"
     try:
-        async with PostgresDatabase(URL, schema=schema) as postgres:
+        async with PostgresMetadataStore(URL, schema=schema) as postgres:
             yield postgres
     finally:
         async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
             await conn.execute(SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(Identifier(schema)))
 
 
-async def row_of(db: Database, job_id: str) -> JobRow:
+async def row_of(db: MetadataStore, job_id: str) -> JobRow:
     row = await db.get_job(job_id)
     assert row is not None
     return row
 
 
-async def events(db: Database, job_id: str) -> list[str]:
+async def events(db: MetadataStore, job_id: str) -> list[str]:
     return [e.type for e in await db.list_job_events(job_id)]
 
 
@@ -148,7 +148,7 @@ async def jobs(db) -> int:
     return count
 
 
-async def work(db: Database, queue: Queue, count: int, job: type[Job] = Shout, identity_type: Any = None) -> None:
+async def work(db: MetadataStore, queue: Queue, count: int, job: type[Job] = Shout, identity_type: Any = None) -> None:
     """Run a worker until `count` messages are acknowledged."""
     runner = runner_with(
         db, Reactive(respond=lambda *_: RuntimeError("no model"), delay_s=0), identity_type=identity_type

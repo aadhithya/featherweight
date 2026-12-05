@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from featherweight import config
 from featherweight.db import FINAL, cancel_unfinished_attempts, now
 from featherweight.fingerprint import text_hash
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 
 logger = logging.getLogger(__name__)
 
@@ -115,14 +115,14 @@ class SqliteQueue(JobQueue):
     POLL_START = 0.01
     POLL_MAX = 0.25
 
-    def __init__(self, db: SqliteDatabase):
-        self.db = db
+    def __init__(self, metadata_store: SqliteMetadataStore):
+        self.metadata_store = metadata_store
         self.lease = float(config.QUEUE_LEASE.read() or 0)  # FTW_QUEUE_LEASE
         self.max_deliveries = int(config.QUEUE_MAX_DELIVERIES.read() or 0)  # FTW_QUEUE_MAX_DELIVERIES
         self.nack_delay = float(config.QUEUE_NACK_DELAY.read() or 0)  # FTW_QUEUE_NACK_DELAY
 
     async def enqueue(self, message: JobMessage) -> None:
-        async with self.db.transaction() as conn:
+        async with self.metadata_store.transaction() as conn:
             await conn.execute(
                 "INSERT INTO job_queue (job_id, job_name, input, trace_context, identity, identity_kind, state, enqueued_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, 'ready', ?)",
@@ -140,7 +140,7 @@ class SqliteQueue(JobQueue):
     async def _claim(self) -> Delivery | None:
         # `lease_expires_at` is what a row waits for: a claimed one for the end of its lease, a ready one that was `nack`ed for the
         # end of its pause, and a dead one for the next try to end its job (NULL: nothing to wait for).
-        async with self.db.transaction() as conn:
+        async with self.metadata_store.transaction() as conn:
             moment = now()
             # A message whose lease ended after its last allowed delivery is dead: it is not delivered, and stays for inspection.
             async with conn.execute(
@@ -185,7 +185,7 @@ class SqliteQueue(JobQueue):
         acknowledged or dead: it may yet run the job. Only a send adds a message, and one made just as the job is failed is dropped
         like one made just after. The table keeps the time, so another process, or a restart, goes on with it.
         An error is logged, and the next call tries again."""
-        async with self.db.transaction() as conn:
+        async with self.metadata_store.transaction() as conn:
             async with conn.execute(
                 """SELECT seq, job_id FROM job_queue AS dead WHERE state = 'dead' AND lease_expires_at <= ?
                    AND NOT EXISTS (SELECT 1 FROM job_queue AS other WHERE other.job_id = dead.job_id AND other.state != 'dead')""",
@@ -195,14 +195,14 @@ class SqliteQueue(JobQueue):
         for row in due:
             try:
                 again: str | None = None  # the job is over or unknown: nothing more to do
-                if await self.db.fail_queued_job(row["job_id"], DEAD_LETTERED, text_hash(DEAD_LETTERED)):
-                    await cancel_unfinished_attempts(self.db, row["job_id"])
+                if await self.metadata_store.fail_queued_job(row["job_id"], DEAD_LETTERED, text_hash(DEAD_LETTERED)):
+                    await cancel_unfinished_attempts(self.metadata_store, row["job_id"])
                 else:
-                    job = await self.db.get_job(row["job_id"])
+                    job = await self.metadata_store.get_job(row["job_id"])
                     if job is not None and job.status not in FINAL:
                         ends = job.lease_expires_at  # None: it was put back a moment ago, so the next call ends it
                         again = _stamp(ends.astimezone(UTC) if ends is not None else now())
-                async with self.db.transaction() as conn:
+                async with self.metadata_store.transaction() as conn:
                     await conn.execute(
                         "UPDATE job_queue SET lease_expires_at = ? WHERE seq = ? AND state = 'dead'",
                         (again, row["seq"]),
@@ -230,7 +230,7 @@ class SqliteQueue(JobQueue):
 
     async def ack(self, delivery: Delivery) -> None:
         seq, count = self._claim_of(delivery)
-        async with self.db.transaction() as conn:
+        async with self.metadata_store.transaction() as conn:
             await conn.execute(
                 "DELETE FROM job_queue WHERE seq = ? AND state = 'claimed' AND delivery_count = ?", (seq, count)
             )
@@ -238,7 +238,7 @@ class SqliteQueue(JobQueue):
     async def nack(self, delivery: Delivery) -> None:
         seq, count = self._claim_of(delivery)
         last = count >= self.max_deliveries  # every delivery counts, so there is no other one to wait for
-        async with self.db.transaction() as conn:
+        async with self.metadata_store.transaction() as conn:
             moment = now()
             due = moment if last else moment + timedelta(seconds=self.nack_delay)
             # a `ready` row keeps its sequence number, and so its place in the order
@@ -254,7 +254,7 @@ class SqliteQueue(JobQueue):
 
     async def extend(self, delivery: Delivery) -> None:
         seq, count = self._claim_of(delivery)
-        async with self.db.transaction() as conn:
+        async with self.metadata_store.transaction() as conn:
             await conn.execute(
                 "UPDATE job_queue SET lease_expires_at = ? WHERE seq = ? AND state = 'claimed' AND delivery_count = ?",
                 (_stamp(now() + timedelta(seconds=self.lease)), seq, count),

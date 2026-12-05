@@ -16,7 +16,7 @@ from featherweight import (
     Gemini,
     JobContext,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     Status,
     default_db_path,
     job,
@@ -93,7 +93,7 @@ async def plan_trip(ctx: JobContext, input: TripIn) -> TripOut:
 
 async def main() -> None:
     request = "A few days somewhere warm in March."
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         first = await run_job(
             runner, plan_trip, TripIn(request=request), resumable=True
         )  # resumable: it keeps its steps

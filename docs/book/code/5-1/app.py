@@ -5,17 +5,19 @@ from pathlib import Path
 
 from digest import Digest, Reports, summarise_all
 
-from featherweight import AgentRunner, JobClient, JobWorker, SqliteDatabase, SqliteQueue, default_db_path
+from featherweight import AgentRunner, JobClient, JobWorker, SqliteMetadataStore, SqliteQueue, default_db_path
 
 
 async def main() -> None:
     paths = sorted(str(p) for p in Path("reports").glob("*.txt"))
-    async with SqliteDatabase(default_db_path()) as db:
-        queue = SqliteQueue(db)  # the queue: sqlite for local work, yours in production (Part 6)
-        worker = JobWorker(db, queue, AgentRunner(db), jobs=[summarise_all])  # a worker runs only the jobs you list
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        queue = SqliteQueue(metadata_store)  # the queue: sqlite for local work, yours in production (Part 6)
+        worker = JobWorker(
+            metadata_store, queue, AgentRunner(metadata_store), jobs=[summarise_all]
+        )  # a worker runs only the jobs you list
         running = asyncio.create_task(worker.run())  # in real life a process of its own: worker.py
 
-        client = JobClient(db, queue)  # the client only writes to the queue and the database
+        client = JobClient(metadata_store, queue)  # the client only writes to the queue and the database
         job_id = await client.submit(summarise_all, Reports(paths=paths))
         async for event in client.events(job_id):  # until the job is final
             print(event.type)  # queued, running, succeeded

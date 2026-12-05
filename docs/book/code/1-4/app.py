@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, SqliteDatabase, default_db_path
+from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, SqliteMetadataStore, default_db_path
 
 
 class Report(AgentInput):  # what goes in: a typed model, checked before the model is called
@@ -34,11 +34,11 @@ class IncidentSummariser(AgentBase):
 
 async def main() -> None:
     report = Report(text=Path("reports/01-checkout-outage.txt").read_text())
-    async with SqliteDatabase(default_db_path()) as db:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
         # the class, not an instance: the runner builds the agent
-        result = await AgentRunner(db).run(IncidentSummariser, report)
+        result = await AgentRunner(metadata_store).run(IncidentSummariser, report)
         print(result.status.value, result.output)
-        for row in await db.list_attempts(
+        for row in await metadata_store.list_attempts(
             run_id=result.run_id
         ):  # one row for each attempt: metadata, never the report or the summary
             print(

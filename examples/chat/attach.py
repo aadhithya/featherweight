@@ -31,7 +31,7 @@ from featherweight import (  # noqa: E402
     ChatInput,
     Claude,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     StreamingAgent,
     default_db_path,
 )
@@ -65,7 +65,7 @@ def attachment(path: Path):
 
 async def main(path: Path, question: str) -> None:
     message = UserMessage(id="1", content=[TextInputContent(text=question), attachment(path)])
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         async for event in runner.stream(Reader, ChatInput(messages=[message])):
             if isinstance(event, TextMessageContentEvent):
                 print(event.delta, end="", flush=True)

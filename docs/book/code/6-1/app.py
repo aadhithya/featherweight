@@ -3,16 +3,20 @@
 import asyncio
 import os
 
-from featherweight import PostgresDatabase
+from featherweight import PostgresMetadataStore
 
 DSN = os.environ.get("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/postgres")
 
 
 async def main() -> None:
-    # Databases: SqliteDatabase (local), PostgresDatabase (a deployment), or your own (Chapter 6-4). The runner does not change.
-    async with PostgresDatabase(DSN) as db:  # it was SqliteDatabase(...): the tables are made in a schema of their own
-        job_id = await db.create_job("incident-report")  # a job's row, written to Postgres: no model is needed
-        job = await db.get_job(job_id)
+    # Databases: SqliteMetadataStore (local), PostgresMetadataStore (a deployment), or your own (Chapter 6-4). The runner does not change.
+    async with PostgresMetadataStore(
+        DSN
+    ) as metadata_store:  # it was SqliteMetadataStore(...): the tables are made in a schema of their own
+        job_id = await metadata_store.create_job(
+            "incident-report"
+        )  # a job's row, written to Postgres: no model is needed
+        job = await metadata_store.get_job(job_id)
         print(job.status.value if job else "no job")  # INIT
 
 

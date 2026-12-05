@@ -21,7 +21,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from mcp_helpers import use_real_stderr
 
-from featherweight import AgentRunner, Claude, Gemini, SqliteDatabase
+from featherweight import AgentRunner, Claude, Gemini, SqliteMetadataStore
 
 ROOT = Path(__file__).parent.parent
 CODE = ROOT / "docs" / "book" / "code"
@@ -223,7 +223,7 @@ async def test_3_1_fails_the_digest_and_names_the_report_that_failed(chapter, ca
     app = chapter("3-1", model=Model(reply=reply))
     from featherweight import run_job
 
-    async with SqliteDatabase(":memory:") as db:
+    async with SqliteMetadataStore(":memory:") as db:
         paths = [str(path.relative_to(CODE)) for path in REPORTS]
         outcome = await run_job(AgentRunner(db, retry_delay_s=0), app.summarise_all, app.Reports(paths=paths))
     assert outcome.status.value == "FAILED"
@@ -257,7 +257,7 @@ async def test_3_4_resumes_without_a_model_call_and_sorts_by_severity(chapter, c
 
     from featherweight import run_job
 
-    async with SqliteDatabase(":memory:") as db:
+    async with SqliteMetadataStore(":memory:") as db:
         paths = [str(path.relative_to(CODE)) for path in REPORTS]
         outcome = await run_job(AgentRunner(db), app.summarise_all, app.Reports(paths=paths))
     assert [s.severity for s in outcome.result.summaries] == ["high", "medium", "low", None]
@@ -285,7 +285,7 @@ async def test_4_2_streams_both_protocols_and_refuses_a_bad_body_and_too_many_fi
     model = Streams(turns=[["Hello."], ["Again."]])
     app = chapter("4-2")
     monkeypatch.setattr(Gemini, "build", lambda self: model)
-    async with SqliteDatabase(":memory:") as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(":memory:") as db, AgentRunner(db) as runner:
         app.app.state.runner = runner
         transport = httpx.ASGITransport(app=app.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
@@ -423,7 +423,7 @@ async def test_the_chat_is_woken_with_the_note_of_its_background_researcher(chap
     model = Chat(chat=streamed)
     monkeypatch.setattr(Gemini, "build", lambda self: model)
 
-    async with SqliteDatabase(":memory:") as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(":memory:") as db, AgentRunner(db) as runner:
         session = app.Session(db, runner, [])
         await session.say(HumanMessage("What was the root cause?"))
         await asyncio.wait_for(asyncio.gather(*session.watching), timeout=30)
@@ -470,7 +470,7 @@ async def test_a_researcher_that_ends_during_the_turn_is_not_told_twice(chapter,
         app = chapter(folder, file)
         monkeypatch.setattr(Gemini, "build", lambda self: model)
 
-    async with SqliteDatabase(":memory:") as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(":memory:") as db, AgentRunner(db) as runner:
         session = app.Session(db, runner) if folder == "background" else app.Session(db, runner, [])
         saying = asyncio.create_task(session.say(HumanMessage("What was the root cause?")))
         await asyncio.wait_for(gate.reached.wait(), timeout=10)

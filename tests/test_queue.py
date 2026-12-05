@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from featherweight.db import JobOwner, Status
 from featherweight.queue import DEAD_LETTERED, Delivery, JobMessage, JobQueue, SqliteQueue
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 from featherweight.testing import MemoryQueue, check_queue
 
 
@@ -143,11 +143,11 @@ def test_messages_and_deliveries_are_frozen_models():
 
 
 async def test_the_messages_survive_a_reopen_of_the_file(tmp_path):
-    async with SqliteDatabase(tmp_path / "q.db") as db:
+    async with SqliteMetadataStore(tmp_path / "q.db") as db:
         queue = SqliteQueue(db)
         await queue.enqueue(message(1))
         await queue.enqueue(message(2))
-    async with SqliteDatabase(tmp_path / "q.db") as db:
+    async with SqliteMetadataStore(tmp_path / "q.db") as db:
         queue = SqliteQueue(db)
         first = await queue.receive(0.5)
         assert first is not None and first.message == message(1)
@@ -157,11 +157,11 @@ async def test_the_messages_survive_a_reopen_of_the_file(tmp_path):
 
 
 async def test_a_message_whose_receiver_went_away_is_delivered_again_after_its_lease(tmp_path):
-    async with SqliteDatabase(tmp_path / "q.db") as db:
+    async with SqliteMetadataStore(tmp_path / "q.db") as db:
         await SqliteQueue(db).enqueue(message(1))
         claimed = await sqlite_queue(db, lease=0.3).receive(0.5)
         assert claimed is not None and claimed.delivery_count == 1
-    async with SqliteDatabase(tmp_path / "q.db") as db:
+    async with SqliteMetadataStore(tmp_path / "q.db") as db:
         queue = sqlite_queue(db, lease=0.3)
         assert await queue.receive(0.05) is None  # nobody else is given it while the lease lasts
         again = await queue.receive(2.0)  # its receiver is gone: the lease ends, and it comes back
@@ -403,7 +403,7 @@ async def test_the_memory_queue_delivers_again_after_its_lease_with_a_higher_cou
 
 
 async def test_a_nacked_message_keeps_its_place_across_a_reconnect(tmp_path):
-    async with SqliteDatabase(tmp_path / "q.db") as db:
+    async with SqliteMetadataStore(tmp_path / "q.db") as db:
         queue = SqliteQueue(db)
         for n in (1, 2, 3):
             await queue.enqueue(message(n))
@@ -411,7 +411,7 @@ async def test_a_nacked_message_keeps_its_place_across_a_reconnect(tmp_path):
         assert first is not None
         await sqlite_queue(db).nack(first)
     await asyncio.sleep(0.1)  # the pause
-    async with SqliteDatabase(tmp_path / "q.db") as db:
+    async with SqliteMetadataStore(tmp_path / "q.db") as db:
         queue = SqliteQueue(db)
         ids = []
         while (delivery := await queue.receive(0.05)) is not None:

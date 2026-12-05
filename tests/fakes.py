@@ -80,7 +80,7 @@ async def run_pipeline(db, name: str, pipeline, **kwargs):
 
 
 def runner_with(db, model, **kwargs) -> AgentRunner:
-    """An AgentRunner on `db`, whose agents run on `model`, with no delay between retries."""
+    """An AgentRunner on `metadata_store`, whose agents run on `model`, with no delay between retries."""
     use_model(model)
     kwargs.setdefault("retry_delay_s", 0.0)
     return AgentRunner(db, **kwargs)

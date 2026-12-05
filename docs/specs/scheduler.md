@@ -47,7 +47,7 @@ done with it are in the application's store and code.
 They are in `featherweight.scheduler`, which nothing else in featherweight imports. Its cron library comes with the extra
 `featherweight[scheduler]`, which `all` includes. The Postgres store needs the `postgres` extra too.
 
-`metadata_store` below is the new name of the `Database` ([persistence](persistence.md#the-name-metadatastore)), which is renamed first.
+`metadata_store` below is a [`MetadataStore`](persistence.md#the-name-metadatastore).
 
 ```python
 from featherweight.scheduler import Scheduler, SqliteScheduleStore

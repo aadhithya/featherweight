@@ -9,12 +9,12 @@ import asyncio
 
 from shout import shout
 
-from featherweight import AgentRunner, JobWorker, SqliteDatabase, SqliteQueue, default_db_path
+from featherweight import AgentRunner, JobWorker, SqliteMetadataStore, SqliteQueue, default_db_path
 
 
 async def main() -> None:
-    async with SqliteDatabase(default_db_path()) as db:
-        worker = JobWorker(db, SqliteQueue(db), AgentRunner(db), jobs=[shout])
+    async with SqliteMetadataStore(default_db_path()) as metadata_store:
+        worker = JobWorker(metadata_store, SqliteQueue(metadata_store), AgentRunner(metadata_store), jobs=[shout])
         await worker.run()
 
 

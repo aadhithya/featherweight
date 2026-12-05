@@ -49,7 +49,7 @@ We test the providers and tools featherweight ships with. Other LangChain integr
 | **Streams to your UI** | Chat answers and job status stream over standard protocols (AG-UI, the Vercel AI SDK, SSE), so a browser can listen as is. |
 | **See what it did** | OpenTelemetry traces of jobs, attempts, model calls and tool calls, in the format observability and evaluation platforms already read. Content stays off unless you turn it on. |
 | **Any model, any tool** | Gemini, Gemma, Claude, OpenAI or your own. MCP servers and skills plug in and stay out of the context until needed. |
-| **Your data, your storage** | The framework stores metadata and nothing else. Databases, result stores, queues and observers are interfaces: implement one, run the kit that checks it. `SqliteDatabase` for local work and `PostgresDatabase` for deployment both ship, to get you going. |
+| **Your data, your storage** | The framework stores metadata and nothing else. Metadata stores, result stores, queues and observers are interfaces: implement one, run the kit that checks it. `SqliteMetadataStore` for local work and `PostgresMetadataStore` for deployment both ship, to get you going. |
 
 ## What you don't get
 

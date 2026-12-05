@@ -142,7 +142,7 @@ await lease.release()  # the run is done
   names for stdio; the URL and header names for HTTP.
 - **A run holds a lease** on its servers from its first attempt to its last, so a retry does not start a server again. A
   server is stopped when its last lease is released.
-- **The context manager is optional.** `async with AgentRunner(db)` (or `aclose()` at the end) keeps servers up between
+- **The context manager is optional.** `async with AgentRunner(metadata_store)` (or `aclose()` at the end) keeps servers up between
   runs and stops them at the end of the block. Without it, each run starts what it needs and stops it when it is done,
   unless another run still holds it. Nothing raises either way, and a runner needs no setup to run an agent with MCP
   servers, also when the agent is launched by another agent.

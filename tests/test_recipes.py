@@ -266,7 +266,7 @@ async def test_a_context_that_is_too_long_goes_back_to_the_parent_which_sends_a_
 
 
 async def test_the_same_field_works_for_a_background_job(recipes, tmp_path, capsys):
-    from featherweight import SqliteDatabase, default_db_path
+    from featherweight import SqliteMetadataStore, default_db_path
 
     model = recipes(
         PerAgent(
@@ -300,7 +300,7 @@ async def test_the_same_field_works_for_a_background_job(recipes, tmp_path, caps
         input_model: ClassVar[type[AgentInput]] = ns["Request"]
         output_model: ClassVar[type[AgentOutput]] = ns["Reply"]
 
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as db, AgentRunner(db) as runner:
         job_id = await db.create_job("background")
         result = await JobContext(runner=runner, job_id=job_id).run(
             Backgrounder, ns["Request"](request="Thank the team.")
@@ -401,7 +401,7 @@ async def test_a_second_approval_with_another_key_does_not_book_again():
 
 
 async def test_the_propose_tool_writes_a_proposal_and_books_nothing(recipes):
-    from featherweight import SqliteDatabase, default_db_path
+    from featherweight import SqliteMetadataStore, default_db_path
 
     ns = await load_recipe("approving-what-an-agent-proposes.md")
     model = recipes(
@@ -414,7 +414,7 @@ async def test_the_propose_tool_writes_a_proposal_and_books_nothing(recipes):
             }
         )
     )
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as db, AgentRunner(db) as runner:
         result = await runner.run(ns["Assistant"], ns["Search"](origin="MUC", destination="LIS", day="2026-12-12"))
 
     assert result.status.value == "SUCCESS"
@@ -569,7 +569,7 @@ async def test_a_job_and_its_agents_are_traced(recipes, monkeypatch):
 
 
 async def test_a_turn_streams_as_server_sent_events_and_the_conversation_is_kept_by_you(recipes, capsys):
-    from featherweight import SqliteDatabase, default_db_path
+    from featherweight import SqliteMetadataStore, default_db_path
 
     model = recipes(Streams(turns=[["Hello", " there"], ["It ships today."]]))
     ns = await run_recipe("a-chat-agent-that-streams.md")
@@ -580,7 +580,7 @@ async def test_a_turn_streams_as_server_sent_events_and_the_conversation_is_kept
     assert [type(m).__name__ for m in kept] == ["HumanMessage", "AIMessage"] and kept[1].content == "Hello there"
 
     # the next turn is sent the whole conversation, and what it produced is kept too
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as db, AgentRunner(db) as runner:
         pieces = [piece async for piece in ns["answer"](runner, HumanMessage("When does it ship?"))]
 
     assert [m.content for m in model.seen[1] if m.type in ("human", "ai")] == [
@@ -595,13 +595,13 @@ async def test_a_turn_streams_as_server_sent_events_and_the_conversation_is_kept
 async def test_a_stopped_turn_keeps_what_was_said_for_the_next_one(recipes):
     from fakes import Hold
 
-    from featherweight import SqliteDatabase, default_db_path
+    from featherweight import SqliteMetadataStore, default_db_path
 
     gate = Hold()
     recipes(Streams(turns=[["Let me check ", gate, "the whole order."]]))
     ns = await load_recipe("a-chat-agent-that-streams.md")
 
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as db, AgentRunner(db) as runner:
 
         async def consume() -> str:
             return "".join([piece async for piece in ns["answer"](runner, HumanMessage("Where is my order?"))])
@@ -639,7 +639,7 @@ async def test_one_event_makes_one_job_and_a_failed_send_is_finished_by_the_next
         "SUCCESS",
         "SUCCESS",
     ]
-    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+    async with featherweight.SqliteMetadataStore(featherweight.default_db_path()) as db:
         queue = featherweight.SqliteQueue(db)
         client = featherweight.JobClient(db, queue)
         send = queue.enqueue
@@ -676,7 +676,7 @@ async def test_a_dead_letter_ends_its_job_unless_it_is_running_or_final(recipes,
         "done with it: True",
         "SUCCESS",
     ]
-    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+    async with featherweight.SqliteMetadataStore(featherweight.default_db_path()) as db:
         rows = {
             r["job_id"]: r
             for r in await (await db.conn.execute("SELECT job_id, status, resumed_from FROM jobs")).fetchall()
@@ -692,7 +692,7 @@ async def test_a_dead_letter_ends_its_job_unless_it_is_running_or_final(recipes,
 async def test_the_known_limit_of_a_dead_letter_when_a_job_has_two_messages(recipes):
     ns = await load_recipe("dead-letters-of-your-own-queue.md")
     ns["release"].set()
-    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+    async with featherweight.SqliteMetadataStore(featherweight.default_db_path()) as db:
         queue = MemoryQueue()
         client = featherweight.JobClient(db, queue)
         job_id = await client.submit(ns["file_report"], ns["Report"](text="x"))
@@ -726,7 +726,7 @@ async def test_the_sweep_sends_again_what_it_can_fails_the_rest_and_resumes(reci
         "SUCCESS",
         "SUCCESS",
     ]
-    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+    async with featherweight.SqliteMetadataStore(featherweight.default_db_path()) as db:
         rows = await (await db.conn.execute("SELECT status, error_type, resumed_from, trigger_id FROM jobs")).fetchall()
     assert sorted(
         (r["status"], r["error_type"] or "", bool(r["resumed_from"]), r["trigger_id"] or "") for r in rows
@@ -739,7 +739,7 @@ async def test_the_sweep_sends_again_what_it_can_fails_the_rest_and_resumes(reci
 
 async def test_the_sweep_fails_a_trigger_job_whose_input_is_gone(recipes, capsys):
     ns = await load_recipe("finding-and-failing-stuck-jobs.md")
-    async with featherweight.SqliteDatabase(featherweight.default_db_path()) as db:
+    async with featherweight.SqliteMetadataStore(featherweight.default_db_path()) as db:
         queue = featherweight.SqliteQueue(db)
         client = featherweight.JobClient(db, queue)
         await ns["a_send_that_failed"](client, queue)
@@ -769,7 +769,7 @@ async def test_the_store_passes_the_kit_and_is_given_to_the_runner(recipes, caps
 async def test_a_job_is_resumed_from_what_the_store_of_the_page_kept(recipes):
     from fakes import Echo, EchoInput
 
-    from featherweight import JobContext, SqliteDatabase, job, run_job
+    from featherweight import JobContext, SqliteMetadataStore, job, run_job
 
     ns = await load_recipe("a-result-store-of-your-own.md")
     store = ns["MyStore"]()
@@ -783,7 +783,7 @@ async def test_a_job_is_resumed_from_what_the_store_of_the_page_kept(recipes):
         result = await ctx.run(Said, input)
         return EchoInput(text=result.output.echoed)
 
-    async with SqliteDatabase(":memory:") as db:
+    async with SqliteMetadataStore(":memory:") as db:
         runner = AgentRunner(db, results=store)
         first = await run_job(runner, say, EchoInput(text="hello"), resumable=True)
         assert first.status.value == "SUCCESS" and [k.job_id for k in store.results].count(first.job_id) >= 1
@@ -832,7 +832,7 @@ async def test_the_researcher_starts_a_search_and_goes_on(recipes, capsys):
 
 
 async def test_a_failed_job_is_resumed_and_only_the_failed_step_runs_again(recipes, capsys, monkeypatch):
-    from featherweight import SqliteDatabase, default_db_path
+    from featherweight import SqliteMetadataStore, default_db_path
 
     assert says_it_uses_the_agent_of_getting_started("resuming-a-failed-job.md")
     outcomes = outcomes_of_run_job(monkeypatch)
@@ -851,7 +851,7 @@ async def test_a_failed_job_is_resumed_and_only_the_failed_step_runs_again(recip
     assert model.calls == {"Anna met Tom.": 1, "Li came.": 4}  # the step that had worked was not paid for again
     first, second = outcomes
     assert second.result.people == ["Anna", "Li", "Tom"]
-    async with SqliteDatabase(default_db_path()) as db:
+    async with SqliteMetadataStore(default_db_path()) as db:
         rows = await db.list_attempts(job_id=second.job_id)
     [reused] = [row for row in rows if row.reused_from_attempt_id]
     assert (reused.input_tokens, reused.output_tokens) == (0, 0)

@@ -119,7 +119,7 @@ Binary (protobuf) events are not supported.
 - **`system` and `developer` messages are refused**: the agent has its own prompt, and a client must not be able to replace it;
 - `thread_id` is optional. It names the conversation in the run log. It does not load anything.
 - **To list a conversation's turns with their sub-agents,** make it a [group](agents.md#groups-runs-that-belong-together): `runner.stream(Support, chat_input, group_id=chat_input.thread_id)`. The `thread_id` does not do it by
-  itself, and a sub-agent has the group but not the thread id. The thread id comes from the client, and a group checks nothing: **check first that the conversation is the user's.** `db.list_jobs(group_id=...)` then lists the
+  itself, and a sub-agent has the group but not the thread id. The thread id comes from the client, and a group checks nothing: **check first that the conversation is the user's.** `metadata_store.list_jobs(group_id=...)` then lists the
   [background jobs](background-jobs.md#the-jobs-a-chat-or-a-pipeline-started) that the conversation started. Inside a job, stream with `ctx.stream` instead, and the turn is in the job.
 
 The history can hold text, assistant messages with tool calls, tool results (with their error), and thoughts with their signature. A user message may also carry [attachments](#attachments).

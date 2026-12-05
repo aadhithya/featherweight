@@ -66,7 +66,7 @@ A server that stdio starts gets a default environment (`PATH`, `HOME` and the li
 Nothing special: run it like any agent.
 
 ```python
-result = await AgentRunner(db).run(Triager, TriageInput(...))
+result = await AgentRunner(metadata_store).run(Triager, TriageInput(...))
 ```
 
 A server is started when a run needs it and **stopped when the last run using it ends**, so nothing is left running.
@@ -74,7 +74,7 @@ Starting costs time (`npx` can take seconds), so when you run agents with the sa
 with `async with`:
 
 ```python
-async with AgentRunner(db) as runner:  # the servers stay up between runs, and stop when the block ends
+async with AgentRunner(metadata_store) as runner:  # the servers stay up between runs, and stop when the block ends
     await runner.run(Triager, ...)
     await runner.run(Triager, ...)
 ```

@@ -19,7 +19,15 @@ from pathlib import Path
 from ag_ui.core import TextMessageContentEvent
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
-from featherweight import AgentRunner, ChatInput, Gemini, ModelSettings, SqliteDatabase, StreamingAgent, default_db_path
+from featherweight import (
+    AgentRunner,
+    ChatInput,
+    Gemini,
+    ModelSettings,
+    SqliteMetadataStore,
+    StreamingAgent,
+    default_db_path,
+)
 
 
 class IncidentAssistant(StreamingAgent):
@@ -54,7 +62,7 @@ async def main(report: str = "reports/01-checkout-outage.txt", runbook: str = "4
         attach("What does the runbook say to do about this?", runbook),
         HumanMessage("And who owns the integration?"),
     ]
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         for message in questions:  # the second question has no file: the first one is still in the history
             run = runner.stream(IncidentAssistant, ChatInput.from_langchain([*history, message]))
             async for event in run:

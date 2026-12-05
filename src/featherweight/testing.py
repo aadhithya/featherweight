@@ -10,7 +10,16 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
-from featherweight.db import AttemptFinish, AttemptRecord, Database, JobLost, JobOwner, JobRecord, JobRow, StuckReason
+from featherweight.db import (
+    AttemptFinish,
+    AttemptRecord,
+    JobLost,
+    JobOwner,
+    JobRecord,
+    JobRow,
+    MetadataStore,
+    StuckReason,
+)
 from featherweight.fingerprint import json_input_hash
 from featherweight.models import Status
 from featherweight.observers import (
@@ -123,165 +132,184 @@ def _attempt_record(job_id: str | None, attempt_id: str, **changes: Any) -> Atte
     return AttemptRecord(**{**fields, **changes})
 
 
-async def _check_identity_hash(db: Database) -> None:
+async def _check_identity_hash(metadata_store: MetadataStore) -> None:
     """A step is reused only for the same identity: the hash of the identity is recorded on the run, and it matches by equality, where
     `None` (an attempt with no identity) matches only an attempt that had none."""
-    job_id = await db.create_job("identity", resumable=True)
+    job_id = await metadata_store.create_job("identity", resumable=True)
     mine, other = _hash("identity: a"), _hash("identity: b")
-    await db.create_attempt(_attempt_record(job_id, "id-none", agent_hash=_hash("who")))
-    await db.create_attempt(_attempt_record(job_id, "id-a", agent_hash=_hash("who"), identity_hash=mine))
+    await metadata_store.create_attempt(_attempt_record(job_id, "id-none", agent_hash=_hash("who")))
+    await metadata_store.create_attempt(_attempt_record(job_id, "id-a", agent_hash=_hash("who"), identity_hash=mine))
     for run_id in ("id-none", "id-a"):
-        await db.finish_attempt(run_id, AttemptFinish(status=Status.SUCCESS))
-    recorded = await db.get_attempt("id-a")
+        await metadata_store.finish_attempt(run_id, AttemptFinish(status=Status.SUCCESS))
+    recorded = await metadata_store.get_attempt("id-a")
     assert recorded is not None and recorded.identity_hash == mine, "an attempt records the hash of its identity"
-    plain = await db.get_attempt("id-none")
+    plain = await metadata_store.get_attempt("id-none")
     assert plain is not None and plain.identity_hash is None, "and None when it had none"
 
-    found = await db.find_reusable_attempt(job_id, _hash("who"), _hash("input"), mine)
+    found = await metadata_store.find_reusable_attempt(job_id, _hash("who"), _hash("input"), mine)
     assert found is not None and found.attempt_id == "id-a", "the same identity is reused"
-    assert await db.find_reusable_attempt(job_id, _hash("who"), _hash("input"), other) is None, (
+    assert await metadata_store.find_reusable_attempt(job_id, _hash("who"), _hash("input"), other) is None, (
         "another identity is not"
     )
-    nothing = await db.find_reusable_attempt(job_id, _hash("who"), _hash("input"), None)
+    nothing = await metadata_store.find_reusable_attempt(job_id, _hash("who"), _hash("input"), None)
     assert nothing is not None and nothing.attempt_id == "id-none", "no identity matches only an attempt that had none"
-    await db.create_attempt(_attempt_record(job_id, "id-only-a", agent_hash=_hash("only a"), identity_hash=mine))
-    await db.finish_attempt("id-only-a", AttemptFinish(status=Status.SUCCESS))
-    assert await db.find_reusable_attempt(job_id, _hash("only a"), _hash("input"), None) is None, (
+    await metadata_store.create_attempt(
+        _attempt_record(job_id, "id-only-a", agent_hash=_hash("only a"), identity_hash=mine)
+    )
+    await metadata_store.finish_attempt("id-only-a", AttemptFinish(status=Status.SUCCESS))
+    assert await metadata_store.find_reusable_attempt(job_id, _hash("only a"), _hash("input"), None) is None, (
         "an attempt with an identity is not found for none"
     )
 
 
-async def _check_one_identity_per_job(db: Database) -> None:
+async def _check_one_identity_per_job(metadata_store: MetadataStore) -> None:
     """A job is for one identity: `job_has_other_identity` says whether the job has an attempt with another one, and `None` is another."""
     a, b = _hash("one identity: a"), _hash("one identity: b")
-    empty = await db.create_job("one-identity-empty")
-    assert await db.job_has_other_identity(empty, a) is False, "a job with no runs has no other identity"
-    assert await db.job_has_other_identity(empty, None) is False
-    assert await db.job_has_other_identity("no-such-job", a) is False, "and neither does a job that does not exist"
+    empty = await metadata_store.create_job("one-identity-empty")
+    assert await metadata_store.job_has_other_identity(empty, a) is False, "a job with no runs has no other identity"
+    assert await metadata_store.job_has_other_identity(empty, None) is False
+    assert await metadata_store.job_has_other_identity("no-such-job", a) is False, (
+        "and neither does a job that does not exist"
+    )
 
     for n, (first, same, other) in enumerate([(a, a, b), (a, a, None), (None, None, a)]):
-        job_id = await db.create_job("one-identity")
-        await db.create_attempt(_attempt_record(job_id, f"one-identity-{n}", identity_hash=first))
-        assert await db.job_has_other_identity(job_id, same) is False, (
+        job_id = await metadata_store.create_job("one-identity")
+        await metadata_store.create_attempt(_attempt_record(job_id, f"one-identity-{n}", identity_hash=first))
+        assert await metadata_store.job_has_other_identity(job_id, same) is False, (
             "the identity of the job's own runs is not another"
         )
-        assert await db.job_has_other_identity(job_id, other) is True, "any other identity is, and so is none"
-    failed = await db.create_job("one-identity-failed")
-    await db.create_attempt(_attempt_record(failed, "one-failed", identity_hash=a))
-    await db.finish_attempt("one-failed", AttemptFinish(status=Status.FAILED))
-    assert await db.job_has_other_identity(failed, b) is True, (
+        assert await metadata_store.job_has_other_identity(job_id, other) is True, (
+            "any other identity is, and so is none"
+        )
+    failed = await metadata_store.create_job("one-identity-failed")
+    await metadata_store.create_attempt(_attempt_record(failed, "one-failed", identity_hash=a))
+    await metadata_store.finish_attempt("one-failed", AttemptFinish(status=Status.FAILED))
+    assert await metadata_store.job_has_other_identity(failed, b) is True, (
         "an attempt that did not succeed counts: the job was for its identity"
     )
 
 
-async def _check_taking_a_job(db: Database) -> None:
+async def _check_taking_a_job(metadata_store: MetadataStore) -> None:
     """Taking a queued job and cancelling it are compare-and-set steps: exactly one of them wins."""
-    taken = await db.create_job("take")
-    assert await db.start_job(taken) is True, "start_job takes a queued job"
-    row = await db.get_job(taken)
+    taken = await metadata_store.create_job("take")
+    assert await metadata_store.start_job(taken) is True, "start_job takes a queued job"
+    row = await metadata_store.get_job(taken)
     assert row is not None and row.status is Status.RUNNING and row.started_at is not None
-    assert await db.start_job(taken) is False, "start_job does not take a job twice"
-    assert await db.cancel_queued_job(taken) is False, "a job that was taken cannot be cancelled while queued"
-    assert [e.type for e in await db.list_job_events(taken)] == ["queued", "running"], "a refused step writes no event"
+    assert await metadata_store.start_job(taken) is False, "start_job does not take a job twice"
+    assert await metadata_store.cancel_queued_job(taken) is False, (
+        "a job that was taken cannot be cancelled while queued"
+    )
+    assert [e.type for e in await metadata_store.list_job_events(taken)] == ["queued", "running"], (
+        "a refused step writes no event"
+    )
 
-    asked = await db.create_job("asked")
-    assert await db.request_job_cancel(asked) is True
-    assert await db.start_job(asked) is False, "start_job does not take a job that was asked to be cancelled"
-    assert await db.cancel_queued_job(asked) is True
-    cancelled = await db.get_job(asked)
+    asked = await metadata_store.create_job("asked")
+    assert await metadata_store.request_job_cancel(asked) is True
+    assert await metadata_store.start_job(asked) is False, (
+        "start_job does not take a job that was asked to be cancelled"
+    )
+    assert await metadata_store.cancel_queued_job(asked) is True
+    cancelled = await metadata_store.get_job(asked)
     assert cancelled is not None and cancelled.status is Status.CANCELLED and cancelled.completed_at is not None
-    assert [e.type for e in await db.list_job_events(asked)] == ["queued", "cancel_requested", "cancelled"]
-    assert await db.cancel_queued_job(asked) is False and await db.start_job(asked) is False, "a final job stays final"
-    assert await db.start_job("no-such-job") is False and await db.cancel_queued_job("no-such-job") is False
+    assert [e.type for e in await metadata_store.list_job_events(asked)] == ["queued", "cancel_requested", "cancelled"]
+    assert await metadata_store.cancel_queued_job(asked) is False and await metadata_store.start_job(asked) is False, (
+        "a final job stays final"
+    )
+    assert (
+        await metadata_store.start_job("no-such-job") is False
+        and await metadata_store.cancel_queued_job("no-such-job") is False
+    )
 
     for _ in range(20):  # a race between a worker and a client: exactly one wins, and the job agrees with the winner
-        racing = await db.create_job("race")
-        started, cancelled_ = await asyncio.gather(db.start_job(racing), db.cancel_queued_job(racing))
+        racing = await metadata_store.create_job("race")
+        started, cancelled_ = await asyncio.gather(
+            metadata_store.start_job(racing), metadata_store.cancel_queued_job(racing)
+        )
         assert started != cancelled_, "start_job and cancel_queued_job must not both win, or both lose"
-        row = await db.get_job(racing)
+        row = await metadata_store.get_job(racing)
         assert row is not None and row.status is (Status.RUNNING if started else Status.CANCELLED)
-        types = [e.type for e in await db.list_job_events(racing)]
+        types = [e.type for e in await metadata_store.list_job_events(racing)]
         assert types == ["queued", "running" if started else "cancelled"], "the winner writes exactly one event"
 
 
-async def _check_takeover(db: Database) -> None:
+async def _check_takeover(metadata_store: MetadataStore) -> None:
     """Taking over a job whose worker was lost, the execution that each run records, and ending a job that will not run."""
     short = 0.05  # seconds: a lease that is about to end
 
     # a lease that is alive cannot be taken, and neither can a job that has none
-    job = await db.create_job("takeover", resumable=True)
-    assert await db.take_over_job(job, "w2", 30) is False, "a job that is not running cannot be taken over"
-    assert await db.start_job(job, worker_id="w1", lease=30) is True
-    assert await db.take_over_job(job, "w2", 30) is False, "a job whose lease is alive cannot be taken over"
-    assert await db.take_over_job("no-such-job", "w2", 30) is False
-    unleased = await db.create_job("takeover")
-    assert await db.start_job(unleased) is True
+    job = await metadata_store.create_job("takeover", resumable=True)
+    assert await metadata_store.take_over_job(job, "w2", 30) is False, "a job that is not running cannot be taken over"
+    assert await metadata_store.start_job(job, worker_id="w1", lease=30) is True
+    assert await metadata_store.take_over_job(job, "w2", 30) is False, "a job whose lease is alive cannot be taken over"
+    assert await metadata_store.take_over_job("no-such-job", "w2", 30) is False
+    unleased = await metadata_store.create_job("takeover")
+    assert await metadata_store.start_job(unleased) is True
     await asyncio.sleep(short)
-    assert await db.take_over_job(unleased, "w2", 30) is False, "a job without a lease has none to lose"
+    assert await metadata_store.take_over_job(unleased, "w2", 30) is False, "a job without a lease has none to lose"
 
     # the attempts of the first execution are tagged with it, and an attempt without a job with nothing
-    await db.create_attempt(_attempt_record(job, "t-1"))
-    await db.finish_attempt("t-1", AttemptFinish(status=Status.SUCCESS))
-    stray = await db.create_attempt(_attempt_record(None, "t-stray"))
-    one = await db.get_attempt("t-1")
+    await metadata_store.create_attempt(_attempt_record(job, "t-1"))
+    await metadata_store.finish_attempt("t-1", AttemptFinish(status=Status.SUCCESS))
+    stray = await metadata_store.create_attempt(_attempt_record(None, "t-stray"))
+    one = await metadata_store.get_attempt("t-1")
     assert one is not None and one.job_execution == 1, "an attempt records the execution of its job"
-    loose = await db.get_attempt(stray)
+    loose = await metadata_store.get_attempt(stray)
     assert loose is not None and loose.job_execution is None, "an attempt without a job has no execution"
 
     # a lease that ended: the next worker takes the job, as the next execution
-    lost = await db.create_job("takeover", resumable=True)
-    assert await db.start_job(lost, worker_id="w1", lease=short) is True
-    await db.create_attempt(_attempt_record(lost, "l-1"))
-    await db.finish_attempt("l-1", AttemptFinish(status=Status.SUCCESS))
+    lost = await metadata_store.create_job("takeover", resumable=True)
+    assert await metadata_store.start_job(lost, worker_id="w1", lease=short) is True
+    await metadata_store.create_attempt(_attempt_record(lost, "l-1"))
+    await metadata_store.finish_attempt("l-1", AttemptFinish(status=Status.SUCCESS))
     await asyncio.sleep(short * 3)
-    assert await db.take_over_job(lost, "w2", 30) is True, "a job whose lease ended is taken over"
-    assert await db.take_over_job(lost, "w3", 30) is False, "and only once: the new lease is alive"
-    row = await db.get_job(lost)
+    assert await metadata_store.take_over_job(lost, "w2", 30) is True, "a job whose lease ended is taken over"
+    assert await metadata_store.take_over_job(lost, "w3", 30) is False, "and only once: the new lease is alive"
+    row = await metadata_store.get_job(lost)
     assert row is not None and row.status is Status.RUNNING and row.worker_id == "w2" and row.executions == 2
     assert row.lease_expires_at is not None and row.completed_at is None
-    events = await db.list_job_events(lost)
+    events = await metadata_store.list_job_events(lost)
     assert [(e.type, e.status) for e in events] == [
         ("queued", Status.INIT),
         ("running", Status.RUNNING),
         ("lost", Status.INIT),
         ("running", Status.RUNNING),
     ], "a takeover writes `lost` and then `running`, in one transaction"
-    assert await db.owns_job(lost, JobOwner(worker_id="w2", executions=2)) is True
+    assert await metadata_store.owns_job(lost, JobOwner(worker_id="w2", executions=2)) is True
     try:
-        await db.set_job_status(lost, Status.SUCCESS, owner=JobOwner(worker_id="w1", executions=1))
+        await metadata_store.set_job_status(lost, Status.SUCCESS, owner=JobOwner(worker_id="w1", executions=1))
     except JobLost:
         pass
     else:
         raise AssertionError("the worker that lost the job must not be able to write to it")
-    await db.create_attempt(_attempt_record(lost, "l-2"))
-    again = await db.get_attempt("l-2")
+    await metadata_store.create_attempt(_attempt_record(lost, "l-2"))
+    again = await metadata_store.get_attempt("l-2")
     assert again is not None and again.job_execution == 2, "an attempt of the new execution records it"
-    await db.create_attempt(
+    await metadata_store.create_attempt(
         _attempt_record(lost, "l-late", job_execution=1)
     )  # a worker that has not noticed that it lost the job
-    late = await db.get_attempt("l-late")
+    late = await metadata_store.get_attempt("l-late")
     assert late is not None and late.job_execution == 1, (
         "an attempt records the execution it is given, and not the job's current one"
     )
 
     # a takeover looks in its own job, at earlier executions only
     reusable = _hash("agent")
-    first = await db.find_reusable_attempt(lost, reusable, _hash("input"), None)
+    first = await metadata_store.find_reusable_attempt(lost, reusable, _hash("input"), None)
     assert first is not None and first.attempt_id == "l-1"
-    assert (await db.find_reusable_attempt(lost, reusable, _hash("input"), None, 2)) is not None, (
+    assert (await metadata_store.find_reusable_attempt(lost, reusable, _hash("input"), None, 2)) is not None, (
         "execution 1 is before 2"
     )
-    assert await db.find_reusable_attempt(lost, reusable, _hash("input"), None, 1) is None, (
+    assert await metadata_store.find_reusable_attempt(lost, reusable, _hash("input"), None, 1) is None, (
         "and nothing is before execution 1"
     )
-    await db.finish_attempt("l-2", AttemptFinish(status=Status.SUCCESS))
-    again = await db.find_reusable_attempt(lost, reusable, _hash("input"), None, 2)
+    await metadata_store.finish_attempt("l-2", AttemptFinish(status=Status.SUCCESS))
+    again = await metadata_store.find_reusable_attempt(lost, reusable, _hash("input"), None, 2)
     assert again is not None and again.attempt_id == "l-1", "the attempt of the current execution is never found"
 
     # ending a job that will not run
-    queued = await db.create_job("fail")
-    assert await db.fail_queued_job(queued, "DeadLettered", _hash("DeadLettered")) is True
-    row = await db.get_job(queued)
+    queued = await metadata_store.create_job("fail")
+    assert await metadata_store.fail_queued_job(queued, "DeadLettered", _hash("DeadLettered")) is True
+    row = await metadata_store.get_job(queued)
     assert (
         row is not None
         and row.status is Status.FAILED
@@ -291,119 +319,135 @@ async def _check_takeover(db: Database) -> None:
             _hash("DeadLettered"),
         )
     )
-    events = await db.list_job_events(queued)
+    events = await metadata_store.list_job_events(queued)
     assert (events[-1].type, events[-1].status, events[-1].error_type) == ("failed", Status.FAILED, "DeadLettered")
-    assert await db.fail_queued_job(queued, "DeadLettered", _hash("DeadLettered")) is False, (
+    assert await metadata_store.fail_queued_job(queued, "DeadLettered", _hash("DeadLettered")) is False, (
         "a final job stays as it is"
     )
-    assert await db.fail_queued_job("no-such-job", "DeadLettered", _hash("DeadLettered")) is False
-    live = await db.create_job("fail")
-    assert await db.start_job(live, worker_id="w1", lease=30) is True
-    assert await db.fail_queued_job(live, "DeadLettered", _hash("DeadLettered")) is False, "a running job is not failed"
-    orphan = await db.create_job("fail")
-    assert await db.start_job(orphan, worker_id="w1", lease=short) is True
+    assert await metadata_store.fail_queued_job("no-such-job", "DeadLettered", _hash("DeadLettered")) is False
+    live = await metadata_store.create_job("fail")
+    assert await metadata_store.start_job(live, worker_id="w1", lease=30) is True
+    assert await metadata_store.fail_queued_job(live, "DeadLettered", _hash("DeadLettered")) is False, (
+        "a running job is not failed"
+    )
+    orphan = await metadata_store.create_job("fail")
+    assert await metadata_store.start_job(orphan, worker_id="w1", lease=short) is True
     await asyncio.sleep(short * 3)
-    assert await db.fail_queued_job(orphan, "DeadLettered", _hash("DeadLettered")) is True, (
+    assert await metadata_store.fail_queued_job(orphan, "DeadLettered", _hash("DeadLettered")) is True, (
         "a lost worker's job is failed"
     )
-    row = await db.get_job(orphan)
+    row = await metadata_store.get_job(orphan)
     assert row is not None and row.status is Status.FAILED and row.lease_expires_at is None
 
 
-async def _check_job_lease(db: Database) -> None:
+async def _check_job_lease(metadata_store: MetadataStore) -> None:
     """The owner of a running job, its lease, and the writes that are conditional on being the owner."""
-    job = await db.create_job("lease")
-    row = await db.get_job(job)
+    job = await metadata_store.create_job("lease")
+    row = await metadata_store.get_job(job)
     assert row is not None and row.worker_id is None and row.lease_expires_at is None and row.executions == 0
 
-    assert await db.start_job(job, worker_id="w1", lease=30) is True
-    row = await db.get_job(job)
+    assert await metadata_store.start_job(job, worker_id="w1", lease=30) is True
+    row = await metadata_store.get_job(job)
     assert row is not None and row.worker_id == "w1" and row.executions == 1, (
         "start_job records the owner and the execution"
     )
     assert row.lease_expires_at is not None and row.lease_expires_at.tzinfo is not None, "a lease has an expiry"
     first = row.lease_expires_at
     owner = JobOwner(worker_id="w1", executions=1)
-    assert await db.owns_job(job, owner) is True
-    assert await db.owns_job(job, JobOwner(worker_id="w2", executions=1)) is False, "another worker does not own it"
-    assert await db.owns_job(job, JobOwner(worker_id="w1", executions=2)) is False, "another execution is not the owner"
+    assert await metadata_store.owns_job(job, owner) is True
+    assert await metadata_store.owns_job(job, JobOwner(worker_id="w2", executions=1)) is False, (
+        "another worker does not own it"
+    )
+    assert await metadata_store.owns_job(job, JobOwner(worker_id="w1", executions=2)) is False, (
+        "another execution is not the owner"
+    )
 
     # renewing: one update for many jobs, in place, only for the jobs that are still the worker's
-    other = await db.create_job("lease")
-    assert await db.start_job(other, worker_id="w1", lease=30) is True
-    mine = await db.create_job("lease")
-    assert await db.start_job(mine, worker_id="w2", lease=30) is True
+    other = await metadata_store.create_job("lease")
+    assert await metadata_store.start_job(other, worker_id="w1", lease=30) is True
+    mine = await metadata_store.create_job("lease")
+    assert await metadata_store.start_job(mine, worker_id="w2", lease=30) is True
     held = {job: 1, other: 1, mine: 1, "no-such-job": 1}
-    assert await db.renew_job_leases("w1", held, 60) == {job, other}, "renewal covers what the worker owns, and no more"
-    assert await db.renew_job_leases("w1", {job: 2}, 60) == set(), "a job of another execution is not renewed"
-    assert await db.renew_job_leases("w1", {}, 60) == set()
-    row = await db.get_job(job)
+    assert await metadata_store.renew_job_leases("w1", held, 60) == {job, other}, (
+        "renewal covers what the worker owns, and no more"
+    )
+    assert await metadata_store.renew_job_leases("w1", {job: 2}, 60) == set(), (
+        "a job of another execution is not renewed"
+    )
+    assert await metadata_store.renew_job_leases("w1", {}, 60) == set()
+    row = await metadata_store.get_job(job)
     assert row is not None and row.lease_expires_at is not None and row.lease_expires_at > first, (
         "renewal moves the expiry"
     )
-    assert [e.type for e in await db.list_job_events(job)] == ["queued", "running"], "a renewal writes no event"
+    assert [e.type for e in await metadata_store.list_job_events(job)] == ["queued", "running"], (
+        "a renewal writes no event"
+    )
 
     # a write by someone who is not the owner changes nothing, and writes no event
     for stranger in (JobOwner(worker_id="w2", executions=1), JobOwner(worker_id="w1", executions=2)):
         try:
-            await db.set_job_status(job, Status.SUCCESS, owner=stranger)
+            await metadata_store.set_job_status(job, Status.SUCCESS, owner=stranger)
         except JobLost:
             pass
         else:
             raise AssertionError("a status write by a worker that does not own the job must raise JobLost")
-    row = await db.get_job(job)
+    row = await metadata_store.get_job(job)
     assert row is not None and row.status is Status.RUNNING and row.completed_at is None
-    assert [e.type for e in await db.list_job_events(job)] == ["queued", "running"], "a refused write writes no event"
+    assert [e.type for e in await metadata_store.list_job_events(job)] == ["queued", "running"], (
+        "a refused write writes no event"
+    )
     try:
-        await db.set_job_status("no-such-job", Status.SUCCESS, owner=owner)
+        await metadata_store.set_job_status("no-such-job", Status.SUCCESS, owner=owner)
     except LookupError:
         pass
     else:
         raise AssertionError("a status write for a job that does not exist must raise LookupError")
 
     # the owner's write goes through, and a final status ends the lease
-    await db.set_job_status(job, Status.SUCCESS, owner=owner)
-    row = await db.get_job(job)
+    await metadata_store.set_job_status(job, Status.SUCCESS, owner=owner)
+    row = await metadata_store.get_job(job)
     assert row is not None and row.status is Status.SUCCESS and row.lease_expires_at is None and row.worker_id == "w1"
-    assert await db.owns_job(job, owner) is False, "a job that ended is nobody's"
-    assert await db.renew_job_leases("w1", {job: 1}, 60) == set(), "a job that ended is not renewed"
+    assert await metadata_store.owns_job(job, owner) is False, "a job that ended is nobody's"
+    assert await metadata_store.renew_job_leases("w1", {job: 1}, 60) == set(), "a job that ended is not renewed"
     try:
-        await db.set_job_status(job, Status.FAILED, owner=owner)
+        await metadata_store.set_job_status(job, Status.FAILED, owner=owner)
     except JobLost:
         pass
     else:
         raise AssertionError("a write for a job that already ended must raise JobLost")
 
     # back in the queue: nobody owns it, and the next start is the next execution
-    await db.set_job_status(other, Status.INIT, owner=JobOwner(worker_id="w1", executions=1))
-    row = await db.get_job(other)
+    await metadata_store.set_job_status(other, Status.INIT, owner=JobOwner(worker_id="w1", executions=1))
+    row = await metadata_store.get_job(other)
     assert row is not None and row.status is Status.INIT and row.worker_id is None and row.lease_expires_at is None
     assert row.executions == 1, "going back to the queue keeps the count"
-    assert await db.start_job(other, worker_id="w3") is True
-    row = await db.get_job(other)
+    assert await metadata_store.start_job(other, worker_id="w3") is True
+    row = await metadata_store.get_job(other)
     assert row is not None and row.worker_id == "w3" and row.executions == 2 and row.lease_expires_at is None, (
         "a job without a lease has none, and a start is a new execution"
     )
 
 
-async def _check_job_events(db: Database) -> None:
+async def _check_job_events(metadata_store: MetadataStore) -> None:
     """The events of a job and the request to cancel it."""
-    job = await db.create_job("events", job_hash=_hash("job"), input_hash=_hash("in"))
-    seen = await db.list_job_events(job)
+    job = await metadata_store.create_job("events", job_hash=_hash("job"), input_hash=_hash("in"))
+    seen = await metadata_store.list_job_events(job)
     assert [(e.type, e.status) for e in seen] == [("queued", Status.INIT)], "a new job has one `queued` event"
     assert seen[0].job_id == job and seen[0].at.tzinfo is not None and seen[0].error_type is None
 
-    await db.set_job_status(job, Status.RUNNING)
-    assert await db.list_cancel_requested([job]) == set(), "a job nobody asked to cancel is not listed"
-    assert await db.list_cancel_requested([]) == set()
-    assert await db.request_job_cancel(job) is True
-    assert await db.request_job_cancel(job) is True, "asking again is not an error"
-    assert await db.list_cancel_requested([job, "no-such-job"]) == {job}, "a job that was asked to cancel is listed"
-    row = await db.get_job(job)
+    await metadata_store.set_job_status(job, Status.RUNNING)
+    assert await metadata_store.list_cancel_requested([job]) == set(), "a job nobody asked to cancel is not listed"
+    assert await metadata_store.list_cancel_requested([]) == set()
+    assert await metadata_store.request_job_cancel(job) is True
+    assert await metadata_store.request_job_cancel(job) is True, "asking again is not an error"
+    assert await metadata_store.list_cancel_requested([job, "no-such-job"]) == {job}, (
+        "a job that was asked to cancel is listed"
+    )
+    row = await metadata_store.get_job(job)
     assert row is not None and row.cancel_requested is True and row.status is Status.RUNNING
-    await db.set_job_status(job, Status.FAILED, error_type="ValueError", error_hash=_hash("boom"))
-    events = await db.list_job_events(job)
-    assert await db.list_cancel_requested([job]) == set(), "a final job is not listed, whatever its flag"
+    await metadata_store.set_job_status(job, Status.FAILED, error_type="ValueError", error_hash=_hash("boom"))
+    events = await metadata_store.list_job_events(job)
+    assert await metadata_store.list_cancel_requested([job]) == set(), "a final job is not listed, whatever its flag"
     assert [e.type for e in events] == ["queued", "running", "cancel_requested", "failed"], (
         "one event per change, none for a repeat"
     )
@@ -415,56 +459,64 @@ async def _check_job_events(db: Database) -> None:
     )
     assert events[2].status is Status.RUNNING, "a cancel request keeps the status the job had"
 
-    assert await db.request_job_cancel(job) is False, "a final job cannot be asked to cancel"
-    assert await db.request_job_cancel("no-such-job") is False
-    assert len(await db.list_job_events(job)) == 4, "a refused request writes no event"
+    assert await metadata_store.request_job_cancel(job) is False, "a final job cannot be asked to cancel"
+    assert await metadata_store.request_job_cancel("no-such-job") is False
+    assert len(await metadata_store.list_job_events(job)) == 4, "a refused request writes no event"
 
     # the other statuses make their events, and a job going back to the queue makes a `queued` one
-    other = await db.create_job("events")
-    await db.set_job_status(other, Status.RUNNING)
-    await db.set_job_status(other, Status.INIT)
-    await db.set_job_status(other, Status.RUNNING)
-    await db.set_job_status(other, Status.SUCCESS)
-    third = await db.create_job("events")
-    await db.set_job_status(third, Status.CANCELLED)
-    assert [e.type for e in await db.list_job_events(other)] == ["queued", "running", "queued", "running", "succeeded"]
-    assert [e.type for e in await db.list_job_events(third)] == ["queued", "cancelled"]
+    other = await metadata_store.create_job("events")
+    await metadata_store.set_job_status(other, Status.RUNNING)
+    await metadata_store.set_job_status(other, Status.INIT)
+    await metadata_store.set_job_status(other, Status.RUNNING)
+    await metadata_store.set_job_status(other, Status.SUCCESS)
+    third = await metadata_store.create_job("events")
+    await metadata_store.set_job_status(third, Status.CANCELLED)
+    assert [e.type for e in await metadata_store.list_job_events(other)] == [
+        "queued",
+        "running",
+        "queued",
+        "running",
+        "succeeded",
+    ]
+    assert [e.type for e in await metadata_store.list_job_events(third)] == ["queued", "cancelled"]
     try:
-        await db.set_job_status("no-such-job", Status.RUNNING)
+        await metadata_store.set_job_status("no-such-job", Status.RUNNING)
     except LookupError:
         pass
-    assert await db.list_job_events("no-such-job") == [], "a refused change writes no event"
+    assert await metadata_store.list_job_events("no-such-job") == [], "a refused change writes no event"
 
     # reading: after, limit, and the events of several jobs in one query
     first, second = events[0], events[1]
-    assert [e.seq for e in await db.list_job_events(job, after=first.seq)] == [e.seq for e in events[1:]]
-    assert [e.seq for e in await db.list_job_events(job, limit=2)] == [first.seq, second.seq]
-    assert await db.list_job_events(job, after=events[-1].seq) == []
-    polled = await db.poll_job_events([job, third], after=0)
+    assert [e.seq for e in await metadata_store.list_job_events(job, after=first.seq)] == [e.seq for e in events[1:]]
+    assert [e.seq for e in await metadata_store.list_job_events(job, limit=2)] == [first.seq, second.seq]
+    assert await metadata_store.list_job_events(job, after=events[-1].seq) == []
+    polled = await metadata_store.poll_job_events([job, third], after=0)
     assert [e.seq for e in polled] == sorted(e.seq for e in polled), "one query, in order"
     assert {e.job_id for e in polled} == {job, third} and len(polled) == 6
-    assert await db.poll_job_events([], after=0) == []
-    assert {e.job_id for e in await db.poll_job_events([job], after=second.seq)} == {job}
+    assert await metadata_store.poll_job_events([], after=0) == []
+    assert {e.job_id for e in await metadata_store.poll_job_events([job], after=second.seq)} == {job}
 
 
-async def _check_trigger_jobs(db: Database) -> None:
+async def _check_trigger_jobs(metadata_store: MetadataStore) -> None:
     """One job for one trigger: creating or finding it, also when two calls arrive at once, and replacing what a job that was
     never queued was created with."""
     when = datetime(2026, 11, 27, 9, 30, tzinfo=timezone(timedelta(hours=2)))
 
     async def trigger(name: str = "triggered", source: str = "mail:a", id: str = "m-1", **more: Any):
         more.setdefault("input_hash", _hash("in"))
-        return await db.create_or_find_job(name, trigger_source=source, trigger_id=id, **more)
+        return await metadata_store.create_or_find_job(name, trigger_source=source, trigger_id=id, **more)
 
     row, created = await trigger(job_version="1", job_hash=_hash("job"))
     assert created is True and row.status is Status.INIT, "a trigger that has no job makes one, in INIT"
     assert (row.name, row.trigger_source, row.trigger_id, row.scheduled_for) == ("triggered", "mail:a", "m-1", None)
     assert (row.input_hash, row.job_version, row.job_hash) == (_hash("in"), "1", _hash("job"))
     assert row.queued_at is None and row.resumable is False and row.resumed_from is None
-    assert await db.get_job(row.job_id) == row, "create_or_find_job returns the job's row"
+    assert await metadata_store.get_job(row.job_id) == row, "create_or_find_job returns the job's row"
     again, created = await trigger(input_hash=_hash("other"), job_version="2", resumable=True)
     assert created is False and again == row, "the same trigger finds the job, and changes nothing of it"
-    assert [e.type for e in await db.list_job_events(row.job_id)] == ["queued"], "one job, one `queued` event"
+    assert [e.type for e in await metadata_store.list_job_events(row.job_id)] == ["queued"], (
+        "one job, one `queued` event"
+    )
 
     changes: tuple[dict[str, Any], ...] = (
         {"name": "another"},
@@ -490,10 +542,10 @@ async def _check_trigger_jobs(db: Database) -> None:
     else:
         raise AssertionError("a scheduled_for without a time zone must raise ValueError")
 
-    plain = await db.get_job(await db.create_job("triggered"))
+    plain = await metadata_store.get_job(await metadata_store.create_job("triggered"))
     assert plain is not None and (plain.trigger_source, plain.trigger_id, plain.scheduled_for) == (None, None, None)
     assert plain.queued_at is None, "a new job is not queued yet"
-    assert await db.create_job("triggered") != plain.job_id, "jobs without a trigger are not held to one"
+    assert await metadata_store.create_job("triggered") != plain.job_id, "jobs without a trigger are not held to one"
 
     # two calls at the same moment make one job, with and without a scheduled_for
     for n, scheduled in enumerate((None, when) * 10):
@@ -502,12 +554,12 @@ async def _check_trigger_jobs(db: Database) -> None:
         )
         assert [first[1], second[1]].count(True) == 1, f"exactly one of two calls creates the job ({scheduled=})"
         assert first[0].job_id == second[0].job_id, f"and both get that job ({scheduled=})"
-        events = await db.list_job_events(first[0].job_id)
+        events = await metadata_store.list_job_events(first[0].job_id)
         assert [e.type for e in events] == ["queued"], "with one `queued` event"
 
     # resuming has the rules of create_job
-    kept = await db.create_job("old", resumable=True)
-    lost = await db.create_job("old")
+    kept = await metadata_store.create_job("old", resumable=True)
+    lost = await metadata_store.create_job("old")
     resumed, _ = await trigger(id="resume", resume_from=kept)
     assert resumed.resumed_from == kept and resumed.resumable is True, "a job that resumes another is resumable"
     for bad, error in ((lost, ValueError), ("no-such-job", LookupError)):
@@ -523,161 +575,175 @@ async def _check_trigger_jobs(db: Database) -> None:
     # a job that is not queued is replaced
     job, _ = await trigger(id="update", resumable=True)
     assert (
-        await db.update_unqueued_job(job.job_id, input_hash=_hash("new"), job_version="2", job_hash=_hash("job 2"))
+        await metadata_store.update_unqueued_job(
+            job.job_id, input_hash=_hash("new"), job_version="2", job_hash=_hash("job 2")
+        )
         is True
     ), "a job that is INIT and not queued can be updated"
-    row = await db.get_job(job.job_id)
+    row = await metadata_store.get_job(job.job_id)
     assert row is not None and (row.input_hash, row.job_version, row.job_hash) == (_hash("new"), "2", _hash("job 2"))
     assert row.resumable is False and row.resumed_from is None, "the latest resumable and resume_from count"
     assert row.queued_at is None and row.status is Status.INIT
-    assert await db.update_unqueued_job(job.job_id, input_hash=_hash("new"), resume_from=kept) is True
-    row = await db.get_job(job.job_id)
+    assert await metadata_store.update_unqueued_job(job.job_id, input_hash=_hash("new"), resume_from=kept) is True
+    row = await metadata_store.get_job(job.job_id)
     assert row is not None and row.resumed_from == kept and row.resumable is True
     for bad, error in ((lost, ValueError), ("no-such-job", LookupError)):
         try:
-            await db.update_unqueued_job(job.job_id, input_hash=_hash("x"), resume_from=bad)
+            await metadata_store.update_unqueued_job(job.job_id, input_hash=_hash("x"), resume_from=bad)
         except error:
             pass
         else:
             raise AssertionError(f"updating to resume {bad!r} must raise {error.__name__}")
-    assert await db.get_job(job.job_id) == row, "a refused update changes nothing"
-    assert [e.type for e in await db.list_job_events(job.job_id)] == ["queued"], "an update writes no event"
+    assert await metadata_store.get_job(job.job_id) == row, "a refused update changes nothing"
+    assert [e.type for e in await metadata_store.list_job_events(job.job_id)] == ["queued"], "an update writes no event"
 
     queued, _ = await trigger(id="update-queued")
-    assert await db.mark_job_queued(queued.job_id, _hash("in")) is True
+    assert await metadata_store.mark_job_queued(queued.job_id, _hash("in")) is True
     running, _ = await trigger(id="update-running")
-    assert await db.start_job(running.job_id) is True
+    assert await metadata_store.start_job(running.job_id) is True
     cancelled, _ = await trigger(id="update-cancelled")
-    assert await db.cancel_queued_job(cancelled.job_id) is True
+    assert await metadata_store.cancel_queued_job(cancelled.job_id) is True
     for what in (queued, running, cancelled):
-        before = await db.get_job(what.job_id)
-        assert await db.update_unqueued_job(what.job_id, input_hash=_hash("late")) is False, (
+        before = await metadata_store.get_job(what.job_id)
+        assert await metadata_store.update_unqueued_job(what.job_id, input_hash=_hash("late")) is False, (
             "a job that is queued, or not INIT, is not updated"
         )
-        assert await db.get_job(what.job_id) == before
-    assert await db.update_unqueued_job("no-such-job", input_hash=_hash("late")) is False
+        assert await metadata_store.get_job(what.job_id) == before
+    assert await metadata_store.update_unqueued_job("no-such-job", input_hash=_hash("late")) is False
 
 
-async def _check_queued_at(db: Database) -> None:
+async def _check_queued_at(metadata_store: MetadataStore) -> None:
     """`queued_at` is set once, and only for the input that the job has: by a caller that sent it, by a worker that received it
     (in the step that takes or fails the job), and by the failing of a dead-lettered job."""
     mine, old = _hash("input: current"), _hash("input: old")
     boom = _hash("boom")
 
     async def new() -> str:
-        return await db.create_job("queued", input_hash=mine)
+        return await metadata_store.create_job("queued", input_hash=mine)
 
     async def state(job_id: str) -> tuple[Status, datetime | None, list[str]]:
-        row = await db.get_job(job_id)
+        row = await metadata_store.get_job(job_id)
         assert row is not None
-        return row.status, row.queued_at, [e.type for e in await db.list_job_events(job_id)]
+        return row.status, row.queued_at, [e.type for e in await metadata_store.list_job_events(job_id)]
 
     # a caller that sent the message
     job = await new()
-    assert await db.mark_job_queued(job, old) is False, "another input does not mark the job queued"
+    assert await metadata_store.mark_job_queued(job, old) is False, "another input does not mark the job queued"
     assert await state(job) == (Status.INIT, None, ["queued"])
-    assert await db.mark_job_queued(job, mine) is True
+    assert await metadata_store.mark_job_queued(job, mine) is True
     status, first, events = await state(job)
     assert status is Status.INIT and events == ["queued"], "marking a job queued changes no status and writes no event"
     assert first is not None and first.tzinfo is not None, "queued_at is a timezone-aware time"
     await asyncio.sleep(0.01)
-    assert await db.mark_job_queued(job, mine) is False, "the first confirmation stays"
-    assert await db.start_job(job, input_hash=mine) is True
+    assert await metadata_store.mark_job_queued(job, mine) is False, "the first confirmation stays"
+    assert await metadata_store.start_job(job, input_hash=mine) is True
     assert (await state(job))[1] == first, "and a worker keeps it too"
-    assert await db.mark_job_queued("no-such-job", mine) is False
+    assert await metadata_store.mark_job_queued("no-such-job", mine) is False
     taken = await new()
-    assert await db.start_job(taken) is True
+    assert await metadata_store.start_job(taken) is True
     assert (await state(taken))[1] is None, "a start without a message's hash does not set queued_at"
-    assert await db.mark_job_queued(taken, mine) is True, "a job that a worker already has can still be marked"
+    assert await metadata_store.mark_job_queued(taken, mine) is True, (
+        "a job that a worker already has can still be marked"
+    )
 
     # a worker that starts a job for a message
     job = await new()
-    assert await db.start_job(job, "w1", 30, input_hash=old) is False, "an outdated message does not start the job"
+    assert await metadata_store.start_job(job, "w1", 30, input_hash=old) is False, (
+        "an outdated message does not start the job"
+    )
     assert await state(job) == (Status.INIT, None, ["queued"]), "and changes nothing"
-    row = await db.get_job(job)
+    row = await metadata_store.get_job(job)
     assert row is not None and row.executions == 0 and row.worker_id is None
-    assert await db.start_job(job, "w1", 30, input_hash=mine) is True
+    assert await metadata_store.start_job(job, "w1", 30, input_hash=mine) is True
     status, queued_at, events = await state(job)
     assert status is Status.RUNNING and queued_at is not None and events == ["queued", "running"]
-    assert await db.start_job(job, "w2", 30, input_hash=mine) is False, "a job is not started twice"
+    assert await metadata_store.start_job(job, "w2", 30, input_hash=mine) is False, "a job is not started twice"
 
     # a worker that takes a lost job over for a message
     short = 0.05
     job = await new()
-    assert await db.start_job(job, "w1", short) is True
+    assert await metadata_store.start_job(job, "w1", short) is True
     await asyncio.sleep(short * 3)
-    assert await db.take_over_job(job, "w2", 30, input_hash=old) is False, "an outdated message takes nothing over"
+    assert await metadata_store.take_over_job(job, "w2", 30, input_hash=old) is False, (
+        "an outdated message takes nothing over"
+    )
     assert await state(job) == (Status.RUNNING, None, ["queued", "running"])
-    row = await db.get_job(job)
+    row = await metadata_store.get_job(job)
     assert row is not None and row.worker_id == "w1" and row.executions == 1
-    assert await db.take_over_job(job, "w2", 30, input_hash=mine) is True
+    assert await metadata_store.take_over_job(job, "w2", 30, input_hash=mine) is True
     status, queued_at, events = await state(job)
     assert status is Status.RUNNING and queued_at is not None and events == ["queued", "running", "lost", "running"]
-    assert await db.take_over_job(job, "w3", 30, input_hash=mine) is False, "a live lease is not taken over"
+    assert await metadata_store.take_over_job(job, "w3", 30, input_hash=mine) is False, "a live lease is not taken over"
 
     # a worker that fails a job for a message, before it started it
     job = await new()
-    assert await db.fail_job_from_message(job, old, "Boom", boom) is False, "an outdated message fails nothing"
+    assert await metadata_store.fail_job_from_message(job, old, "Boom", boom) is False, (
+        "an outdated message fails nothing"
+    )
     assert await state(job) == (Status.INIT, None, ["queued"])
-    assert await db.fail_job_from_message(job, mine, "Boom", boom) is True
+    assert await metadata_store.fail_job_from_message(job, mine, "Boom", boom) is True
     status, queued_at, events = await state(job)
     assert status is Status.FAILED and queued_at is not None and events == ["queued", "failed"]
-    row = await db.get_job(job)
+    row = await metadata_store.get_job(job)
     assert row is not None and (row.error_type, row.error_hash) == ("Boom", boom) and row.completed_at is not None
-    last = (await db.list_job_events(job))[-1]
+    last = (await metadata_store.list_job_events(job))[-1]
     assert (last.status, last.error_type, last.error_hash) == (Status.FAILED, "Boom", boom)
-    assert await db.fail_job_from_message(job, mine, "Boom", boom) is False, "a final job stays as it is"
-    assert await db.fail_job_from_message("no-such-job", mine, "Boom", boom) is False
+    assert await metadata_store.fail_job_from_message(job, mine, "Boom", boom) is False, "a final job stays as it is"
+    assert await metadata_store.fail_job_from_message("no-such-job", mine, "Boom", boom) is False
 
     # and after it took it: only the owner
     job = await new()
-    assert await db.start_job(job, "w1", 30) is True
+    assert await metadata_store.start_job(job, "w1", 30) is True
     owner = JobOwner(worker_id="w1", executions=1)
-    assert await db.fail_job_from_message(job, mine, "Boom", boom) is False, "a running job needs its owner"
+    assert await metadata_store.fail_job_from_message(job, mine, "Boom", boom) is False, "a running job needs its owner"
     for stranger in (JobOwner(worker_id="w2", executions=1), JobOwner(worker_id="w1", executions=2)):
-        assert await db.fail_job_from_message(job, mine, "Boom", boom, owner=stranger) is False
-    assert await db.fail_job_from_message(job, old, "Boom", boom, owner=owner) is False
+        assert await metadata_store.fail_job_from_message(job, mine, "Boom", boom, owner=stranger) is False
+    assert await metadata_store.fail_job_from_message(job, old, "Boom", boom, owner=owner) is False
     assert await state(job) == (Status.RUNNING, None, ["queued", "running"])
-    assert await db.fail_job_from_message(job, mine, "Boom", boom, owner=owner) is True
+    assert await metadata_store.fail_job_from_message(job, mine, "Boom", boom, owner=owner) is True
     status, queued_at, _ = await state(job)
-    row = await db.get_job(job)
+    row = await metadata_store.get_job(job)
     assert status is Status.FAILED and queued_at is not None and row is not None and row.lease_expires_at is None
-    assert await db.fail_job_from_message(await new(), mine, "Boom", boom, owner=owner) is False, (
+    assert await metadata_store.fail_job_from_message(await new(), mine, "Boom", boom, owner=owner) is False, (
         "with an owner, the job must be running"
     )
 
     # a job that was never given an input hash matches no message
-    bare = await db.create_job("queued")
-    assert await db.start_job(bare, input_hash=mine) is False
-    assert await db.mark_job_queued(bare, mine) is False
+    bare = await metadata_store.create_job("queued")
+    assert await metadata_store.start_job(bare, input_hash=mine) is False
+    assert await metadata_store.mark_job_queued(bare, mine) is False
 
     # a dead-lettered job was queued
     job = await new()
-    assert await db.fail_queued_job(job, "DeadLettered", _hash("DeadLettered")) is True
+    assert await metadata_store.fail_queued_job(job, "DeadLettered", _hash("DeadLettered")) is True
     assert (await state(job))[1] is not None, "fail_queued_job sets queued_at"
     job = await new()
-    assert await db.mark_job_queued(job, mine) is True
+    assert await metadata_store.mark_job_queued(job, mine) is True
     first = (await state(job))[1]
     await asyncio.sleep(0.01)
-    assert await db.fail_queued_job(job, "DeadLettered", _hash("DeadLettered")) is True
+    assert await metadata_store.fail_queued_job(job, "DeadLettered", _hash("DeadLettered")) is True
     assert (await state(job))[1] == first, "and keeps the one it had"
     live = await new()
-    assert await db.start_job(live, "w1", 30) is True
-    assert await db.fail_queued_job(live, "DeadLettered", _hash("DeadLettered")) is False
+    assert await metadata_store.start_job(live, "w1", 30) is True
+    assert await metadata_store.fail_queued_job(live, "DeadLettered", _hash("DeadLettered")) is False
     assert (await state(live))[1] is None, "a refused step does not set queued_at"
 
     # an update and a message with the old input at the same moment: the step checks the hash itself, so one of the two wins
     for step in ("start", "mark") * 10:
-        job = await db.create_job("queued", input_hash=mine)
-        other = db.start_job(job, input_hash=mine) if step == "start" else db.mark_job_queued(job, mine)
-        updated, done = await asyncio.gather(db.update_unqueued_job(job, input_hash=old), other)
+        job = await metadata_store.create_job("queued", input_hash=mine)
+        other = (
+            metadata_store.start_job(job, input_hash=mine)
+            if step == "start"
+            else metadata_store.mark_job_queued(job, mine)
+        )
+        updated, done = await asyncio.gather(metadata_store.update_unqueued_job(job, input_hash=old), other)
         assert updated != done, f"an update and `{step}` of the replaced input must not both win, or both lose"
-        row = await db.get_job(job)
+        row = await metadata_store.get_job(job)
         assert row is not None and row.input_hash == (old if updated else mine)
         assert (row.queued_at is None) is updated
 
 
-async def _check_stuck_jobs(db: Database) -> None:
+async def _check_stuck_jobs(metadata_store: MetadataStore) -> None:
     """Finding the jobs that nothing will finish, and failing one only if it is still stuck (docs/specs/submitted-jobs.md#stuck-jobs)."""
     short = 0.05  # seconds: a lease that is about to end
     age = timedelta(seconds=short)
@@ -685,20 +751,20 @@ async def _check_stuck_jobs(db: Database) -> None:
     lost_, unsent_ = StuckReason.WORKER_LOST, StuckReason.NOT_CONFIRMED_QUEUED
 
     async def listed(older_than: timedelta = age) -> dict[str, tuple[JobRow, StuckReason, datetime]]:
-        found = await db.list_stuck_jobs(older_than, 100_000)
+        found = await metadata_store.list_stuck_jobs(older_than, 100_000)
         return {row.job_id: (row, reason, before) for row, reason, before in found}
 
     async def new() -> str:
-        return await db.create_job("stuck", input_hash=_hash("in"))
+        return await metadata_store.create_job("stuck", input_hash=_hash("in"))
 
     async def lost(job_id: str | None = None) -> str:
         job_id = job_id or await new()
-        assert await db.start_job(job_id, worker_id="w1", lease=short) is True
+        assert await metadata_store.start_job(job_id, worker_id="w1", lease=short) is True
         return job_id
 
     # the two kinds of stuck job, and those that are not stuck
     unsent = await new()
-    triggered, _ = await db.create_or_find_job(
+    triggered, _ = await metadata_store.create_or_find_job(
         "stuck",
         trigger_source="mail:stuck",
         trigger_id="m-1",
@@ -706,19 +772,19 @@ async def _check_stuck_jobs(db: Database) -> None:
         input_hash=_hash("in"),
     )
     gone = await lost()
-    resumable = await lost(await db.create_job("stuck", resumable=True))
+    resumable = await lost(await metadata_store.create_job("stuck", resumable=True))
     waiting = await new()
-    assert await db.mark_job_queued(waiting, _hash("in")) is True
+    assert await metadata_store.mark_job_queued(waiting, _hash("in")) is True
     live = await new()
-    assert await db.start_job(live, worker_id="w1", lease=30) is True
+    assert await metadata_store.start_job(live, worker_id="w1", lease=30) is True
     here = await new()  # run in the process that started it: no lease
-    assert await db.start_job(here, worker_id="process-1") is True
+    assert await metadata_store.start_job(here, worker_id="process-1") is True
     returned = await lost()
-    await db.set_job_status(returned, Status.INIT)  # put back: it has started, so it was queued
+    await metadata_store.set_job_status(returned, Status.INIT)  # put back: it has started, so it was queued
     done = await lost()
-    await db.set_job_status(done, Status.SUCCESS)
+    await metadata_store.set_job_status(done, Status.SUCCESS)
     cancelled = await new()
-    assert await db.cancel_queued_job(cancelled) is True
+    assert await metadata_store.cancel_queued_job(cancelled) is True
     await asyncio.sleep(short * 4)
 
     found = await listed()
@@ -726,7 +792,7 @@ async def _check_stuck_jobs(db: Database) -> None:
     for job_id, reason in expected.items():
         assert job_id in found and found[job_id][1] is reason, f"a stuck job is listed, with the reason {reason.value}"
         row, _, before = found[job_id]
-        assert row == await db.get_job(job_id), "with the job's row"
+        assert row == await metadata_store.get_job(job_id), "with the job's row"
         assert before.tzinfo is not None, "stuck_before is timezone-aware"
         since = row.lease_expires_at if reason is lost_ else row.created_at
         assert since is not None and since < before, "the age is measured against stuck_before"
@@ -744,14 +810,14 @@ async def _check_stuck_jobs(db: Database) -> None:
     )
 
     # the oldest first, at most `limit`
-    everything = await db.list_stuck_jobs(age, 100_000)
+    everything = await metadata_store.list_stuck_jobs(age, 100_000)
     since = [row.lease_expires_at if reason is lost_ else row.created_at for row, reason, _ in everything]
     assert all(a is not None and b is not None and a <= b for a, b in zip(since, since[1:], strict=False)), (
         "the oldest first, by when the lease ended or the job was created"
     )
-    first = [row.job_id for row, _, _ in await db.list_stuck_jobs(age, 2)]
+    first = [row.job_id for row, _, _ in await metadata_store.list_stuck_jobs(age, 2)]
     assert first == [row.job_id for row, _, _ in everything[:2]], "at most `limit` jobs, the oldest"
-    assert await db.list_stuck_jobs(age, 0) == []
+    assert await metadata_store.list_stuck_jobs(age, 0) == []
 
     # the age of a lost job is counted from when its lease ended, not from when it was created
     old = await new()
@@ -762,10 +828,10 @@ async def _check_stuck_jobs(db: Database) -> None:
     assert old in await listed()
 
     async def left_alone(job_id: str, reason: StuckReason, before: datetime, why: str) -> None:
-        row, events = await db.get_job(job_id), await db.list_job_events(job_id)
-        assert await db.fail_stuck_job(job_id, reason, before, *error) is False, why
-        assert await db.get_job(job_id) == row, f"{why}, and nothing is written"
-        assert await db.list_job_events(job_id) == events, f"{why}, and no event is written"
+        row, events = await metadata_store.get_job(job_id), await metadata_store.list_job_events(job_id)
+        assert await metadata_store.fail_stuck_job(job_id, reason, before, *error) is False, why
+        assert await metadata_store.get_job(job_id) == row, f"{why}, and nothing is written"
+        assert await metadata_store.list_job_events(job_id) == events, f"{why}, and no event is written"
 
     found = await listed()
     before = found[unsent][2]
@@ -780,8 +846,8 @@ async def _check_stuck_jobs(db: Database) -> None:
     await left_alone(returned, unsent_, later, "a job that has started is not NOT_CONFIRMED_QUEUED")
     await left_alone(done, lost_, later, "a finished job is not failed")
     await left_alone(cancelled, unsent_, later, "a cancelled job is not failed")
-    assert await db.fail_stuck_job("no-such-job", unsent_, before, *error) is False
-    assert await db.fail_stuck_job("no-such-job", lost_, before, *error) is False
+    assert await metadata_store.fail_stuck_job("no-such-job", unsent_, before, *error) is False
+    assert await metadata_store.fail_stuck_job("no-such-job", lost_, before, *error) is False
 
     # what happened to a job after it was listed
     queued, started = await new(), await new()
@@ -789,44 +855,46 @@ async def _check_stuck_jobs(db: Database) -> None:
     await asyncio.sleep(short * 4)
     found = await listed()
     assert {queued, started, taken, renewed, back, finished} <= set(found)
-    assert await db.mark_job_queued(queued, _hash("in")) is True
+    assert await metadata_store.mark_job_queued(queued, _hash("in")) is True
     await left_alone(queued, unsent_, found[queued][2], "a job that was queued after the listing is not failed")
-    assert await db.start_job(started, worker_id="w2", lease=30) is True
+    assert await metadata_store.start_job(started, worker_id="w2", lease=30) is True
     await left_alone(started, unsent_, found[started][2], "a job that was started after the listing is not failed")
-    assert await db.take_over_job(taken, "w2", 30) is True
+    assert await metadata_store.take_over_job(taken, "w2", 30) is True
     await left_alone(taken, lost_, found[taken][2], "a job that was taken over after the listing is not failed")
-    assert await db.renew_job_leases("w1", {renewed: 1}, 30) == {renewed}
+    assert await metadata_store.renew_job_leases("w1", {renewed: 1}, 30) == {renewed}
     await left_alone(renewed, lost_, found[renewed][2], "a job whose worker renewed its lease is not failed")
-    await db.set_job_status(back, Status.INIT)
+    await metadata_store.set_job_status(back, Status.INIT)
     await left_alone(back, lost_, found[back][2], "a job that was put back after the listing is not failed")
     await left_alone(back, unsent_, found[back][2] + timedelta(hours=1), "and it is not NOT_CONFIRMED_QUEUED")
-    await db.set_job_status(finished, Status.SUCCESS, owner=JobOwner(worker_id="w1", executions=1))
+    await metadata_store.set_job_status(finished, Status.SUCCESS, owner=JobOwner(worker_id="w1", executions=1))
     await left_alone(finished, lost_, found[finished][2], "a job that finished after the listing is not failed")
 
     # failing one
     kept = await new()
-    assert await db.mark_job_queued(kept, _hash("in")) is True
+    assert await metadata_store.mark_job_queued(kept, _hash("in")) is True
     await lost(kept)
     await asyncio.sleep(short * 4)
     found = await listed()
     first_queued = found[kept][0].queued_at
     for job_id, reason in ((unsent, unsent_), (triggered.job_id, unsent_), (gone, lost_), (kept, lost_)):
-        assert await db.fail_stuck_job(job_id, reason, found[job_id][2], *error) is True, "a stuck job is failed"
-        row = await db.get_job(job_id)
+        assert await metadata_store.fail_stuck_job(job_id, reason, found[job_id][2], *error) is True, (
+            "a stuck job is failed"
+        )
+        row = await metadata_store.get_job(job_id)
         assert row is not None and row.status is Status.FAILED and row.completed_at is not None
         assert (row.error_type, row.error_hash, row.lease_expires_at) == (*error, None)
         assert row.queued_at is not None, "fail_stuck_job sets queued_at"
-        last = (await db.list_job_events(job_id))[-1]
+        last = (await metadata_store.list_job_events(job_id))[-1]
         assert (last.type, last.status, last.error_type) == ("failed", Status.FAILED, "Stuck"), "with its event"
-        assert await db.fail_stuck_job(job_id, reason, found[job_id][2], *error) is False, "and only once"
+        assert await metadata_store.fail_stuck_job(job_id, reason, found[job_id][2], *error) is False, "and only once"
         assert job_id not in await listed()
-    row = await db.get_job(kept)
+    row = await metadata_store.get_job(kept)
     assert row is not None and row.queued_at == first_queued, "and keeps the queued_at it had"
-    assert await db.update_unqueued_job(triggered.job_id, input_hash=_hash("in")) is False
-    assert await db.take_over_job(gone, "w2", 30) is False, "a failed job is not taken over"
-    assert await db.renew_job_leases("w1", {gone: 1}, 30) == set()
+    assert await metadata_store.update_unqueued_job(triggered.job_id, input_hash=_hash("in")) is False
+    assert await metadata_store.take_over_job(gone, "w2", 30) is False, "a failed job is not taken over"
+    assert await metadata_store.renew_job_leases("w1", {gone: 1}, 30) == set()
     try:
-        await db.set_job_status(gone, Status.SUCCESS, owner=JobOwner(worker_id="w1", executions=1))
+        await metadata_store.set_job_status(gone, Status.SUCCESS, owner=JobOwner(worker_id="w1", executions=1))
     except JobLost:
         pass
     else:
@@ -837,16 +905,16 @@ async def _check_stuck_jobs(db: Database) -> None:
     await asyncio.sleep(short * 4)
     found = await listed()
     for n, job_id in enumerate(racing):
-        take = db.take_over_job(job_id, "w2", 30)
-        fail = db.fail_stuck_job(job_id, lost_, found[job_id][2], *error)
+        take = metadata_store.take_over_job(job_id, "w2", 30)
+        fail = metadata_store.fail_stuck_job(job_id, lost_, found[job_id][2], *error)
         if n % 2:
             failed, took = await asyncio.gather(fail, take)
         else:
             took, failed = await asyncio.gather(take, fail)
         assert took != failed, "take_over_job and fail_stuck_job must not both win, or both lose"
-        row = await db.get_job(job_id)
+        row = await metadata_store.get_job(job_id)
         assert row is not None and row.status is (Status.RUNNING if took else Status.FAILED)
-        types = [e.type for e in await db.list_job_events(job_id)]
+        types = [e.type for e in await metadata_store.list_job_events(job_id)]
         assert types == ["queued", "running", *(["lost", "running"] if took else ["failed"])], (
             "only the winner writes events"
         )
@@ -861,7 +929,7 @@ async def _together(rule: str, *calls: Awaitable[Any]) -> list[Any]:
     return results
 
 
-async def _check_groups(db: Database) -> None:
+async def _check_groups(metadata_store: MetadataStore) -> None:
     """A group is a label on attempts, and the jobs that the attempts of a group started are listed by it. A new job is written
     from one `JobRecord`, every field of it."""
     for attempt_id, group in (
@@ -870,27 +938,27 @@ async def _check_groups(db: Database) -> None:
         ("other-group", "other"),
         ("no-group", None),
     ):
-        await db.create_attempt(_attempt_record(None, attempt_id, group_id=group))
-        row = await db.get_attempt(attempt_id)
+        await metadata_store.create_attempt(_attempt_record(None, attempt_id, group_id=group))
+        row = await metadata_store.get_attempt(attempt_id)
         assert row is not None and row.group_id == group, "an attempt keeps its group_id, and none is None"
-    listed = [row.attempt_id for row in await db.list_attempts(group_id="a-group")]
+    listed = [row.attempt_id for row in await metadata_store.list_attempts(group_id="a-group")]
     assert listed == ["group-b", "group-a"], (
         "list_attempts(group_id=) gives the group's attempts only, in the order made"
     )
-    assert await db.list_attempts(group_id="no-such-group") == []
+    assert await metadata_store.list_attempts(group_id="no-such-group") == []
 
-    assert await db.list_jobs(group_id="a-group") == [], "a group whose runs started no job has none"
+    assert await metadata_store.list_jobs(group_id="a-group") == [], "a group whose runs started no job has none"
     started = (("group-job-z", "group-b"), ("group-job-m", "other-group"), ("group-job-a", "group-a"))
     for job_id, parent in (*started, ("group-job-none", None), ("group-job-quiet", "no-group")):
-        await db.create_job("grouped", job_id=job_id, parent_attempt_id=parent)
+        await metadata_store.create_job("grouped", job_id=job_id, parent_attempt_id=parent)
         await asyncio.sleep(0.01)  # so that "oldest" does not depend on a tie
-    jobs = await db.list_jobs(group_id="a-group")
+    jobs = await metadata_store.list_jobs(group_id="a-group")
     assert [job.job_id for job in jobs] == ["group-job-z", "group-job-a"], (
         "list_jobs gives the jobs that the group's attempts started, oldest first, and no others"
     )
-    assert jobs[0] == await db.get_job("group-job-z"), "list_jobs returns the jobs' rows"
-    assert [job.job_id for job in await db.list_jobs(group_id="other")] == ["group-job-m"]
-    assert await db.list_jobs(group_id="no-such-group") == []
+    assert jobs[0] == await metadata_store.get_job("group-job-z"), "list_jobs returns the jobs' rows"
+    assert [job.job_id for job in await metadata_store.list_jobs(group_id="other")] == ["group-job-m"]
+    assert await metadata_store.list_jobs(group_id="no-such-group") == []
 
     record = JobRecord(
         job_id="from-a-record",
@@ -902,8 +970,8 @@ async def _check_groups(db: Database) -> None:
         input_hash=_hash("in"),
         parent_attempt_id="group-a",
     )
-    assert await db.insert_job(record) == "from-a-record", "insert_job returns the record's job_id"
-    row = await db.get_job("from-a-record")
+    assert await metadata_store.insert_job(record) == "from-a-record", "insert_job returns the record's job_id"
+    row = await metadata_store.get_job("from-a-record")
     assert row is not None
     written = {name: getattr(row, name) for name in JobRecord.model_fields}
     assert written == record.model_dump(), "insert_job writes every field of the record"
@@ -919,103 +987,111 @@ async def _check_groups(db: Database) -> None:
         trigger_id="nightly",
         scheduled_for=when,
     )
-    row, created = await db.insert_or_find_job(record)
+    row, created = await metadata_store.insert_or_find_job(record)
     assert created is True, "insert_or_find_job inserts the job of a new trigger"
     written = {name: getattr(row, name) for name in JobRecord.model_fields}
     assert written == record.model_dump(), "insert_or_find_job writes every field of the record"
-    again = await db.insert_or_find_job(record.model_copy(update={"job_id": "from-a-second-call"}))
+    again = await metadata_store.insert_or_find_job(record.model_copy(update={"job_id": "from-a-second-call"}))
     assert again == (row, False), "insert_or_find_job finds the job of a trigger that has one"
 
 
-async def _check_creates_together(db: Database) -> None:
+async def _check_creates_together(metadata_store: MetadataStore) -> None:
     """Many jobs created at once: each is written, with its one event."""
     rule = "calls made together must each work: create_job"
-    ids = await _together(rule, *(db.create_job("together") for _ in range(20)))
+    ids = await _together(rule, *(metadata_store.create_job("together") for _ in range(20)))
     assert len(set(ids)) == 20, f"{rule}: the ids differ"
     for job_id in ids:
-        assert await db.get_job(job_id) is not None, f"{rule}: a job that create_job returned must be there"
-        assert [e.type for e in await db.list_job_events(job_id)] == ["queued"], f"{rule}: with its `queued` event"
+        assert await metadata_store.get_job(job_id) is not None, f"{rule}: a job that create_job returned must be there"
+        assert [e.type for e in await metadata_store.list_job_events(job_id)] == ["queued"], (
+            f"{rule}: with its `queued` event"
+        )
 
 
-async def _check_steps_together(db: Database) -> None:
+async def _check_steps_together(metadata_store: MetadataStore) -> None:
     """Workers start jobs while a client asks for the same ones to be cancelled: steps of two kinds, each of several
     statements, at once."""
     rule = "calls made together must each work: start_job and request_job_cancel"
-    ids = [await db.create_job("together") for _ in range(10)]
+    ids = [await metadata_store.create_job("together") for _ in range(10)]
     results = await _together(
-        rule, *(db.start_job(job_id) for job_id in ids), *(db.request_job_cancel(job_id) for job_id in ids)
+        rule,
+        *(metadata_store.start_job(job_id) for job_id in ids),
+        *(metadata_store.request_job_cancel(job_id) for job_id in ids),
     )
     for job_id, started, asked in zip(ids, results[:10], results[10:], strict=True):
-        row = await db.get_job(job_id)
+        row = await metadata_store.get_job(job_id)
         assert row is not None and asked is True and row.cancel_requested, f"{rule}: the cancel must be recorded"
         assert row.status is (Status.RUNNING if started else Status.INIT), f"{rule}: the start must be what it said"
-        events = [e.type for e in await db.list_job_events(job_id)]
+        events = [e.type for e in await metadata_store.list_job_events(job_id)]
         expected = ["queued", "running", "cancel_requested"] if started else ["queued", "cancel_requested"]
         assert events == expected, f"{rule}: one event for each step that happened"
 
 
-async def _check_failure_beside_writes(db: Database) -> None:
+async def _check_failure_beside_writes(metadata_store: MetadataStore) -> None:
     """A call that fails beside two that write: what the two report as written stays."""
     rule = "a call that fails must not undo or break the calls made with it"
     for n in range(5):
-        job_id, other = await db.create_job("together"), f"beside-a-failure-{n}"
+        job_id, other = await metadata_store.create_job("together"), f"beside-a-failure-{n}"
         failed, changed, created = await asyncio.gather(
-            db.set_job_status("no-such-job", Status.RUNNING),
-            db.set_job_status(job_id, Status.RUNNING),
-            db.create_job("together", job_id=other),
+            metadata_store.set_job_status("no-such-job", Status.RUNNING),
+            metadata_store.set_job_status(job_id, Status.RUNNING),
+            metadata_store.create_job("together", job_id=other),
             return_exceptions=True,
         )
         assert isinstance(failed, LookupError), f"{rule}: the call for no job raises LookupError, got {failed!r}"
         assert changed is None and created == other, f"{rule}: the others raised {changed!r}, {created!r}"
-        row = await db.get_job(job_id)
+        row = await metadata_store.get_job(job_id)
         assert row is not None and row.status is Status.RUNNING, f"{rule}: a status that was set is kept"
-        assert [e.type for e in await db.list_job_events(job_id)] == ["queued", "running"], f"{rule}: with its event"
-        assert await db.get_job(other) is not None, f"{rule}: a job that was created is kept"
+        assert [e.type for e in await metadata_store.list_job_events(job_id)] == ["queued", "running"], (
+            f"{rule}: with its event"
+        )
+        assert await metadata_store.get_job(other) is not None, f"{rule}: a job that was created is kept"
 
 
-async def check_database(make_db: Callable[[], Database]) -> None:
-    """Run the `Database` contract against an implementation. `make_db` returns a fresh, empty, **unopened** database; the kit
+async def check_metadata_store(make_metadata_store: Callable[[], MetadataStore]) -> None:
+    """Run the `MetadataStore` contract against an implementation. `make_metadata_store` returns a fresh, empty, **unopened** database; the kit
     opens and closes it. Raises `AssertionError` that says which rule an implementation breaks. Calls can be concurrent, so
     the kit makes some together.
 
         async def test_my_database():
-            await check_database(lambda: MyDatabase(...))
+            await check_metadata_store(lambda: MyMetadataStore(...))
     """
-    async with make_db() as db:
+    async with make_metadata_store() as metadata_store:
         # jobs
-        assert await db.get_job("no-such-job") is None, "get_job of a job that does not exist must be None"
-        job_id = await db.create_job("p")
-        job = await db.get_job(job_id)
+        assert await metadata_store.get_job("no-such-job") is None, "get_job of a job that does not exist must be None"
+        job_id = await metadata_store.create_job("p")
+        job = await metadata_store.get_job(job_id)
         assert job is not None and job.name == "p" and job.status is Status.INIT, "a new job is INIT"
         assert job.resumable is False and job.resumed_from is None and job.completed_at is None
         assert job.created_at.tzinfo is not None, "timestamps must be timezone-aware"
-        assert await db.create_job("p", job_id="chosen") == "chosen", "create_job must use the id it is given"
+        assert await metadata_store.create_job("p", job_id="chosen") == "chosen", (
+            "create_job must use the id it is given"
+        )
 
-        await db.set_job_status(job_id, Status.RUNNING)
-        running = await db.get_job(job_id)
+        await metadata_store.set_job_status(job_id, Status.RUNNING)
+        running = await metadata_store.get_job(job_id)
         assert running is not None and running.status is Status.RUNNING and running.completed_at is None
-        await db.set_job_status(job_id, Status.FAILED, error_type="ValueError", error_hash=_hash("boom"))
-        failed = await db.get_job(job_id)
+        await metadata_store.set_job_status(job_id, Status.FAILED, error_type="ValueError", error_hash=_hash("boom"))
+        failed = await metadata_store.get_job(job_id)
         assert failed is not None and failed.status is Status.FAILED and failed.completed_at is not None
         assert (failed.error_type, failed.error_hash) == ("ValueError", _hash("boom"))
-        await db.set_job_status(job_id, Status.SUCCESS, error_type="Ignored", error_hash=_hash("x"))
-        done = await db.get_job(job_id)
+        await metadata_store.set_job_status(job_id, Status.SUCCESS, error_type="Ignored", error_hash=_hash("x"))
+        done = await metadata_store.get_job(job_id)
         assert done is not None and done.error_type is None, "the error is kept only for FAILED"
         try:
-            await db.set_job_status("no-such-job", Status.RUNNING)
+            await metadata_store.set_job_status("no-such-job", Status.RUNNING)
         except LookupError:
             pass
         else:
             raise AssertionError("set_job_status of a job that does not exist must raise LookupError")
 
         # the columns of a submitted job: its hashes, when it started, and the flag
-        hashed = await db.create_job("p", job_version="2", job_hash=_hash("job"), input_hash=_hash("in"))
-        row = await db.get_job(hashed)
+        hashed = await metadata_store.create_job("p", job_version="2", job_hash=_hash("job"), input_hash=_hash("in"))
+        row = await metadata_store.get_job(hashed)
         assert row is not None and (row.job_version, row.job_hash, row.input_hash) == ("2", _hash("job"), _hash("in"))
         assert row.started_at is None and row.cancel_requested is False
-        plain = await db.get_job(job_id)
-        child = await db.create_job("bg", parent_attempt_id="attempt-parent")
-        row = await db.get_job(child)
+        plain = await metadata_store.get_job(job_id)
+        child = await metadata_store.create_job("bg", parent_attempt_id="attempt-parent")
+        row = await metadata_store.get_job(child)
         assert (
             row is not None
             and row.parent_attempt_id == "attempt-parent"
@@ -1023,42 +1099,42 @@ async def check_database(make_db: Callable[[], Database]) -> None:
             and plain.parent_attempt_id is None
         )
         assert plain is not None and plain.job_version is None and plain.job_hash is None and plain.input_hash is None
-        await db.set_job_status(hashed, Status.RUNNING)
-        row = await db.get_job(hashed)
+        await metadata_store.set_job_status(hashed, Status.RUNNING)
+        row = await metadata_store.get_job(hashed)
         assert row is not None and row.started_at is not None, "RUNNING sets started_at"
-        await db.set_job_status(hashed, Status.INIT)
-        row = await db.get_job(hashed)
+        await metadata_store.set_job_status(hashed, Status.INIT)
+        row = await metadata_store.get_job(hashed)
         assert row is not None and row.started_at is None and row.status is Status.INIT, (
             "back to INIT clears started_at"
         )
-        await db.set_job_status(hashed, Status.RUNNING)
-        await db.set_job_status(hashed, Status.CANCELLED, error_type="Ignored", error_hash=_hash("x"))
-        row = await db.get_job(hashed)
+        await metadata_store.set_job_status(hashed, Status.RUNNING)
+        await metadata_store.set_job_status(hashed, Status.CANCELLED, error_type="Ignored", error_hash=_hash("x"))
+        row = await metadata_store.get_job(hashed)
         assert row is not None and row.status is Status.CANCELLED and row.completed_at is not None
         assert row.started_at is not None and row.error_type is None, (
             "CANCELLED is final, keeps started_at, has no error"
         )
 
-        # resuming: the rules are in `Database.create_job`, so this checks that the implementation stores what it is given
-        keeps = await db.create_job("p", resumable=True)
-        retry = await db.create_job("p", resume_from=keeps)
-        retried = await db.get_job(retry)
+        # resuming: the rules are in `MetadataStore.create_job`, so this checks that the implementation stores what it is given
+        keeps = await metadata_store.create_job("p", resumable=True)
+        retry = await metadata_store.create_job("p", resume_from=keeps)
+        retried = await metadata_store.get_job(retry)
         assert retried is not None and retried.resumed_from == keeps and retried.resumable is True
         for bad, error in ((job_id, ValueError), ("no-such-job", LookupError)):
             try:
-                await db.create_job("p", resume_from=bad)
+                await metadata_store.create_job("p", resume_from=bad)
             except error:
                 pass
             else:
                 raise AssertionError(f"resuming {bad!r} must raise {error.__name__}")
 
         # runs
-        assert await db.get_attempt("no-such-attempt") is None, (
+        assert await metadata_store.get_attempt("no-such-attempt") is None, (
             "get_attempt of an attempt that does not exist must be None"
         )
         first = _attempt_record(keeps, "attempt-1")
-        assert await db.create_attempt(first) == "attempt-1"
-        row = await db.get_attempt("attempt-1")
+        assert await metadata_store.create_attempt(first) == "attempt-1"
+        row = await metadata_store.get_attempt("attempt-1")
         assert row is not None and row.status is Status.INIT and row.started_at is None and row.completed_at is None
         assert row.settings == first.settings, "settings must come back as the dict that went in"
         assert row.created_at.tzinfo is not None and row.attempt == 1 and row.depth == 1 and row.job_id == keeps
@@ -1067,11 +1143,11 @@ async def check_database(make_db: Callable[[], Database]) -> None:
             first.system_prompt_hash,
             first.tools_hash,
         )
-        await db.start_attempt("attempt-1")
-        row = await db.get_attempt("attempt-1")
+        await metadata_store.start_attempt("attempt-1")
+        row = await metadata_store.get_attempt("attempt-1")
         assert row is not None and row.status is Status.RUNNING and row.started_at is not None
         assert row.started_at >= row.created_at - timedelta(seconds=1)
-        await db.finish_attempt(
+        await metadata_store.finish_attempt(
             "attempt-1",
             AttemptFinish(
                 status=Status.SUCCESS,
@@ -1082,94 +1158,100 @@ async def check_database(make_db: Callable[[], Database]) -> None:
                 reported_model_name="reported",
             ),
         )
-        row = await db.get_attempt("attempt-1")
+        row = await metadata_store.get_attempt("attempt-1")
         assert row is not None and row.status is Status.SUCCESS and row.completed_at is not None
         assert (row.input_tokens, row.output_tokens, row.latency_ms) == (5, 7, 12.5)
         assert (row.output_hash, row.reported_model_name) == (_hash("out"), "reported")
         try:
-            await db.finish_attempt("no-such-attempt", AttemptFinish(status=Status.FAILED))
+            await metadata_store.finish_attempt("no-such-attempt", AttemptFinish(status=Status.FAILED))
         except LookupError:
             pass
         else:
             raise AssertionError("finish_attempt of an attempt that does not exist must raise LookupError")
         try:
-            await db.create_attempt(_attempt_record("no-such-job", "attempt-x"))
+            await metadata_store.create_attempt(_attempt_record("no-such-job", "attempt-x"))
         except Exception:
-            assert await db.get_attempt("attempt-x") is None, (
+            assert await metadata_store.get_attempt("attempt-x") is None, (
                 "an attempt of a job that does not exist must not be written"
             )
         else:
             raise AssertionError("create_attempt with a job that does not exist must raise")
 
         # the launch tree, and the order
-        await db.create_attempt(
+        await metadata_store.create_attempt(
             _attempt_record(keeps, "attempt-2", run_id="run-A", parent_attempt_id="attempt-1", depth=2)
         )
-        await db.create_attempt(_attempt_record(keeps, "attempt-3", run_id="run-A", attempt=2, thread_id="t-1"))
-        await db.create_attempt(_attempt_record(None, "attempt-4"))
-        await db.finish_attempt(
+        await metadata_store.create_attempt(
+            _attempt_record(keeps, "attempt-3", run_id="run-A", attempt=2, thread_id="t-1")
+        )
+        await metadata_store.create_attempt(_attempt_record(None, "attempt-4"))
+        await metadata_store.finish_attempt(
             "attempt-3",
             AttemptFinish(status=Status.FAILED, error_type="RuntimeError", error_hash=_hash("no"), latency_ms=1.0),
         )
-        everything = await db.list_attempts()
+        everything = await metadata_store.list_attempts()
         assert [r.attempt_id for r in everything] == ["attempt-1", "attempt-2", "attempt-3", "attempt-4"], (
             "rows come in the order made"
         )
         assert [r.seq for r in everything] == sorted(r.seq for r in everything)
-        assert [r.attempt_id for r in await db.list_attempts(job_id=keeps)] == ["attempt-1", "attempt-2", "attempt-3"]
-        assert [r.attempt_id for r in await db.list_attempts(run_id="run-A")] == ["attempt-2", "attempt-3"]
-        assert [r.attempt_id for r in await db.list_attempts(job_id=keeps, run_id="run-A")] == [
+        assert [r.attempt_id for r in await metadata_store.list_attempts(job_id=keeps)] == [
+            "attempt-1",
             "attempt-2",
             "attempt-3",
         ]
-        third = await db.get_attempt("attempt-3")
+        assert [r.attempt_id for r in await metadata_store.list_attempts(run_id="run-A")] == ["attempt-2", "attempt-3"]
+        assert [r.attempt_id for r in await metadata_store.list_attempts(job_id=keeps, run_id="run-A")] == [
+            "attempt-2",
+            "attempt-3",
+        ]
+        third = await metadata_store.get_attempt("attempt-3")
         assert third is not None and (third.error_type, third.error_hash) == ("RuntimeError", _hash("no"))
         assert third.thread_id == "t-1" and third.attempt == 2
-        second = await db.get_attempt("attempt-2")
+        second = await metadata_store.get_attempt("attempt-2")
         assert second is not None and (second.parent_attempt_id, second.depth) == ("attempt-1", 2)
 
         # finding a step to reuse: the first successful top-level run of the job with this agent and this input
-        found = await db.find_reusable_attempt(keeps, _hash("agent"), _hash("input"), None)
+        found = await metadata_store.find_reusable_attempt(keeps, _hash("agent"), _hash("input"), None)
         assert found is not None and found.attempt_id == "attempt-1"
-        assert await db.find_reusable_attempt(keeps, _hash("other agent"), _hash("input"), None) is None
-        assert await db.find_reusable_attempt(keeps, _hash("agent"), _hash("other input"), None) is None
-        assert await db.find_reusable_attempt(job_id, _hash("agent"), _hash("input"), None) is None, (
+        assert await metadata_store.find_reusable_attempt(keeps, _hash("other agent"), _hash("input"), None) is None
+        assert await metadata_store.find_reusable_attempt(keeps, _hash("agent"), _hash("other input"), None) is None
+        assert await metadata_store.find_reusable_attempt(job_id, _hash("agent"), _hash("input"), None) is None, (
             "another job's runs do not match"
         )
-        await db.finish_attempt("attempt-2", AttemptFinish(status=Status.SUCCESS))
-        found = await db.find_reusable_attempt(keeps, _hash("agent"), _hash("input"), None)
+        await metadata_store.finish_attempt("attempt-2", AttemptFinish(status=Status.SUCCESS))
+        found = await metadata_store.find_reusable_attempt(keeps, _hash("agent"), _hash("input"), None)
         assert found is not None and found.attempt_id == "attempt-1", (
             "an attempt launched by an agent (depth 2) is never reused"
         )
-        await db.create_attempt(_attempt_record(keeps, "attempt-5", agent_hash=_hash("agent 2")))
-        assert await db.find_reusable_attempt(keeps, _hash("agent 2"), _hash("input"), None) is None, (
+        await metadata_store.create_attempt(_attempt_record(keeps, "attempt-5", agent_hash=_hash("agent 2")))
+        assert await metadata_store.find_reusable_attempt(keeps, _hash("agent 2"), _hash("input"), None) is None, (
             "only a SUCCESS run matches"
         )
 
-        await _check_identity_hash(db)
-        await _check_one_identity_per_job(db)
+        await _check_identity_hash(metadata_store)
+        await _check_one_identity_per_job(metadata_store)
 
-        await _check_job_events(db)
+        await _check_job_events(metadata_store)
 
-        await _check_taking_a_job(db)
+        await _check_taking_a_job(metadata_store)
 
-        await _check_job_lease(db)
+        await _check_job_lease(metadata_store)
 
-        await _check_takeover(db)
+        await _check_takeover(metadata_store)
 
-        await _check_trigger_jobs(db)
+        await _check_trigger_jobs(metadata_store)
 
-        await _check_queued_at(db)
+        await _check_queued_at(metadata_store)
 
-        await _check_stuck_jobs(db)
+        await _check_stuck_jobs(metadata_store)
 
-        await _check_groups(db)
+        await _check_groups(metadata_store)
 
-        await _check_creates_together(db)
+        await _check_creates_together(metadata_store)
 
-        await _check_steps_together(db)
+        await _check_steps_together(metadata_store)
 
-        await _check_failure_beside_writes(db)
+        await _check_failure_beside_writes(metadata_store)
 
 
 class MemoryQueue(JobQueue):

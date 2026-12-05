@@ -17,7 +17,15 @@ from pathlib import Path
 from ag_ui.core import TextMessageContentEvent
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, messages_from_dict, messages_to_dict
 
-from featherweight import AgentRunner, ChatInput, Gemini, ModelSettings, SqliteDatabase, StreamingAgent, default_db_path
+from featherweight import (
+    AgentRunner,
+    ChatInput,
+    Gemini,
+    ModelSettings,
+    SqliteMetadataStore,
+    StreamingAgent,
+    default_db_path,
+)
 
 SAVED = default_db_path().with_name("chat.json")  # next to the run log: /data/chat.json in the container
 
@@ -51,7 +59,7 @@ async def main(path: str = "reports/01-checkout-outage.txt") -> None:
     else:
         history = [HumanMessage(Path(path).read_text()), AIMessage("I have the report. Ask me anything about it.")]
     loop = asyncio.get_running_loop()
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         while text := await read_line("\nyou> "):  # Control-C here leaves; an empty line leaves too
             user = HumanMessage(text)
             # the conversation is yours: the whole history goes in at each turn

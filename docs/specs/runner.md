@@ -37,9 +37,9 @@ results = await runner.run_many(AgentClass, inputs, group_id=group_id)
   of its own: the concurrency limit bounds it. [When one of its runs raises](#when-a-run-of-run_many-raises), the others are cancelled.
 - `group_id` is optional: a label that keeps runs together ([groups](#groups)). The runner's own calls are in no job; the agents of a job run through
   [the job's context](submitted-jobs.md#what-a-jobs-context-gives), with the job's id.
-- `identity=` is who the run is for. Whether it is optional or required depends on the type the runner declares (`AgentRunner(db, identity_type=...)`): a declared type makes it required, a union with `None` allows none, and with nothing declared passing one is an error. `run`, `run_many` and `stream` take it. See [identity](identity.md#declaring-and-passing-it).
+- `identity=` is who the run is for. Whether it is optional or required depends on the type the runner declares (`AgentRunner(metadata_store, identity_type=...)`): a declared type makes it required, a union with `None` allows none, and with nothing declared passing one is an error. `run`, `run_many` and `stream` take it. See [identity](identity.md#declaring-and-passing-it).
 - **Runtime failures are values.** `run` returns a `FAILED` result. It does not raise.
-- **A run log that fails is the exception, and a known limit:** `run` raises when a call of its own to the `Database` fails, with the database's own error. This holds for a
+- **A run log that fails is the exception, and a known limit:** `run` raises when a call of its own to the `MetadataStore` fails, with the database's own error. This holds for a
   call of a launched agent too: its error comes out of the parent's run, and the parent's attempt is not failed or retried for it. An attempt that could not be
   finished (and those above it), or a run without a job that is cut off, stays `RUNNING`: with no job, nothing closes it later. In a job on a worker, the error is not the job's: the job is given back, and
   its attempts are closed ([how it is told apart](submitted-jobs.md#nack-gives-the-message-back)).
@@ -82,7 +82,7 @@ spending while the database may be down); `asyncio.TaskGroup` (it raises an `Exc
 Decided on 2026-12-05, built in [#322](https://github.com/aadhithya/featherweight/issues/322). It was a breaking change.
 
 **The problem.** `job_id` meant two things. It was the id of a job: it has a status, events and resume (`submit`, `trigger`, `run_job`, a background job). It was also what a caller passed to `run`,
-`run_many` or `stream` to keep runs together, for which they made a row with `db.create_job`. That row was never run, had no `job_hash` and stayed `INIT` for ever, so whatever read the jobs had to
+`run_many` or `stream` to keep runs together, for which they made a row with `metadata_store.create_job`. That row was never run, had no `job_hash` and stayed `INIT` for ever, so whatever read the jobs had to
 tell the two apart ([stuck jobs](submitted-jobs.md#stuck-jobs) first). They were separated before more was built on the table.
 
 **One name, one meaning.** A `job_id` is a job's. A `group_id` is the application's.
@@ -115,7 +115,7 @@ else makes a run that is in no job, as any call of the runner does. The guide sa
 
 - **Not taken: keep `job_id` and mark what each row is.** The two meanings stay.
 - **Not taken: remove `job_id` and add nothing.** A plain pipeline could be grouped only by becoming a job, with its input and output models, which is too much for a prototype; and the sub-agents of a
-  plain run could no longer be listed through the `Database`.
+  plain run could no longer be listed through the `MetadataStore`.
 - **Not taken, for now: resume arguments on `run`.** The results would be kept under a group, and their key has no identity. It can be added later without breaking a caller.
 - **Not taken: a one-identity rule for groups.** `identity_hash` covers the class name and every field that is not excluded, so a long conversation would be refused after any change to its
   identity, such as a release that adds a field.
@@ -304,7 +304,7 @@ is needed for the real model. A missing key is a setup error: the run fails at o
 **Built** ([#92](https://github.com/aadhithya/featherweight/issues/92) and [#93](https://github.com/aadhithya/featherweight/issues/93)). What an observer is, and what it receives, is in
 [observers and OpenTelemetry](observability.md). What the runner does:
 
-- **Where they are set.** `AgentRunner(db, observers=[...])`; the timeout is `FTW_OBSERVER_TIMEOUT` (1 second). A worker runs its jobs with its runner, so a job run by `run_job` and a job
+- **Where they are set.** `AgentRunner(metadata_store, observers=[...])`; the timeout is `FTW_OBSERVER_TIMEOUT` (1 second). A worker runs its jobs with its runner, so a job run by `run_job` and a job
   run by a worker call the same observers, and nothing is reported twice.
 - **When it calls them.** Around each attempt (from the moment it holds a slot and runs, until its row is finished; a streamed run: from its row to
   its end), when a step is reused ([resuming](#resuming): an event, not an attempt), and for each model call and tool call of an attempt. A

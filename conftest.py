@@ -13,7 +13,7 @@ from fakes import MODELS
 
 from featherweight import config
 from featherweight.log import setup_logging
-from featherweight.sqlite import SqliteDatabase
+from featherweight.sqlite import SqliteMetadataStore
 
 # Every key and token that `.env.example` names, and the other name of the Google key.
 SECRETS = ("GOOGLE_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN")
@@ -77,5 +77,5 @@ async def db(request, tmp_path):
         print(f"\n[db] {path}")
     else:
         path = tmp_path / "test.db"
-    async with SqliteDatabase(path) as database:
+    async with SqliteMetadataStore(path) as database:
         yield database

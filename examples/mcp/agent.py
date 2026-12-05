@@ -27,7 +27,7 @@ from featherweight import (  # noqa: E402
     Gemini,
     HttpMCPServer,
     ModelSettings,
-    SqliteDatabase,
+    SqliteMetadataStore,
     Status,
     StdioMCPServer,
     default_db_path,
@@ -83,7 +83,7 @@ async def main(questions: list[str]) -> int:
     if os.environ.get("FTW_LOG_LEVEL"):  # the log is for when you ask for it: the answers are what this prints
         setup_logging()
     failed = 0
-    async with SqliteDatabase(default_db_path()) as db, AgentRunner(db) as runner:
+    async with SqliteMetadataStore(default_db_path()) as metadata_store, AgentRunner(metadata_store) as runner:
         for question in questions:
             print(f"\n> {question}")
             result = await runner.run(RepoReader, QuestionInput(question=question))

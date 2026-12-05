@@ -16,7 +16,7 @@ from opentelemetry.sdk.trace import TracerProvider  # noqa: E402
 from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
-from featherweight import AgentRunner, JobContext, OTelObserver, SqliteDatabase, job, run_job  # noqa: E402
+from featherweight import AgentRunner, JobContext, OTelObserver, SqliteMetadataStore, job, run_job  # noqa: E402
 
 provider = TracerProvider()
 provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))  # to the console; yours goes to your backend
@@ -38,8 +38,8 @@ async def shout(ctx: JobContext, input: Text) -> Shouted:
 
 
 async def main() -> None:
-    async with SqliteDatabase(":memory:") as db:  # no file
-        runner = AgentRunner(db, observers=[OTelObserver()])
+    async with SqliteMetadataStore(":memory:") as metadata_store:  # no file
+        runner = AgentRunner(metadata_store, observers=[OTelObserver()])
         outcome = await run_job(runner, shout, Text(text="hello"))
         print(outcome.result)
 

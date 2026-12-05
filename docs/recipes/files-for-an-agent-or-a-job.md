@@ -48,7 +48,7 @@ def document_tools(files, directory):
 The job's input and the agent's input hold the reference, and never the file. A pipeline that fetches a file puts it in the store first, and passes the reference on:
 
 ```python
-# yours: files (your store), directory (who may read what), download (fetches a file), db; Teacher is as above
+# yours: files (your store), directory (who may read what), download (fetches a file), metadata_store; Teacher is as above
 from pydantic import BaseModel
 
 from featherweight import (
@@ -97,7 +97,7 @@ async def summarise_a_download(ctx: JobContext, input: Download) -> ReportOutput
     return result.output
 
 
-runner = AgentRunner(db, identity_type=Teacher)
+runner = AgentRunner(metadata_store, identity_type=Teacher)
 outcome = await run_job(
     runner, summarise_a_download, Download(document_id="doc-7", url="https://..."), identity=Teacher(user_id="u1")
 )

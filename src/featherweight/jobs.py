@@ -16,7 +16,7 @@ from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from featherweight.context import CURRENT_JOB_EXECUTION, IN_BACKGROUND_JOB
-from featherweight.db import FINAL, Database, JobLost, JobOwner, is_run_log_error, new_id, run_log_call
+from featherweight.db import FINAL, JobLost, JobOwner, MetadataStore, is_run_log_error, new_id, run_log_call
 from featherweight.fingerprint import agent_hash, error_fields, input_hash, job_hash
 from featherweight.models import AgentBase, AgentInput, AgentResult, Status
 from featherweight.observers import Entered, JobEnd, JobStart
@@ -49,7 +49,7 @@ def _check_timeout(label: str, timeout: Any) -> None:
 
 class JobContext(BaseModel):
     """What a job gets when it runs. `run`, `run_many` and `stream` run agents **in this job**, so that they share its trace
-    and its resume. `db` and `results` are the runner's database and result store, and `cancel` and `background_message` are
+    and its resume. `metadata_store` and `results` are the runner's database and result store, and `cancel` and `background_message` are
     the runner's own. The runner is not given: a run made with it would be in no job (docs/specs/submitted-jobs.md#what-a-jobs-context-gives).
 
     **A context starts runs only from code that runs inside its job.** `run`, `run_many` and `stream` raise `RuntimeError`
@@ -74,8 +74,8 @@ class JobContext(BaseModel):
         self._runner = runner
 
     @property
-    def db(self) -> Database:
-        return self._runner.db
+    def metadata_store(self) -> MetadataStore:
+        return self._runner.metadata_store
 
     @property
     def results(self) -> ResultStore | None:
@@ -306,7 +306,7 @@ async def _not_cut_off(write: Awaitable[None]) -> None:
 
 
 async def write_final_status(
-    db: Database,
+    metadata_store: MetadataStore,
     job_id: str,
     status: Status,
     *,
@@ -317,7 +317,7 @@ async def write_final_status(
     """Write the final status of a job that ran, trying `FINAL_WRITE_TRIES` times, `FINAL_WRITE_PAUSE` seconds apart. Before
     each new try the job is read: if an earlier write went through (and only its answer was lost), there is nothing more to do,
     where a second write would find the job not `RUNNING` and raise `JobLost`. A read that fails uses up the try. `LookupError`,
-    `ValueError` and `JobLost` are answers of the `Database`, and are not tried again. The last error is raised, as it is.
+    `ValueError` and `JobLost` are answers of the `MetadataStore`, and are not tried again. The last error is raised, as it is.
 
     A cancellation during the tries or the pauses does not stop them: it is raised when they are over."""
 
@@ -325,14 +325,16 @@ async def write_final_status(
         for attempt in range(1, FINAL_WRITE_TRIES + 1):
             try:
                 if attempt > 1:
-                    row = await db.get_job(job_id)
+                    row = await metadata_store.get_job(job_id)
                     if (
                         row is not None
                         and row.status is status
                         and (owner is None or (row.worker_id, row.executions) == (owner.worker_id, owner.executions))
                     ):
                         return
-                await db.set_job_status(job_id, status, error_type=error_type, error_hash=error_hash, owner=owner)
+                await metadata_store.set_job_status(
+                    job_id, status, error_type=error_type, error_hash=error_hash, owner=owner
+                )
                 return
             except (LookupError, ValueError, JobLost):
                 raise
@@ -353,7 +355,9 @@ async def write_final_status(
         await _not_cut_off(write())
 
 
-async def _fail_unfinished(db: Database, job_id: str, worker_id: str, owner: JobOwner | None, error: Exception) -> None:
+async def _fail_unfinished(
+    metadata_store: MetadataStore, job_id: str, worker_id: str, owner: JobOwner | None, error: Exception
+) -> None:
     """Mark `FAILED` a job in this process that `error` left unfinished. It is tried once: if that fails too, it is logged and
     the job stays as it is. `owner` is None when the error came before the execution was known: the job is then read first, and
     only one that this call started, or that nobody did (`INIT`), is failed. It never raises an error of its own."""
@@ -363,17 +367,19 @@ async def _fail_unfinished(db: Database, job_id: str, worker_id: str, owner: Job
         try:
             current = owner
             if current is None:
-                row = await db.get_job(job_id)
+                row = await metadata_store.get_job(job_id)
                 if row is None or row.status in FINAL:
                     return
                 if row.status is Status.INIT:  # it was never started
-                    if await db.fail_queued_job(job_id, error_type, error_hash):
+                    if await metadata_store.fail_queued_job(job_id, error_type, error_hash):
                         logger.error("job_failed job_id=%s error_type=%s: it was left unfinished", job_id, error_type)
                     return
                 if row.worker_id != worker_id:
                     return
                 current = JobOwner(worker_id=worker_id, executions=row.executions)
-            await db.set_job_status(job_id, Status.FAILED, error_type=error_type, error_hash=error_hash, owner=current)
+            await metadata_store.set_job_status(
+                job_id, Status.FAILED, error_type=error_type, error_hash=error_hash, owner=current
+            )
             logger.error("job_failed job_id=%s error_type=%s: it was left unfinished", job_id, error_type)
         except JobLost:
             logger.info("job_not_failed job_id=%s: it has ended, or is another's", job_id)
@@ -423,7 +429,7 @@ async def execute_job(
     observers = runner._observers
     scope: Entered | None = None
     with run_log_call():
-        row = await runner.db.get_job(job_id)
+        row = await runner.metadata_store.get_job(job_id)
     in_background = row is not None and row.parent_attempt_id is not None  # started as a background job
     if observers:
         scope = await observers.enter(
@@ -518,13 +524,13 @@ async def _execute(
             raise InvalidJobOutput(f"{job.name} returned {type(output).__name__}, not {job.output_model.__name__}")
         if results is not None:  # the output is the job's product: if it cannot be kept, the job fails
             with run_log_call():
-                owned = owner is None or await runner.db.owns_job(job_id, owner)
+                owned = owner is None or await runner.metadata_store.owns_job(job_id, owner)
             if not owned:
                 # Not atomic with the write below (the store is the user's), so a very small window remains: for the same input
                 # the later write wins. Better than writing a result for a job that another worker has taken.
                 raise JobLost(f"Job {job_id} is not owned by {owner} any more")
             with run_log_call():
-                row = await runner.db.get_job(job_id)
+                row = await runner.metadata_store.get_job(job_id)
             if row is not None and row.job_hash and row.job_hash != job.job_hash():
                 logger.warning(
                     "job_hash_differs job_id=%s: this process's %s is not the one that was submitted", job_id, job.name
@@ -539,7 +545,7 @@ async def _execute(
         if on_cancel is not None:
             await on_cancel()
         else:
-            await write_final_status(runner.db, job_id, Status.CANCELLED, owner=owner)
+            await write_final_status(runner.metadata_store, job_id, Status.CANCELLED, owner=owner)
             logger.warning("job_cancelled job_id=%s job=%s", job_id, job.name)
         raise
     except JobLost:
@@ -552,13 +558,13 @@ async def _execute(
         if ending is not None:
             ending()
         await write_final_status(
-            runner.db, job_id, Status.FAILED, owner=owner, error_type=error_type, error_hash=error_hash
+            runner.metadata_store, job_id, Status.FAILED, owner=owner, error_type=error_type, error_hash=error_hash
         )
         logger.error("job_failed job_id=%s job=%s error=%s", job_id, job.name, error, exc_info=exc)
         return JobOutcome[BaseModel](job_id=job_id, status=Status.FAILED, error=error), error_type
     if ending is not None:
         ending()
-    await write_final_status(runner.db, job_id, Status.SUCCESS, owner=owner)
+    await write_final_status(runner.metadata_store, job_id, Status.SUCCESS, owner=owner)
     logger.info("job_finished job_id=%s job=%s status=SUCCESS", job_id, job.name)
     return JobOutcome[BaseModel](job_id=job_id, status=Status.SUCCESS, result=output), None
 
@@ -584,9 +590,9 @@ async def run_job(
     runs: a job that did not keep them cannot be resumed. `resume_from` is the id of an earlier, resumable job: the new job
     records it, and a step that the earlier job already finished, with the same agent and input, is answered from the kept result
     instead of calling the model. `resume_from` and `resumable` cannot be combined with `job_id`: create the job with
-    `db.create_job(name, resume_from=...)` and pass that.
+    `metadata_store.create_job(name, resume_from=...)` and pass that.
 
-    To run in the background and give the caller the id first: create the job yourself with `db.create_job`, then
+    To run in the background and give the caller the id first: create the job yourself with `metadata_store.create_job`, then
     `asyncio.create_task(run_job(runner, job, input, job_id=job_id))`. A job that was cancelled (or started) before it could
     start is not run: the outcome has the status it has and no result.
 
@@ -602,12 +608,12 @@ async def run_job(
     runner.identity.check(identity)
     if job_id is not None and (resume_from is not None or resumable):
         raise ValueError(
-            "Use either job_id or resume_from/resumable: create the job with db.create_job(name, resume_from=..., "
+            "Use either job_id or resume_from/resumable: create the job with metadata_store.create_job(name, resume_from=..., "
             "resumable=...)"
         )
-    db = runner.db
+    metadata_store = runner.metadata_store
     with run_log_call():  # for a job that runs this one: these are calls of ours too
-        job_id = job_id or await db.create_job(
+        job_id = job_id or await metadata_store.create_job(
             declared.name,
             resume_from=resume_from,
             resumable=resumable,
@@ -621,10 +627,10 @@ async def run_job(
     owner: JobOwner | None = None
     try:
         with run_log_call():
-            taken = await db.start_job(job_id, worker_id=worker_id)
+            taken = await metadata_store.start_job(job_id, worker_id=worker_id)
         if taken:
             with run_log_call():
-                started = await db.get_job(job_id)
+                started = await metadata_store.get_job(job_id)
             if started is not None:
                 owner = JobOwner(worker_id=worker_id, executions=started.executions)
             return await execute_job(
@@ -640,10 +646,10 @@ async def run_job(
     except JobLost:
         raise  # it is not ours any more: nothing is written to it
     except Exception as exc:  # nothing else will finish a job in this process
-        await _fail_unfinished(db, job_id, worker_id, owner, exc)
+        await _fail_unfinished(metadata_store, job_id, worker_id, owner, exc)
         raise
     with run_log_call():
-        row = await db.get_job(job_id)
+        row = await metadata_store.get_job(job_id)
     status = row.status if row is not None else Status.FAILED
     logger.info("job_not_started job_id=%s status=%s", job_id, status.value)
     return JobOutcome[Any](job_id=job_id, status=status, error=f"The job is {status.value}, so it did not run")

@@ -17,7 +17,7 @@ class Tokens(Observer):  # observers: OTelObserver (we ship it), or yours
 
 async def main() -> None:
     await testing.check_observer(lambda: Tokens())  # raises if a rule is broken
-    print("Tokens follows the Observer contract")  # use it: AgentRunner(db, observers=[Tokens()])
+    print("Tokens follows the Observer contract")  # use it: AgentRunner(metadata_store, observers=[Tokens()])
 
 
 if __name__ == "__main__":

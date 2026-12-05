@@ -14,7 +14,7 @@ import asyncio
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, SqliteDatabase, Status, default_db_path
+from featherweight import AgentBase, AgentInput, AgentOutput, AgentRunner, SqliteMetadataStore, Status, default_db_path
 
 
 class Report(AgentInput):  # what goes in: a typed model, checked before the model is called
@@ -44,9 +44,11 @@ class IncidentSummariser(AgentBase):
 
 async def main() -> None:
     report = Report(text=Path("reports/01-checkout-outage.txt").read_text())
-    async with SqliteDatabase(default_db_path()) as db:  # the run log: a sqlite file, /data/book.db in the container
+    async with SqliteMetadataStore(
+        default_db_path()
+    ) as metadata_store:  # the run log: a sqlite file, /data/book.db in the container
         # the class, not an instance: the runner builds the agent
-        result = await AgentRunner(db).run(IncidentSummariser, report)
+        result = await AgentRunner(metadata_store).run(IncidentSummariser, report)
     if result.status == Status.SUCCESS:
         print(result.output)
     else:
@@ -68,7 +70,7 @@ SUCCESS attempts=1 tokens=312+96
 - **`run` takes the class, not an instance.** The runner builds the agent, and returns an `AgentResult`: `status`, `output`, `error`,
   `attempts` and the tokens.
 - **A failed run is a value, not an exception.** You check `result.status`. (A wrong input type does raise: that is a bug in your code.)
-- **`SqliteDatabase(default_db_path())`** is the run log. In the container it is `/data/book.db`, in a volume that survives between runs.
+- **`SqliteMetadataStore(default_db_path())`** is the run log. In the container it is `/data/book.db`, in a volume that survives between runs.
   The next chapter reads it.
 
 > **Why a value.** A pipeline decides what a failure means. See [the philosophy](../00-start-here/03-philosophy.md) and
