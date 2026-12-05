@@ -222,6 +222,12 @@ One `attempts` row per turn, as for any run, with these differences. The run log
 
 The run's `job_id` works as for `run()`.
 
+**Designed, not built** (decided 2026-12-05). `stream` takes `group_id` in place of `job_id`, as `run()` does ([groups](runner.md#groups)); a streaming run in a job is made with the [job's context](submitted-jobs.md#what-a-jobs-context-gives).
+
+- **`group_id` has no default,** and is not filled from `thread_id`: the thread id is the client's, the group the application's. An application that wants them equal passes
+  `group_id=chat_input.thread_id`, which is also how a conversation is listed **with its sub-agents** (they get the group, not the thread id). The guide warns that a client can send another user's thread id,
+  and that a group checks no identity: check that the thread is the user's first.
+
 ## The adapters
 
 An adapter has two parts: **read the request** into a `ChatInput`, and **encode the events** for the wire. Neither is a server:

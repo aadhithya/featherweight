@@ -76,6 +76,39 @@ class Summarise(Job):
 - **`run_job`** runs a `Job` class in your process, with the same code as the worker ([running a job
   class](jobs.md#running-a-job-class)). A job whose task is cancelled is `CANCELLED`.
 
+### What a job's context gives
+
+**Designed, not built** (decided 2026-12-05). It replaces "`JobContext` gives `runner`" above. A breaking change.
+
+| `JobContext` | |
+|---|---|
+| `job_id`, `identity` | As now |
+| `run(...)`, `run_many(...)` | As now: a run in this job, with its identity |
+| `stream(agent, chat_input)` | New: a streaming run in this job, with its identity. As any streaming run, it is not reused by a resume |
+| `db` | New: the runner's `Database`. A property: it cannot be replaced |
+| `results` | New: the runner's `ResultStore`, or `None`. A property too |
+| `cancel(run_id)` | New: `runner.cancel`, as it is: it stops any streaming run of the runner with that id, of this job or not |
+| `background_message(job_id)` | New: `runner.background_message`, as it is |
+
+- **The runner is not given.** `run` takes no `job_id` any more ([groups](runner.md#groups)), so a run started through the runner from a job would look like part of the job and not be.
+- **No forwarder for `aclose`:** it closes the MCP connections that every job on the runner shares. A job's code can no longer call `run_job(ctx.runner, ...)`.
+- A context is still built with `JobContext(runner=..., job_id=..., identity=...)`, as a test does.
+- **Not taken: a runner bound to the job,** a shallow copy of the runner. It would keep everything without forwarders, but whatever the runner replaces after it is made would differ between the two
+  copies without anyone noticing. A forwarder that is missing is noticed at once.
+
+**A context that is kept and used later** would file runs under its old job, with that job's identity, and nothing would say so. This is true today. **A job's context starts runs only from code that runs
+inside its job.** `run`, `run_many` and `stream` of a context raise `RuntimeError`:
+
+1. **once the execution it was made for is over** (success, failure or cancellation);
+2. **when the calling code does not run in that execution of the job:** in another job, or in none, as a request handler that was handed the context while the job is still going. The context variable
+   that `execute_job` already sets for the job it runs (`CURRENT_JOB_EXECUTION`, so for `run_job` and the worker alike) says where the calling code runs.
+
+What the job starts is inside it: its tasks (`asyncio.create_task`, `gather`) and `asyncio.to_thread` carry the variable. Code that does not carry it is refused, such as a thread the application starts
+itself, or a long-lived task made before the job that calls `ctx.run` on its behalf. Accepted: the other mistake is silent, and can act as the wrong user.
+
+`stream` checks at the call and again when its loop starts. `db`, `results`, `cancel` and `background_message` are not guarded: they start no run, so nothing is filed under a job. A run that is already
+in progress when the job ends carries on. A context that was built by hand, as in a test, was made for no execution: it works, and is refused only inside a running job that is not its own.
+
 ## The queue
 
 `JobQueue` is an **abstract class** that connects a client to a worker:

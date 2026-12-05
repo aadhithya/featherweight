@@ -1,4 +1,4 @@
-.PHONY: skill all-docs docs docs-build build up down clean clean-all test lint format typecheck check hooks e2e package-check coverage test-core test-tools test-jobs test-chat test-patterns pipeline example-skills example-launching example-resume example-results example-jobs example-takeover example-observability example-chat example-chat-api example-chat-attach example-background example-mcp book-build book-chapter book-run book-chat book-shell shell
+.PHONY: skill all-docs docs docs-build build up down clean clean-all test lint format typecheck check hooks e2e package-check coverage test-core test-tools test-jobs test-chat test-patterns test-docs pipelineexample-skills example-launching example-resume example-results example-jobs example-takeover example-observability example-chat example-chat-api example-chat-attach example-background example-mcp book-build book-chapter book-run book-chat book-shell shell
 
 build:
 	docker compose build
@@ -29,6 +29,10 @@ test:
 # One suite (scripts/test_report.py says which files each one has): quick feedback while you work on one area. E.g.
 # `make test-jobs ARGS="-k lease"`. A suite alone is not held to a coverage minimum: `make coverage` is.
 TEST_RUN = docker compose run --rm $(NO_KEYS) featherweight sh -c
+
+# The tests that read the documentation (scripts/ci_scope.py): what a pull request that changes documentation only runs.
+test-docs:
+	$(TEST_RUN) 'pytest $$(python scripts/ci_scope.py files) $(ARGS)'
 
 test-core test-tools test-jobs test-chat test-patterns:
 	$(TEST_RUN) 'pytest $$(python scripts/test_report.py files $(@:test-%=%)) $(ARGS)'
