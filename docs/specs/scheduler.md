@@ -233,8 +233,8 @@ user is known to featherweight. It finds the job and builds the input and the id
 when it creates a schedule, changes its timing or resumes it. For an interval it keeps `start_at`, and sets one when it creates the schedule.
 
 `featherweight.testing.check_schedule_store(make_store, break_schedule=None)` is the conformance kit. `make_store(schedules)` is the user's
-function (it may be async) that returns a fresh, open store holding these `DueSchedule`s, which the kit closes. All have one job and no identity. It checks the order and the limit of `due`, that `advance` is conditional
-and atomic when calls are made together, and, with `break_schedule(store, schedule_id)` (the user's function that spoils one stored row),
+function (it may be async) that returns a fresh, open store holding these `DueSchedule`s, which the kit closes. All have one job and no identity. It checks the order and the limit of `due`, that a schedule comes back with
+every field it was given (so a store keeps all of them), that `advance` is conditional and atomic when calls are made together, and, with `break_schedule(store, schedule_id)` (the user's function that spoils one stored row),
 that a broken row hides no other.
 
 ## Other schedulers
