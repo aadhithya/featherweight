@@ -66,7 +66,8 @@ If your tools act for a user, declare the `identity_type` on the runner and on t
 secrets out of it, and secure the queue as you secure the input ([who is asking](agents.md#who-is-asking-the-identity-of-a-run)). If users define their own agents, a worker finds them with `jobs_lookup`
 ([jobs that are not declared in code](submitted-jobs.md#jobs-that-are-not-declared-in-code)).
 
-If a webhook, an inbox or a schedule starts the job, call `client.trigger` in place of `submit`, so that one event makes one job ([`trigger`](submitted-jobs.md#one-job-for-one-event-trigger)). The scheduler is yours.
+If a webhook, an inbox or a schedule starts the job, call `client.trigger` in place of `submit`, so that one event makes one job ([`trigger`](submitted-jobs.md#one-job-for-one-event-trigger)). For schedules, run [the scheduler](scheduler.md) as a process of its own with a `PostgresScheduleStore` or a store over your own table,
+or keep the clock you have ([other schedulers](scheduler.md#other-schedulers)).
 
 ## Before you rely on it
 
@@ -76,6 +77,6 @@ If a webhook, an inbox or a schedule starts the job, call `client.trigger` in pl
 - **A job must be safe to run twice.** A queue delivers at least once, and a worker can be lost mid-job: see
   [several workers](submitted-jobs.md#several-workers).
 - **Where your data lives is your decision.** featherweight stores metadata and nothing else: status, tokens, timing, hashes. Inputs, outputs
-  and results are in the queue and the result store you chose, under your own retention and access rules.
+  and results are in the queue, the result store and the schedule store you chose, under your own retention and access rules.
 
 To see the same shape run on one machine, the finished project of [the book](book/README.md) submits jobs to two workers over a sqlite queue.

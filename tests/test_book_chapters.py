@@ -11,6 +11,7 @@ import runpy
 import signal
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -348,6 +349,38 @@ async def test_5_1_the_client_and_the_worker_in_their_own_files_meet_in_the_data
         working.cancel()
         await asyncio.gather(working, return_exceptions=True)
     assert "4 summaries; first: Title of 03" in capsys.readouterr().out
+
+
+async def test_5_7_one_job_for_the_event_and_one_for_the_schedule_and_the_sweep_sends_a_lost_one_again(chapter, capsys):
+    app = chapter("5-7", model=summariser())
+    await asyncio.wait_for(app.main(), timeout=30)
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["same event, same job: True", "event: SUCCESS", "scheduled: SUCCESS", "stuck: 0 failed: 0"]
+
+    digest, once, sweep = sys.modules["digest"], sys.modules["once"], sys.modules["sweep"]
+    async with SqliteMetadataStore(app.default_db_path()) as metadata_store:
+        queue = app.SqliteQueue(metadata_store)
+        client = app.JobClient(metadata_store, queue)
+        reports = digest.Reports(paths=[str(REPORTS[0])])
+        event = app.Trigger(source="mail:ops", id="msg-8")
+        send = queue.enqueue
+
+        async def refuse(message):
+            raise ConnectionError("the queue is away")
+
+        queue.enqueue = refuse
+        with pytest.raises(ConnectionError):
+            await once.once(client, reports, event)
+        queue.enqueue = send
+        await asyncio.sleep(0.05)
+        await sweep.sweep(client, reports, older_than=timedelta(milliseconds=10))
+        assert capsys.readouterr().out == "stuck: 1 failed: 0\n"  # sent again, not failed
+        delivery = await queue.receive(1.0)
+        assert delivery is not None and delivery.message.job_id == await once.once(client, reports, event)
+
+    # the reader runs it again: the event makes no new job, and the schedule's next day does
+    await asyncio.wait_for(app.main(), timeout=30)
+    assert "scheduled: SUCCESS" in capsys.readouterr().out
 
 
 def test_5_2_another_worker_takes_over_the_job_of_a_killed_one(tmp_path):

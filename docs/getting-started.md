@@ -8,7 +8,7 @@ Install it, write an agent, run it. For a guided path that builds one small proj
 
 ```
 pip install featherweight
-pip install 'featherweight[anthropic]'    # or mcp, openai, postgres, otel
+pip install 'featherweight[anthropic]'    # or mcp, openai, postgres, otel, scheduler
 pip install 'featherweight[all]'          # all of them
 ```
 

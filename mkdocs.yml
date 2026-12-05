@@ -107,6 +107,9 @@ nav:
       - recipes/a-result-store-of-your-own.md
       - recipes/a-job-that-a-worker-runs.md
       - recipes/one-job-for-one-event.md
+      - recipes/a-schedule-store-over-your-own-table.md
+      - recipes/another-clock-for-your-schedules.md
+      - recipes/a-schedule-that-an-agent-proposes.md
       - recipes/dead-letters-of-your-own-queue.md
       - recipes/finding-and-failing-stuck-jobs.md
       - recipes/traces-for-jobs-and-agents.md
@@ -131,6 +134,7 @@ nav:
       - persistence.md
       - jobs.md
       - submitted-jobs.md
+      - scheduler.md
       - background-jobs.md
       - observability.md
       - production-stack.md

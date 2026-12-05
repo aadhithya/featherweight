@@ -231,7 +231,7 @@ With `SqliteQueue` or `testing.MemoryQueue` no code changes, but their behaviour
 Your queue must also give the input back exactly as it was sent (`2.0` not as `2`): `check_queue` now compares its hash, and a worker drops a message of a trigger job that differs.
 
 **New, and needs no change:** the spans of a grouped run have `ftw.group.id`, and those of a streamed turn whose client named a thread have `gen_ai.conversation.id`; [`client.trigger`](submitted-jobs.md#one-job-for-one-event-trigger) with `Trigger` and `JobAlreadyExists`; `JobRow` has `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at`
-(`submit` sets `queued_at` too); `client.list_stuck` and `client.fail_stuck` with `StuckJob` and `StuckReason`, to find and fail [stuck jobs](specs/submitted-jobs.md#stuck-jobs); `FTW_PG_POOL_SIZE` and `FTW_QUEUE_NACK_DELAY`. A job event stream no longer skips an event of another process.
+(`submit` sets `queued_at` too); `client.list_stuck` and `client.fail_stuck` with `StuckJob` and `StuckReason`, to find and fail [stuck jobs](specs/submitted-jobs.md#stuck-jobs); `FTW_PG_POOL_SIZE` and `FTW_QUEUE_NACK_DELAY`; [`featherweight.scheduler`](scheduler.md), jobs on a schedule, with the extra `scheduler` (in `all`), tables of its own that it creates when it connects, `FTW_SCHEDULER_INTERVAL` and `testing.check_schedule_store`. A job event stream no longer skips an event of another process.
 
 Search: `requeue`, `def nack`. Check: your type checker, `testing.check_queue` against your queue, and your tests pass.
 
@@ -545,6 +545,7 @@ None of this needs a change; it is here so that you know it exists.
 - **[Reading a skill from somewhere else](skills.md#reading-a-skill-from-somewhere-else):** `Skill.aread`.
 - **[Attachments in a chat](streaming.md#attachments):** images, documents, audio and video, with limits (`max_attachments`, `max_bytes`). **This one can need a change:** they are on by default ([above](#attachments-in-a-chat)). A file for an agent or a job is [passed as a reference](recipes/files-for-an-agent-or-a-job.md), and not carried.
 - **[Configuration](agents.md#configuration):** one list of `FTW_` variables. New: `FTW_MAX_BACKGROUND_JOBS` and `FTW_WORKER_CONCURRENCY` (an argument wins over them), `FTW_JOBS_LOOKUP_TIMEOUT` and `FTW_SKILL_READ_TIMEOUT` (15 s each; environment only).
+- **[Scheduled jobs](scheduler.md):** cron expressions and intervals, a schedule store of ours or your own, and `client.trigger` for each run.
 - **[Approvals](specs/approvals.md):** agents propose and your code executes (a pattern, with two recipes and a chapter of the book), and what is not supported on purpose.
 - **[Recipes](recipes/README.md)** and a glossary that says which name to use.
 

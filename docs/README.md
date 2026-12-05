@@ -42,6 +42,7 @@ or finding out why it behaves as it does.
   result coming back as a message. Then [`examples/background`](../examples/background).
 - **I want to run jobs in the background.** [Submitted jobs](submitted-jobs.md): a client submits, a worker runs, and you follow
   it with events. Then [`examples/jobs`](../examples/jobs).
+- **I want jobs that run on a schedule.** [Scheduled jobs](scheduler.md): cron or intervals, with schedules in a table of ours or of your own.
 - **I want to run it in production.** [A production stack](production-stack.md): what to use where, with Postgres, your own queue and result store.
 - **I want to see what my jobs and agents do.** [Observability](observability.md): OpenTelemetry spans for jobs, attempts, model calls
   and tool calls, ready for an evaluation platform. Then [`examples/observability`](../examples/observability).
@@ -64,6 +65,7 @@ or finding out why it behaves as it does.
 | [Persistence](persistence.md) | What the run log holds and what it never does, result stores, choosing a metadata store, migrations, tenants | [Persistence](specs/persistence.md) |
 | [Jobs](jobs.md) | Declaring a job as a class or with `@job`, what its context gives, `run_job`, following it with events and SSE, resuming a failed job | [Jobs](specs/jobs.md) |
 | [Submitted jobs](submitted-jobs.md) | `JobClient`, `JobWorker` and `JobQueue`: submitting a job, cancelling, several workers and takeover, stuck jobs, your own queue, the example | [Submitted jobs](specs/submitted-jobs.md) |
+| [Scheduled jobs](scheduler.md) | The scheduler, cron and intervals, time zones, missed runs, who a schedule is for, your own schedule table, other schedulers | [Scheduler](specs/scheduler.md) |
 | [Background jobs](background-jobs.md) | `background_jobs`, `start_background`, here or on a worker, the result message, the events, a chat in the browser, how long a child lives | [Background jobs](specs/background-jobs.md) |
 | [Observability](observability.md) | Observers, `OTelObserver`, what is on the spans, content, your own spans, evaluation, the convention versions | [Observers and OpenTelemetry](specs/observability.md) |
 | [A production stack](production-stack.md) | What to use where: Postgres, your queue, your result store, the API, workers, traces; the wiring | [Persistence](specs/persistence.md), [submitted jobs](specs/submitted-jobs.md) |

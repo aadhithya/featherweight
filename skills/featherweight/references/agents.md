@@ -265,7 +265,7 @@ result = await runner.run(Mailer, MailerInput(...), identity=Teacher(user_id="u1
 - **Staleness.** The identity is a snapshot taken when the job was submitted. A queued job may run after a role changed or a user left: for a sensitive action, re-check with your application by user id.
 - **Credentials.** Get a token from the identity with your own code, at each call: [a tool that gets a token for its identity](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/a-tool-that-gets-a-token-for-its-identity.md).
 - **Who may resume a job.** A resume reuses only steps of the same identity, but whether someone may resume a job, or read its result, is a check you make with your own records of who started it.
-- **Stdio MCP servers.** If users define agents, do not let them declare one ([MCP](mcp.md#declaring-a-server)).
+- **MCP servers.** If users define agents, do not let them declare one, stdio or HTTP: let them pick from your list ([MCP](mcp.md#declaring-a-server)).
 
 The [identity spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/identity.md) has the rules, [the book](book/05-in-production/05-who-is-asking.md) has a chapter on it, and the [recipes](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/README.md) show how to build on it.
 

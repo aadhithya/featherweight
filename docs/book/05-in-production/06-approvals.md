@@ -102,10 +102,10 @@ ana -> rolled payment-form back to 4.1
 - [Approving what an agent proposes](../../recipes/approving-what-an-agent-proposes.md): a flight search agent, a typed proposal, an executor, and a tool that proposes.
 - [Asking the user in the middle of a job](../../recipes/asking-the-user-in-the-middle-of-a-job.md): two stages and `resume_from`.
 
-Next: Part 6 shows how to plug in your own storage.
+Next: jobs that nobody asked for, started by events and schedules.
 
 <!-- nav:bottom -->
 ---
 
-[← Who is asking](05-who-is-asking.md) · [Part 5: In production](../README.md#part-5-in-production) · [Postgres →](../06-bring-your-own-storage/01-postgres.md)
+[← Who is asking](05-who-is-asking.md) · [Part 5: In production](../README.md#part-5-in-production) · [Events and schedules →](07-events-and-schedules.md)
 <!-- /nav:bottom -->

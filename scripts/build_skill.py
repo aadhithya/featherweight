@@ -30,6 +30,7 @@ GUIDES = [
     "persistence.md",
     "jobs.md",
     "submitted-jobs.md",
+    "scheduler.md",
     "background-jobs.md",
     "observability.md",
     "production-stack.md",

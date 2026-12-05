@@ -86,7 +86,7 @@ returns `Not allowed.`, and the model says it could not open it.
   A tool gets a credential from the identity with your own code, at each call. The identity is small and has no secrets in it: it sits in the queue message.
 - **A job is for one identity.** A run through the job's context is for the job's identity. Resuming makes a new job, and reuses a step only for the same identity; whether someone may resume a job at all is your check.
 - **A field that is not sent** (`exclude=True`, for a value that exists only in your process) needs a default, because the worker rebuilds the identity without it. Do not change an identity after a run has it.
-- **If you build agents from what users write,** do not let them declare stdio MCP servers: they run commands on your server. Names of jobs are yours: unique in what your lookup searches, and stable.
+- **If you build agents from what users write,** do not let them declare MCP servers: a stdio one runs commands on your server, and an HTTP one can be pointed at theirs with a secret of yours. Names of jobs are yours: unique in what your lookup searches, and stable.
 
 > **Why carry and not enforce.** Authentication, what a user may do and where credentials live differ in every application, so featherweight hands a typed identity to the tools and leaves the rest to you. See [identity](https://github.com/aadhithya/featherweight/blob/main/docs/specs/identity.md) and [the guide](../../agents.md#who-is-asking-the-identity-of-a-run).
 

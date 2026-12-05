@@ -63,5 +63,5 @@ INIT
 <!-- nav:bottom -->
 ---
 
-[← Approvals](../05-in-production/06-approvals.md) · [Part 6: Bring your own storage](../README.md#part-6-bring-your-own-storage) · [A result store →](02-a-result-store.md)
+[← Events and schedules](../05-in-production/07-events-and-schedules.md) · [Part 6: Bring your own storage](../README.md#part-6-bring-your-own-storage) · [A result store →](02-a-result-store.md)
 <!-- /nav:bottom -->

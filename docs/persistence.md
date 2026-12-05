@@ -35,7 +35,8 @@ are below.
 Content leaves featherweight in two ways only: in what `AgentRunner.run` returns to you, and through an **observer** that asks for it
 ([observability](observability.md)): never into the run log. The two exceptions are the sqlite queue and the sqlite result store, for
 local work: they hold a submitted job's input until a worker acknowledges it, and its result. For a deployment those are yours
-([a production stack](production-stack.md)).
+([a production stack](production-stack.md)). A [schedule store](scheduler.md#what-is-kept) also keeps content, the input and the identity of each schedule, in tables of
+its own that you choose and can replace.
 
 ### The tables
 

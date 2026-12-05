@@ -17,6 +17,7 @@ the same list by task.
 | Build a chat that streams, in the terminal or the browser | [Streaming agents](../../streaming.md) |
 | Know what is kept and what is not, resume a job, choose or write a store | [Persistence](../../persistence.md) |
 | Submit jobs, run workers, cancel, follow events, find stuck jobs, write a queue | [Submitted jobs](../../submitted-jobs.md) |
+| Run jobs every morning, every few minutes, or on your own users' schedules | [Scheduled jobs](../../scheduler.md) |
 | Let an agent start another and go on | [Background jobs](../../background-jobs.md) |
 | See traces, send content to a platform, write an observer | [Observability](../../observability.md) |
 | Read a whole pipeline of several agents | [Example pipeline](../../example-pipeline.md) |

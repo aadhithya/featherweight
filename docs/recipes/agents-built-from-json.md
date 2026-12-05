@@ -80,7 +80,7 @@ worker = JobWorker(metadata_store, queue, runner, jobs=[], jobs_lookup=jobs_look
 <!-- skill:omit -->
 - **A definition is data, and the class is made from it.** Pydantic validates it as it validates a class you wrote: a malformed definition fails when it is built, before any model is called.
 - **Your rules are in `build`:** a catalog of tools (a name the user picked is looked up, never imported), a list of models, no user skills, a mandatory skill. featherweight has no builder and no spec format on purpose.
-- **Do not let users declare MCP servers of the stdio kind:** `StdioMCPServer` runs a command on your server. Allow `HttpMCPServer`, or servers from a list you control.
+- **Do not let users declare MCP servers.** Give them names from a list that your code keeps, as with tools. A `StdioMCPServer` runs a command on your server, and whoever declares an `HttpMCPServer` chooses the URL **and which environment variable is sent to it**, so any secret of your worker can be sent to a server of theirs.
 - **The name is the job's key on a worker,** so it is yours to keep unique in what the lookup searches and stable ([names](../specs/identity.md#the-developers-responsibilities)). It must match `[A-Za-z][A-Za-z0-9_.-]*`.
 - **The lookup has a timeout** (`FTW_JOBS_LOOKUP_TIMEOUT`, 15 seconds): one that hangs fails its job, and must be safe to cancel. **A name that is not a job name never reaches it.**
 - **The worker checks the answer:** the name must be the one asked for, and the job's hash must be the one recorded when the job was submitted, so an agent edited while its job waited is not run as the new definition
