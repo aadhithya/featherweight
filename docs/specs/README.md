@@ -21,7 +21,7 @@ not supported, tests.
 | [Run log and persistence](persistence.md) | What featherweight keeps and never keeps, hashes, `Database` and `ResultStore`, migrations, the schema, resumable jobs, Postgres |
 | [Jobs](jobs.md) | Jobs, the run log, statuses, logging |
 | [Submitted jobs](submitted-jobs.md) | A job as a declared class, `JobQueue`, `JobClient`, `JobWorker`, cancelling, job events and SSE |
-| [Scheduler](scheduler.md) | **Designed, not built.** Schedules, the `ScheduleStore`, the `Scheduler` that triggers what is due, missed and overlapping runs, time zones |
+| [Scheduler](scheduler.md) | **Designed, not built.** Schedules (cron or an interval), the `ScheduleStore`, the `Scheduler` that triggers what is due, missed and overlapping runs, time zones, other schedulers |
 | [Background jobs](background-jobs.md) | A job exposed to an agent as a tool, here or on a worker, getting its result back, events, how long a child lives |
 | [Configuration](configuration.md) | The environment variables (`FTW_...`), which settings can also be passed in code, and the rule for both |
 | [Observers and OpenTelemetry](observability.md) | The `Observer` class and what it receives, `OTelObserver` and the GenAI conventions, spans for jobs, attempts, model calls and tool calls, evaluation |
