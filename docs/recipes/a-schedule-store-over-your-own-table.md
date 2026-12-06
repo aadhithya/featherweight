@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS digests (
     job TEXT NOT NULL, input TEXT NOT NULL,
     cron TEXT, every TEXT, start_at TEXT, timezone TEXT NOT NULL,
     next_due TEXT NOT NULL, last_job_id TEXT, paused INTEGER NOT NULL DEFAULT 0,
-    skip_if_running INTEGER NOT NULL DEFAULT 1, max_late REAL
+    skip_if_running INTEGER NOT NULL DEFAULT 1, max_late REAL,
+    CHECK ((cron IS NULL) <> (every IS NULL))  -- a schedule has one of the two, never both and never neither
 )
 """
 
@@ -104,7 +105,9 @@ class DigestSchedules(ScheduleStore):
             every = Every.model_validate_json(row["every"]) if row["every"] else None
             start_at = datetime.fromisoformat(row["start_at"]) if row["start_at"] else None
             following = next_run(every or row["cron"], row["timezone"], now, start_at=start_at)
-        except ValueError:  # its timing is what is wrong
+        except (
+            Exception
+        ):  # its timing is what is wrong, or it cannot be read at all: there is no next time to move it to
             await self.db.execute("UPDATE digests SET paused = 1 WHERE id = ?", (row["id"],))
             await self.db.commit()
         else:
@@ -165,10 +168,27 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-**Check it with the kit.** `make_store(schedules)` returns a store of yours, open, that holds exactly these `DueSchedule`s; `break_schedule(store, id)` spoils one row, so that the kit can see that it hides no other:
+**Check it with the kit.** You give the kit **examples of your own schedules**, and what an example holds must come back: the kit makes no job, input or identity of its own, so it asks nothing
+of how your table looks. It sets only `next_due` and `last_job_id`. `make_store(schedules)` returns a store of yours, open, that holds exactly these `DueSchedule`s; `pause(store, id)` pauses one;
+`break_schedule(store, id)` spoils one stored row, so that the kit can see that it hides no other. Give at least four examples that differ in everything your application lets differ: here, two users
+(the identity is checked), and a row whose limit and interval are the table's own. The kit checks only what the examples show.
 
 ```python
 from featherweight.testing import check_schedule_store
+
+KIT_TIME = datetime(2020, 1, 1, 8, 0, tzinfo=UTC)  # the kit sets next_due itself
+SAMPLES = [
+    DueSchedule(
+        id=f"kit-{n}",
+        job=write_digest,
+        input=Digest(topic=f"topic {n}"),
+        identity=User(user_id=user),
+        timezone="Europe/London",
+        cron="0 8 * * *",
+        next_due=KIT_TIME,
+    )
+    for n, user in enumerate(["u1", "u2", "u1", "u3"])
+]
 
 
 async def make_store(schedules: list[DueSchedule]) -> ScheduleStore:
@@ -176,10 +196,11 @@ async def make_store(schedules: list[DueSchedule]) -> ScheduleStore:
     await db.execute(TABLE)
     for item in schedules:
         await db.execute(
-            "INSERT INTO digests (id, title, job, input, cron, every, start_at, timezone, next_due, last_job_id, "
-            "skip_if_running, max_late) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO digests (id, user_id, title, job, input, cron, every, start_at, timezone, next_due, last_job_id, "
+            "skip_if_running, max_late) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 item.id,
+                item.identity.user_id if item.identity else None,
                 "kit",
                 item.job.name,
                 item.input.model_dump_json(),
@@ -202,16 +223,24 @@ class KitSchedules(DigestSchedules):
         await self.db.close()
 
 
+async def pause(store: DigestSchedules, schedule_id: str) -> None:
+    await store.db.execute("UPDATE digests SET paused = 1 WHERE id = ?", (schedule_id,))
+    await store.db.commit()
+
+
 async def break_schedule(store: DigestSchedules, schedule_id: str) -> None:
     await store.db.execute("UPDATE digests SET job = 'gone' WHERE id = ?", (schedule_id,))
     await store.db.commit()
 
 
 async def test_my_schedules() -> None:
-    await check_schedule_store(make_store, break_schedule)
+    await check_schedule_store(make_store, SAMPLES, pause=pause, break_schedule=break_schedule)
 ```
 
-- **One bad row must not stop the rest.** A job you renamed or an input that no longer fits is left out and moved to its next time.
+`pause` and `break_schedule` have no default, so that you cannot forget them; pass `None` for one that your table cannot do, and the kit skips that check.
+
+- **One bad row must not stop the rest.** A job you renamed or an input that no longer fits is left out and moved to its next time, and a row whose timing cannot be read is paused. The table's `CHECK`
+  keeps a row with neither `cron` nor `every` out in the first place.
 - **`advance` is one conditional statement.** That is what lets several schedulers run, and what leaves a schedule that a user just changed alone.
 - **You set `next_due`** when you create a schedule, change its timing or resume it, with `next_run`. For an interval, keep a `start_at` too.
 - **Authorization is yours.** featherweight is given an identity and never asks whose a schedule is.
