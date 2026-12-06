@@ -201,6 +201,8 @@ await worker.stop(grace=30)
 ```
 
 - It runs only the jobs you list (and the ones your `jobs_lookup` finds, [below](#jobs-that-are-not-declared-in-code)); a message for another name fails that job.
+- **A worker that cannot run a job writes nothing over what happened to it meanwhile.** It fails the job only while it is still `INIT` (after a takeover, only while this worker owns it). If the job was
+  cancelled while the worker looked it up (`cancel` returned `True`), or another worker finished it or is running it, the job keeps its status, and the message is acknowledged only if the job is over.
 - It never retries a failed job. If the job was `resumable`, you resume it with a new job ([Persistence](persistence.md)).
 - **An error of its own plumbing is not a failed job.** If the run log (`MetadataStore`) fails while the worker handles a message or while the job runs, the job goes back to `INIT`, its message is `nack`ed, and it
   runs again after the queue's pause. If it cannot even be put back, the message is left alone and the job is taken over once its lease ends. An error from your job's own code, or from your result store, fails the job.

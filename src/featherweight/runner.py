@@ -1066,6 +1066,7 @@ class AgentRunner:
                     # The run log failed in what the attempt ran (a launched agent, say): not the attempt's failure, so it is let
                     # out. The attempt stays unfinished here; a worker that gives the job back closes it.
                     if is_run_log_error(exc):
+                        await self._cancel_children_after_error(attempt_id)
                         raise
                     error = _format_error(exc)
                     non_retryable = is_non_retryable(exc)
@@ -1651,6 +1652,15 @@ class AgentRunner:
             watcher.cancel()
         if watchers:
             await asyncio.gather(*watchers, return_exceptions=True)
+
+    async def _cancel_children_after_error(self, attempt_id: str) -> None:
+        """The children of a run that raises because the run log failed: cancelled as for a cancel, because a worker gives the job
+        back and the next execution would start its own. The run log is the thing that failed, so this may fail too: it is logged,
+        and never replaces the error that is being raised."""
+        try:
+            await self._cancel_children(attempt_id)
+        except Exception:
+            logger.warning("background_cancel_failed attempt_id=%s", attempt_id, exc_info=True)
 
     async def _cancel_children(self, attempt_id: str) -> None:
         """Cancel the background children of a run that was stopped or cancelled and that are still live: the task of a child

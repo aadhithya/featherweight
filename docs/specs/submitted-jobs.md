@@ -291,6 +291,11 @@ database, the queue and the user's store. `jobs` are the jobs declared in code; 
    and changes nothing ([a second message](#a-second-message)). If the job name is unknown (not in `jobs`, and
    `jobs_lookup`, if there is one, found nothing), or the input does not validate, or the identity does not (it is missing and the worker's `identity_type` does not allow `None`, or it does not fit the type, or its kind is not one the type has, or there is no kind: `InvalidJobIdentity`), mark the job
    `FAILED` (`error_type`, `error_hash`) and acknowledge. A job that fails for this is not run, and is not retried.
+   **The step is conditional, for every job, as it is for a job of a trigger:** the job is still `INIT` (not started, not cancelled, not finished by another worker), or, after a
+   takeover, still this worker's. A job that was cancelled meanwhile (`cancel` returned `True`), that another worker finished, or that another worker is running keeps its status: the
+   worker writes nothing, and acknowledges the message only if nothing is left to do (its job is over or unknown). Like every failure it sets `queued_at` if it is empty. A job that was
+   made by hand with `create_job` and has no `input_hash` is failed only while it is `INIT` or `RUNNING` with a lease that has ended (`fail_queued_job`), or, after a takeover, only while
+   this worker owns it.
 2. **Start:** take the job (`start_job`: `RUNNING`, `started_at`, a `running` event) and run it as an asyncio task, up to `concurrency` at a time. What the
    task does is `execute_job`, the function that also runs a job for `run_job` ([running a job class](jobs.md#running-a-job-class)): the worker adds the queue.
 3. **Success:** write the output through the user's `ResultStore` under `ResultKey(job_id, job_hash, input_hash)`, mark the job
@@ -818,7 +823,9 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
   updated before the send; an older call that does not mark the job queued; a job that cannot resume from itself; observers on every send; `submit` setting `queued_at`.
 - **A message of a trigger job** ([a second message](#a-second-message)): two messages for one job, with equal and with different inputs, one after the other and at the same
   time, and one run; an outdated message changes nothing, whatever would have failed the job, and also when the job's input changes between the check and the step; a start,
-  a takeover and each failure set `queued_at`; a job without a trigger is not checked.
+  a takeover and each failure set `queued_at`; a job without a trigger is not checked. **A worker that cannot run a job** (an unknown name, a slow lookup, an input or an identity that
+  does not fit) leaves a job that was cancelled meanwhile `CANCELLED`, one that another worker finished `SUCCESS`, and one that another worker is running `RUNNING`, with and without a
+  trigger; and after a takeover it fails the job only while it owns it.
 - **Stuck jobs** (built, #314, [test_stuck.py](../../tests/test_stuck.py), and the `MetadataStore` conformance kit): each reason, and its age on both sides of the limit; a waiting job, a job in your process and one put back to `INIT` are not listed; the flags; `limit` and the order;
   `fail_stuck` after the job was queued, taken over, put back or finished (left alone); a takeover at the same time as a fail, on sqlite and Postgres; the event, the error type, the attempts, and `trigger`
   afterwards.
