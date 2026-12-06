@@ -198,6 +198,16 @@ async def test_saving_again_without_start_at_keeps_the_next_run(stores):
     assert other.next_due == next_run(Every(hours=1), "UTC", now(), start_at=first.start_at)
 
 
+async def test_changing_only_start_at_moves_the_next_run(stores):
+    store = await stores()
+    first = await save(store, every=Every(days=2), start_at=datetime.now(UTC) + timedelta(days=5))
+    same = await save(store, every=Every(days=2), start_at=first.start_at)
+    assert same.next_due == first.next_due, "nothing of the timing changed"
+    later = first.start_at + timedelta(days=3)
+    moved = await save(store, every=Every(days=2), start_at=later)
+    assert moved.start_at == later and moved.next_due == later, "only start_at changed, and the next run follows it"
+
+
 async def test_start_at_is_the_first_run_when_it_is_to_come(stores):
     store = await stores()
     start = (now() + 5 * DAY).replace(microsecond=0)
@@ -715,6 +725,23 @@ async def test_stop_does_not_wait_for_the_interval(client):
         await asyncio.sleep(0)
     await scheduler.stop()
     await asyncio.wait_for(running, 5)
+
+
+async def test_run_clears_the_stop_request_when_it_ends_so_that_it_can_run_again(client):
+    store = Counting()
+    scheduler = Scheduler(store, client)
+    for _ in range(2):
+        before = store.asked
+        running = asyncio.create_task(scheduler.run())
+        await asyncio.sleep(0.05)
+        assert store.asked > before and not running.done(), "this run did not go on after the stop of the one before"
+        await scheduler.stop()
+        await asyncio.wait_for(running, 5)
+    again = asyncio.create_task(scheduler.run())
+    await asyncio.sleep(0.05)
+    assert not again.done(), "a stop that was answered once must not end the next run at once"
+    await scheduler.stop()
+    await asyncio.wait_for(again, 5)
 
 
 async def test_run_can_be_cancelled(client):
@@ -1304,6 +1331,22 @@ async def test_a_timeout_is_remembered_but_another_failure_and_a_miss_are_not(st
     assert len(miss.asked) == 1 and len(store._kept) == 0, "a job that the lookup does not know is not kept"
 
 
+async def test_the_lookup_timeout_is_the_setting_and_a_right_answer_that_comes_too_late_is_not_used(
+    stores, monkeypatch
+):
+    monkeypatch.setenv("FTW_JOBS_LOOKUP_TIMEOUT", "0.05")
+    late = Lookups({"shout": Shout}, pause=0.3)  # the right job, but after the timeout
+    store, moment = await due_with_lookups(stores, [Shout], late)
+    assert store.jobs_lookup_timeout == 0.05
+    assert await store.due(moment, 10) == [], "the answer came after the timeout: it does not count"
+
+    monkeypatch.setenv("FTW_JOBS_LOOKUP_TIMEOUT", "5")
+    patient = Lookups({"shout": Shout}, pause=0.3)
+    store, moment = await due_with_lookups(stores, [Shout], patient)
+    assert store.jobs_lookup_timeout == 5.0
+    assert [s.id for s in await store.due(moment, 10)] == ["00-00"], "within a longer timeout the same answer is used"
+
+
 async def test_a_hanging_lookup_does_not_hold_up_the_healthy_schedules(stores, monkeypatch):
     monkeypatch.setenv("FTW_JOBS_LOOKUP_TIMEOUT", "0.3")
     hanging = [named(f"slow{n:02}") for n in range(16)]
@@ -1337,6 +1380,20 @@ async def test_a_postgres_schedule_store_takes_pool_size_like_the_metadata_store
 
 
 @pytest.mark.skipif(not URL, reason="needs FTW_TEST_POSTGRES_URL")
+async def test_the_pool_of_a_postgres_schedule_store_takes_its_size_from_the_environment(monkeypatch):
+    monkeypatch.setenv("FTW_PG_POOL_SIZE", "2")
+    schema = f"ftw_test_{uuid.uuid4().hex[:12]}"
+    store = PostgresScheduleStore(URL, schema, jobs=(Shout,))
+    await store.connect()
+    try:
+        assert store._pool.max_size == 2
+    finally:
+        await store.close()
+        async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
+            await conn.execute(SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(Identifier(schema)))
+
+
+@pytest.mark.skipif(not URL, reason="needs FTW_TEST_POSTGRES_URL")
 async def test_the_pool_of_a_postgres_schedule_store_has_its_size():
     schema = f"ftw_test_{uuid.uuid4().hex[:12]}"
     store = PostgresScheduleStore(URL, schema, 3, jobs=(Shout,))
@@ -1344,6 +1401,139 @@ async def test_the_pool_of_a_postgres_schedule_store_has_its_size():
     try:
         assert store._pool.max_size == 3
     finally:
+        await store.close()
+        async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
+            await conn.execute(SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(Identifier(schema)))
+
+
+# starting on a fresh schema
+
+
+async def test_a_sqlite_store_that_waited_for_the_write_lock_looks_again_before_it_migrates(tmp_path):
+    path = tmp_path / "schedules.db"
+    first, second = SqliteScheduleStore(path, jobs=(Shout,)), SqliteScheduleStore(path, jobs=(Shout,))
+    first_is_done = asyncio.Event()
+    transaction = second._transaction
+
+    @contextlib.asynccontextmanager
+    async def after_the_first_one():  # the second has found nothing applied, and waits for the lock
+        await first_is_done.wait()
+        async with transaction() as conn:
+            yield conn
+
+    second._transaction = after_the_first_one
+    waiting = asyncio.create_task(second.connect())
+    await asyncio.sleep(0.1)
+    await first.connect()
+    first_is_done.set()
+    try:
+        await asyncio.wait_for(waiting, 5)  # not "table schedules already exists"
+        async with second._open.execute("SELECT version FROM schedule_migrations") as cur:
+            assert [row[0] for row in await cur.fetchall()] == [1]
+    finally:
+        await first.close()
+        await second.close()
+
+
+class AtABarrier:
+    """Holds the first `parties` connections that are opened until all of them are open, so that they start together."""
+
+    def __init__(self, monkeypatch, parties: int):
+        self.barrier, self.left = asyncio.Barrier(parties), parties
+        real = psycopg.AsyncConnection.connect.__func__
+
+        async def connect(cls, *args, **kwargs):
+            conn = await real(cls, *args, **kwargs)
+            if self.left > 0:
+                self.left -= 1
+                await self.barrier.wait()
+            return conn
+
+        monkeypatch.setattr(psycopg.AsyncConnection, "connect", classmethod(connect))
+
+
+@pytest.mark.skipif(not URL, reason="needs FTW_TEST_POSTGRES_URL")
+async def test_several_processes_that_start_on_a_fresh_schema_make_the_tables_once(monkeypatch):
+    schema = f"ftw_test_{uuid.uuid4().hex[:12]}"
+    stores = [PostgresScheduleStore(URL, schema, 2, jobs=(Shout,)) for _ in range(4)]
+    AtABarrier(monkeypatch, 4)
+    try:
+        await asyncio.wait_for(asyncio.gather(*(store.connect() for store in stores)), 30)
+        async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
+            await conn.execute(SQL("SET search_path TO {}").format(Identifier(schema)))
+            cur = await conn.execute("SELECT version FROM schedule_migrations")
+            assert [row[0] for row in await cur.fetchall()] == [1]
+    finally:
+        for store in stores:
+            await store.close()
+        monkeypatch.undo()
+        async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
+            await conn.execute(SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(Identifier(schema)))
+
+
+@pytest.mark.skipif(not URL, reason="needs FTW_TEST_POSTGRES_URL")
+async def test_the_run_log_and_a_schedule_store_may_start_together_on_a_fresh_schema(monkeypatch):
+    schema = f"ftw_test_{uuid.uuid4().hex[:12]}"
+    schedules = PostgresScheduleStore(URL, schema, 2, jobs=(Shout,))
+    run_log = PostgresMetadataStore(URL, schema=schema)
+    AtABarrier(monkeypatch, 2)
+    try:
+        await asyncio.wait_for(asyncio.gather(schedules.connect(), run_log.connect()), 30)
+    finally:
+        await schedules.close()
+        await run_log.close()
+        monkeypatch.undo()
+        async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
+            await conn.execute(SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(Identifier(schema)))
+
+
+class Recording:
+    """A connection that writes down what finished, and for whom, and stays a while after a `FOR UPDATE`, as a slow network would."""
+
+    def __init__(self, conn: Any, caller: int, done: list[tuple[int, str]]):
+        self.conn, self.caller, self.done = conn, caller, done
+
+    def transaction(self) -> Any:
+        return self.conn.transaction()
+
+    async def execute(self, sql: Any, parameters: Any = ()) -> Any:
+        cur = await self.conn.execute(sql, parameters)
+        if "FOR UPDATE" in str(sql):
+            await asyncio.sleep(0.2)
+        self.done.append((self.caller, str(sql)))
+        return cur
+
+
+@pytest.mark.skipif(not URL, reason="needs FTW_TEST_POSTGRES_URL")
+async def test_postgres_changes_of_one_schedule_wait_for_each_other_by_a_lock_and_for_update():
+    schema = f"ftw_test_{uuid.uuid4().hex[:12]}"
+    store = PostgresScheduleStore(URL, schema, 8, jobs=(Shout,))
+    await store.connect()
+    done: list[tuple[int, str]] = []
+    real, callers = store._connection, iter(range(100))
+
+    @contextlib.asynccontextmanager
+    async def recording():
+        async with real() as conn:
+            yield Recording(conn, next(callers), done)
+
+    try:
+        await save(store)
+        await store.pause("s")
+        store._connection = recording
+        changes = [store.save("s", Shout, In(text=text), timezone="UTC", cron="0 8 * * *") for text in "bc"]
+        await asyncio.gather(store.resume("s"), *changes)  # three changes of one schedule, at once
+
+        by_caller = {n: [sql for who, sql in done if who == n] for n in {who for who, _ in done}}
+        changing = {n: sqls for n, sqls in by_caller.items() if any("FOR UPDATE" in sql for sql in sqls)}
+        assert len(changing) == 3
+        for statements in changing.values():  # each takes the lock for this id, then reads the row `FOR UPDATE`
+            assert "pg_advisory_xact_lock" in statements[0] and "FOR UPDATE" in statements[1]
+        order = [who for who, _ in done if who in changing]
+        assert order == sorted(order, key=lambda who: order.index(who)), f"the changes overlapped: {order}"
+        assert len(set(order)) == 3 and all(order.count(who) == len(changing[who]) for who in changing)
+    finally:
+        store._connection = real
         await store.close()
         async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
             await conn.execute(SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(Identifier(schema)))

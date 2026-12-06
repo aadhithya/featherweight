@@ -347,10 +347,10 @@ class JobWorker:
                 for e in exc.errors(include_input=False, include_url=False)
             )
             error = InvalidJobIdentity(f"the identity of the message does not fit the declared type ({fields})")
-            await self._fail(row.job_id, error, delivery, sent_hash, taken)
+            await self._fail(row, error, delivery, sent_hash, taken)
             return
         except ValueError as exc:
-            await self._fail(row.job_id, InvalidJobIdentity(str(exc)), delivery, sent_hash, taken)
+            await self._fail(row, InvalidJobIdentity(str(exc)), delivery, sent_hash, taken)
             return
         if not JOB_NAME.fullmatch(
             message.job_name
@@ -358,24 +358,24 @@ class JobWorker:
             error = UnknownJob(
                 "The name of the job is not a job name: a letter, then letters, digits, '_', '.' and '-'"
             )
-            await self._fail(row.job_id, error, delivery, sent_hash, taken)
+            await self._fail(row, error, delivery, sent_hash, taken)
             return
         job = self._jobs.get(message.job_name)
         if job is None and self._jobs_lookup is not None:  # a name `jobs` does not have: ask the application
             try:
                 job = await self._lookup(message.job_name, row.job_hash, identity)
             except JobLookupError as exc:
-                await self._fail(row.job_id, exc, delivery, sent_hash, taken)
+                await self._fail(row, exc, delivery, sent_hash, taken)
                 return
         if job is None:
             note = " (it is not in `jobs`, and `jobs_lookup` found nothing)" if self._jobs_lookup is not None else ""
             error = UnknownJob(f"This worker does not run a job called {message.job_name!r}{note}")
-            await self._fail(row.job_id, error, delivery, sent_hash, taken)
+            await self._fail(row, error, delivery, sent_hash, taken)
             return
         try:
             job_input = job.input_model.model_validate(message.input)
         except ValidationError as exc:
-            await self._fail(row.job_id, InvalidJobInput(str(exc)), delivery, sent_hash, taken)
+            await self._fail(row, InvalidJobInput(str(exc)), delivery, sent_hash, taken)
             return
         # Take the job in one atomic step: it succeeds only if the job is still queued and nobody asked to cancel it. A client
         # that cancels at the same moment loses or wins cleanly, and a job is never both cancelled and run.
@@ -425,19 +425,33 @@ class JobWorker:
         self._wake.set()
 
     async def _fail(
-        self, job_id: str, exc: BaseException, delivery: Delivery, sent_hash: str | None, owner: JobOwner | None
+        self, row: JobRow, exc: BaseException, delivery: Delivery, sent_hash: str | None, owner: JobOwner | None
     ) -> None:
-        """Fail a job that will not run, and acknowledge its message. For a job of a trigger (`sent_hash`) the step is conditional:
-        the message is still the job's, and the job is still `INIT`, or is this worker's after a takeover (`owner`). A step that
-        does not go through acknowledges the message only if it has nothing left to do."""
+        """Fail a job that will not run, and acknowledge its message. The step is conditional, for every job: the job is still
+        `INIT` (not started, not cancelled, not finished by another worker), or is this worker's after a takeover (`owner`). For a
+        job of a trigger (`sent_hash`) the message must also still be the job's. A step that does not go through acknowledges the
+        message only if it has nothing left to do."""
+        job_id = row.job_id
         error_type, error_hash = error_fields(exc)  # the text goes to the log, not the run log
-        if sent_hash is None:
-            await self.metadata_store.set_job_status(
-                job_id, Status.FAILED, error_type=error_type, error_hash=error_hash
+        # A submitted job has a hash: the condition is "still this job's, and `INIT`" (or this worker's after a takeover). A job that
+        # was made by hand with `create_job` may have none: it is failed if it is `INIT` (or `RUNNING` with a lease that has ended),
+        # or, after a takeover, only while this worker still owns it.
+        input_hash = sent_hash or row.input_hash
+        if input_hash is not None:
+            failed = await self.metadata_store.fail_job_from_message(
+                job_id, input_hash, error_type, error_hash, owner=owner
             )
-        elif not await self.metadata_store.fail_job_from_message(
-            job_id, sent_hash, error_type, error_hash, owner=owner
-        ):
+        elif owner is not None:
+            try:
+                await self.metadata_store.set_job_status(
+                    job_id, Status.FAILED, error_type=error_type, error_hash=error_hash, owner=owner
+                )
+                failed = True
+            except JobLost:
+                failed = False
+        else:
+            failed = await self.metadata_store.fail_queued_job(job_id, error_type, error_hash)
+        if not failed:
             logger.info(
                 "worker_skipped job_id=%s: not failed (%s): the job changed, ended or is another worker's",
                 job_id,

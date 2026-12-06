@@ -119,10 +119,11 @@ The type of a data part depends on the version of the SDK (check how it types `o
 
 ## How long a child lives
 
-- **A chat turn does not wait.** It ends when the model ends it, and its children carry on. If the user **stops** the response, its children are cancelled.
+- **A chat turn does not wait.** It ends when the model ends it, and its children carry on. If the user **stops** the response, its children are cancelled. A run that **raises because the run log failed** cancels its live children too, because a worker gives the job back and the next execution would start its own.
 - **A run that is not a chat waits.** When the model would end its run while a child still runs, the run waits for it, adds its result, and the model
   goes on (within `recursion_limit`). Cancelling the run cancels its children.
 - A cancelled or failed child is a result like any other: the parent is told, and the model decides.
+- **A known limit:** if the reads of a child's status or result fail too (the database is down), a run that waits can end without that child's result.
 - **A child here that cannot be recorded is not waited for for ever.** If its task ends and its job's record is not final (the database failed), a run that waits
   is told it `FAILED`, and a chat stream gets `background_finished` with `FAILED` (no `error_type`). The record stays as it is, and `runner.background_message`
   says what the record says. A child on a worker is waited for by its record.

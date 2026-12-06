@@ -151,6 +151,8 @@ These need something to go wrong at a bad moment. The [spec](https://github.com/
 - **An old identity can win:** if the first message was sent and the retry changed only the identity, either message may run, usually the first. A tool that does something sensitive checks again.
 - **An old message with the same input can fail a retried job,** when it can no longer be run (its identity no longer fits, `jobs_lookup` fails).
 - **A retry during a deployment** that changed the job's definition can fail the job with `JobLookupError`, or run the old class.
+- **A `job_lost` warning can be false.** If the heartbeat renews the lease just after the worker wrote the final status, the renewal changes no row, and the worker logs `job_lost` (and its observers hear `JobLost`) for a job that ended well. Look at the job's status before you act on one.
+- **A `worker.cancel` or a cancel request whose `CANCELLED` write fails** (the run log is down for all four tries) gives the job back like any run-log error, and it runs again from the start.
 
 In each case where the job ends `FAILED`, `trigger` raises `JobAlreadyExists`: use its `job_id` to resume it, or submit again.
 
@@ -203,11 +205,13 @@ await worker.stop(grace=30)
 ```
 
 - It runs only the jobs you list (and the ones your `jobs_lookup` finds, [below](#jobs-that-are-not-declared-in-code)); a message for another name fails that job.
+- **A worker that cannot run a job writes nothing over what happened to it meanwhile.** It fails the job only while it is still `INIT` (after a takeover, only while this worker owns it). If the job was
+  cancelled while the worker looked it up (`cancel` returned `True`), or another worker finished it or is running it, the job keeps its status, and the message is acknowledged only if the job is over.
 - It never retries a failed job. If the job was `resumable`, you resume it with a new job ([Persistence](persistence.md)).
 - **An error of its own plumbing is not a failed job.** If the run log (`MetadataStore`) fails while the worker handles a message or while the job runs, the job goes back to `INIT`, its message is `nack`ed, and it
   runs again after the queue's pause. If it cannot even be put back, the message is left alone and the job is taken over once its lease ends. An error from your job's own code, or from your result store, fails the job.
   featherweight knows its own database calls: a call that your code makes to a database is your code's error. If your job catches a run log error that comes out of `ctx.run`, it has handled it, so let it through
-  unless you mean that. `run_job` has no queue, so there the job is `FAILED`.
+  unless you mean that. `run_job` has no queue, so there the job is `FAILED`. **One exception:** a streamed run inside a job (`ctx.stream`) does not raise for an error of the run log, so the job is not given back for it.
 - **The final status is retried first.** The write of `SUCCESS`, `FAILED` or `CANCELLED` is tried 4 times, 2 seconds apart, and the job is given back only if
   all fail. A job that is writing its `SUCCESS` or `FAILED` is no longer cancelled.
 - **A queue that fails does not stop the worker.** An error of `receive`, `ack` or `nack` is logged (`worker_receive_failed`, `worker_ack_failed`, `worker_nack_failed`) and the worker goes on: after a failed
@@ -290,7 +294,7 @@ A takeover needs the message to come back. If it never does, the job stays `RUNN
 **This is for jobs on a queue, with a client and workers.** A job that runs in your own process (`run_job`, a background job that runs here) needs no client, and one that is left
 `RUNNING` is not looked for.
 
-A job can be left unfinished with nothing that will finish it: its worker died and its message never came back, or it was never put on the queue. The client **finds** such jobs and **fails**
+A job can be left unfinished with no worker working on it: its worker died and its message has not come back (or never will), or it was never put on the queue. The client **finds** such jobs and **fails**
 the ones you pick. Nothing does it by itself: call it on a schedule of your own.
 
 ```python
@@ -305,7 +309,7 @@ failed = await client.fail_stuck([found for found in stuck if not found.can_trig
 | `WORKER_LOST` | `RUNNING`, with a lease that has expired | when the lease ended |
 | `NOT_CONFIRMED_QUEUED` | `INIT`, with no `queued_at`, never started | when it was created |
 
-- **`older_than` is required** and more than zero: only age tells a job that is being sent right now from one that never was. Choose it well above the time that a send can take.
+- **`older_than` is required** and more than zero: only age tells a job that is being sent right now from one that never was. Choose it well above the time that a send can take. For `WORKER_LOST`, choose it also well above the time that the queue takes to deliver an unacknowledged message again (the visibility timeout or ack deadline): a job whose worker was lost is not stuck while its message can still come back, and failing it before then ends a job that another worker was about to take over.
 - **A job that waits on the queue is not stuck,** however long it waits.
 
 Each `StuckJob` says which job it is (`job_id`, `name`, `trigger`, `reason`) and what you can do with it:
@@ -316,7 +320,7 @@ Each `StuckJob` says which job it is (`job_id`, `name`, `trigger`, `reason`) and
 | `can_resume` | A `WORKER_LOST` job that was `resumable` | `fail_stuck` it, then `submit(job, input, resume_from=found.job_id)`: a new job that reuses its finished steps |
 | neither | | `fail_stuck` it, and `submit` it again if it should still run |
 
-featherweight keeps no input, so sending a job again needs the input from you, and a resume needs the kept results in your result store too. The flags are as of the listing.
+featherweight keeps no input of a job (a schedule store keeps the input of its own schedules, and its scheduler sends them), so sending one again needs the input from you, and a resume needs the kept results in your result store too. The flags are as of the listing.
 
 **`fail_stuck` takes the jobs that `list_stuck` returned,** and checks each one, in the same step that writes `FAILED`, to be still stuck for that reason. One that moved on since (it was queued, taken over,
 put back or finished) is left alone: its id is not in what comes back, and there is no error. A failed job has the error type `Stuck`, a `failed` event and `queued_at` set, and its unfinished attempts are
@@ -330,7 +334,7 @@ The whole sweep, running: [finding and failing stuck jobs](https://github.com/aa
 - **`NOT_CONFIRMED_QUEUED` does not mean that no message exists.** If `submit` sent and then could not write `queued_at`, or a job was queued by 0.2, a job that is waiting on the queue is listed, and failing it drops its message.
 - **A job that you created in the database and never submitted or started is listed too** (`metadata_store.create_job`, or a process that died before `run_job` started it): nothing sets it apart.
 - **A send that is slower than your limit** counts as stuck.
-- **Do not call `trigger` for a job while you fail it:** the fail can win while the message is on its way, and the message is then dropped.
+- **Do not call `trigger` for a job while you fail it:** the fail can win while the message is on its way, and the message is then dropped. A scheduler calls `trigger` by itself, so fail a scheduled job only once a newer run has replaced it.
 - **A queued job whose message was lost is not found.** End it with `client.fail` if you know of it.
 
 The [spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#stuck-jobs) has the rules and why.

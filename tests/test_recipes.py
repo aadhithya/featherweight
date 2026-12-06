@@ -7,7 +7,7 @@ import asyncio
 import inspect
 import json
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -737,7 +737,7 @@ async def test_the_sweep_sends_again_what_it_can_fails_the_rest_and_resumes(reci
     ]
 
 
-async def test_the_sweep_fails_a_trigger_job_whose_input_is_gone(recipes, capsys):
+async def test_the_sweep_names_a_trigger_job_whose_input_is_gone_and_does_not_fail_it(recipes, capsys):
     ns = await load_recipe("finding-and-failing-stuck-jobs.md")
     async with featherweight.SqliteMetadataStore(featherweight.default_db_path()) as db:
         queue = featherweight.SqliteQueue(db)
@@ -748,7 +748,45 @@ async def test_the_sweep_fails_a_trigger_job_whose_input_is_gone(recipes, capsys
 
         assert await ns["sweep"](client, timedelta(milliseconds=50)) == []
 
-    assert capsys.readouterr().out.splitlines() == ["failed: NOT_CONFIRMED_QUEUED"]
+        [row] = await (await db.conn.execute("SELECT job_id, status FROM jobs")).fetchall()
+        assert row["status"] == "INIT"  # its trigger is kept: the input may still turn up
+        assert capsys.readouterr().out.splitlines() == [f"no input for: {row['job_id']}"]
+
+
+async def test_the_sweep_leaves_a_scheduled_job_to_its_scheduler_and_does_not_mix_up_sources(recipes, capsys):
+    ns = await load_recipe("finding-and-failing-stuck-jobs.md")
+    async with featherweight.SqliteMetadataStore(featherweight.default_db_path()) as db:
+        queue = featherweight.SqliteQueue(db)
+        client = featherweight.JobClient(db, queue)
+        await ns["a_send_that_failed"](client, queue)  # gmail:u1, msg-7: the input is in `mails`
+
+        send = queue.enqueue
+
+        async def refuse(message):
+            raise ConnectionError("the queue is down")
+
+        queue.enqueue = refuse
+        report = ns["Report"](text="x")
+        for trigger in (
+            featherweight.Trigger(source="schedule", id="morning", scheduled_for=datetime(2026, 1, 1, tzinfo=UTC)),
+            featherweight.Trigger(source="gmail:u2", id="msg-7"),  # another user's mail with the same id
+        ):
+            with pytest.raises(ConnectionError):
+                await client.trigger(ns["file_report"], report, trigger=trigger)
+        queue.enqueue = send
+        await asyncio.sleep(0.1)
+
+        queued = await ns["sweep"](client, timedelta(milliseconds=50))
+
+        assert len(queued) == 1  # only u1's mail was sent again, with u1's input
+        found = await (await db.conn.execute("SELECT job_id, status, queued_at, trigger_source FROM jobs")).fetchall()
+        rows = {r["trigger_source"]: r for r in found}
+        assert rows["gmail:u2"]["queued_at"] is None and rows["schedule"]["queued_at"] is None
+        assert rows["gmail:u2"]["status"] == rows["schedule"]["status"] == "INIT"
+        assert capsys.readouterr().out.splitlines() == [
+            "sent again: NOT_CONFIRMED_QUEUED",
+            f"no input for: {rows['gmail:u2']['job_id']}",
+        ]
 
 
 # a result store of your own

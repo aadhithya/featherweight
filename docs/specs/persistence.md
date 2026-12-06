@@ -379,7 +379,7 @@ this it had one connection that calls made at the same time shared: their transa
 - **Every connection of the pool is set up alike** (its own schema, UTC, each statement committing), also one that replaces a dead one.
 - **`connect()`** makes the schema and applies the migrations on a connection of its own, and then opens the pool, so that a wrong connection string raises
   its own error and the migration lock never stays in the pool. It returns once the pool has its one connection.
-- **`metadata_store.conn` is removed** (breaking): there is no one connection to give. For queries of its own an application opens its own connection.
+- **`PostgresMetadataStore.conn` is removed** (breaking; it was `db.conn` of `PostgresDatabase`, before the rename): there is no one connection to give. For queries of its own an application opens its own connection.
 
 A process now uses up to 5 server connections, not 1: count them against the server's limit.
 
@@ -396,7 +396,7 @@ its own and drops it.
 There is **no tenant column and no tenant label**: the metadata holds nothing of a client's, so one database can be shared. A user
 who needs to attribute runs to a tenant keeps its own record of which job is whose, or says it in the job name. For a job made with `create_job` or `run_job` it can also choose the job id (`create_job(name, job_id="acme-...")`).
 `JobClient.submit` takes no id ([why](submitted-jobs.md#job_id-and-resume)): the application makes its own reference before it submits, saves what it needs under it, and passes it in the job's input or identity, where a tool reads it.
-A job id is known only when `submit` returns, and a worker may run the job before that. An [identity](identity.md) is carried to the tools and never stored: only its hash is recorded. A result store gets only its key, so it can route
+A job id is known only when `submit` returns, and a worker may run the job before that. An [identity](identity.md) is carried to the tools and never stored by the run log: only its hash is recorded (a schedule store keeps the identity of a schedule: [the scheduler](scheduler.md)). A result store gets only its key, so it can route
 by tenant from the job id only for jobs whose id you chose; otherwise it is one per tenant.
 
 ## Decisions

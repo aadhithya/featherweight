@@ -152,7 +152,7 @@ for sqlite and for Postgres.
 - **Postgres creates its schema.** The first connect runs `CREATE SCHEMA IF NOT EXISTS` for the schema you named (`featherweight` by default),
   so the database user needs permission to create a schema and tables, at least that once.
 - **A running process keeps working** when a newer version adds a column: the rows it reads ignore what they do not know. This starts with this
-  version, so upgrading to it needs one stop of every process that uses the database.
+  version, so upgrading to it needs one stop of every process that uses the metadata store.
 - **An old database is refused.** One from before migrations existed raises `SetupError` ("delete it and run again"): nothing is carried over.
 - **Processes can connect at the same moment.** On Postgres, creating the schema and applying the migrations happen under an advisory lock on the
   schema, so an API and several workers started together on a fresh database wait for each other: one makes the tables, and the rest find them done.
@@ -164,13 +164,13 @@ The rules and the reasons are in the [spec](https://github.com/aadhithya/feather
 Implement `MetadataStore` (write every abstract method) and run the conformance kit against it:
 
 ```python
-await testing.check_metadata_store(lambda: MyMetadataStore(...))  # an unopened database; the kit opens and closes it
+await testing.check_metadata_store(lambda: MyMetadataStore(...))  # an unopened store; the kit opens and closes it
 ```
 
 The methods include those of a [trigger](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-changes), and the worker needs them even if you never call `trigger`, the two
-for [stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-the-database-does), and `list_jobs` for [groups](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#groups).
+for [stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-the-metadata-store-does), and `list_jobs` for [groups](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#groups).
 
-**Calls can be concurrent:** a worker that runs several jobs calls its database at the same time, and the kit makes calls together. Calls must not
+**Calls can be concurrent:** a worker that runs several jobs calls its metadata store at the same time, and the kit makes calls together. Calls must not
 share a transaction (a call that fails would undo what another wrote). How you keep them apart is up to you: a connection for each call, or a lock.
 
 Records go in as frozen Pydantic models (`JobRecord`, `AttemptRecord`, `AttemptFinish`), so statuses, hash formats and non-negative numbers are checked

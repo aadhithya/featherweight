@@ -1059,7 +1059,9 @@ class Planner(AgentBase):
             raise ValueError("a digest may run once an hour at most")
 
 
-PENDING: dict[str, tuple[User, Proposal, str]] = {}  # yours: with the hash and the expiry of the approvals recipe
+PENDING: dict[
+    str, tuple[User, Proposal, str]
+] = {}  # yours: with the hash, the expiry and the status of the approvals recipe
 
 
 def propose(user: User, proposal: Proposal, timezone: str) -> str:
@@ -1070,13 +1072,23 @@ def propose(user: User, proposal: Proposal, timezone: str) -> str:
 
 
 async def approve(store: SqliteScheduleStore, proposal_id: str, approver: User) -> None:
-    """Plain code, no model. Saving the same id again changes nothing, so a second click is harmless."""
-    user, proposal, timezone = PENDING[proposal_id]
+    """Plain code, no model. A proposal is used once: approving it again, even after the schedule was deleted, makes none."""
+    user, proposal, timezone = PENDING[proposal_id]  # KeyError: there is none, or it was used
     if approver != user:
         raise PermissionError("not your proposal")
-    await store.save(
-        proposal_id, write_digest, Digest(topic=proposal.topic), cron=proposal.cron, timezone=timezone, identity=user
-    )
+    del PENDING[proposal_id]  # used, before anything is awaited: two clicks at once make one schedule
+    try:
+        await store.save(
+            proposal_id,
+            write_digest,
+            Digest(topic=proposal.topic),
+            cron=proposal.cron,
+            timezone=timezone,
+            identity=user,
+        )
+    except BaseException:  # nothing was saved: the person may try again
+        PENDING[proposal_id] = (user, proposal, timezone)
+        raise
 
 
 async def main() -> None:
@@ -1097,7 +1109,10 @@ async def main() -> None:
 
     async with SqliteScheduleStore(default_db_path(), jobs=[write_digest], identity_type=User) as store:
         await approve(store, proposal_id, user)  # when the person says yes
-        await approve(store, proposal_id, user)
+        try:
+            await approve(store, proposal_id, user)  # a second click
+        except KeyError:
+            print("already used")
         print("schedules:", len(await store.list()))
     # a Scheduler on this store, and a worker with `write_digest`, take it from here
 
@@ -1108,6 +1123,7 @@ if __name__ == "__main__":
 
 - **The model chooses little:** a topic and a time. Which job runs, whose it is and the time zone come from your code.
 - **Your limits are in code.** Each run can cost money, so refuse what runs too often, and cap how many schedules a user may have.
+- **A proposal is used once.** Saving the same id again would change nothing, but after the person deletes the schedule a second approval would make it again: so the approval marks the proposal as used, as [the approvals recipe](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/approving-what-an-agent-proposes.md) does.
 - **Show the next runs,** not the cron expression: people read times.
 - The user who approves is the identity of every run, and a tool of the job checks what they may do [at the time it runs](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/a-tool-that-gets-a-token-for-its-identity.md).
 
@@ -1215,7 +1231,7 @@ The [spec](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submi
 
 ## Finding and failing stuck jobs
 
-A job on a queue can be left unfinished with nothing that will finish it: its worker died and its message never came back, or it was never put on the queue. A sweep that you run on a schedule of your
+A job on a queue can be left unfinished with no worker working on it: its worker died and its message has not come back (or never will), or it was never put on the queue. A sweep that you run on a schedule of your
 own lists those jobs, sends again the ones it can, fails the rest, and resumes what can be resumed. It is for jobs on a queue, with a client and workers, not for jobs that run in your own process.
 
 ```python
@@ -1252,8 +1268,8 @@ async def file_report(ctx: JobContext, input: Report) -> Filed:  # your pipeline
     return Filed(characters=len(input.text))
 
 
-# Yours: featherweight keeps no input, so only you can send a job again.
-mails: dict[str, Report] = {}  # by the id of a trigger: your inbox
+# Yours: featherweight keeps no input of a job, so only you can send one again.
+mails: dict[tuple[str, str], Report] = {}  # by the source and the id of a trigger: your inbox
 submitted: dict[str, Report] = {}  # by job id: what you submitted
 
 
@@ -1261,13 +1277,23 @@ async def sweep(client: JobClient, older_than: timedelta) -> list[str]:
     queued: list[str] = []  # the jobs that this sweep put on the queue
     give_up: list[StuckJob] = []
     for found in await client.list_stuck(older_than=older_than):  # the oldest first, 100 at most
-        if found.can_trigger_again and found.trigger is not None and found.trigger.id in mails:
+        if found.can_trigger_again and found.trigger is not None:
+            if (
+                found.trigger.source == "schedule"
+            ):  # a schedule's: its scheduler sends it again, with the input it saved
+                continue
+            mail = mails.get((found.trigger.source, found.trigger.id)) if found.name == file_report.name else None
+            if (
+                mail is None
+            ):  # not a job and an event that you know: failing it would end its trigger, so say so and leave it
+                print("no input for:", found.job_id)
+                continue
             try:  # the same job is queued: nothing new is made
-                queued.append(await client.trigger(file_report, mails[found.trigger.id], trigger=found.trigger))
+                queued.append(await client.trigger(file_report, mail, trigger=found.trigger))
                 print("sent again:", found.reason.value)
             except JobAlreadyExists:  # someone else queued it in the meantime
                 pass
-        else:  # failing a trigger job ends its trigger: if its input may still turn up, leave it out instead
+        else:
             give_up.append(found)
 
     failed = set(await client.fail_stuck(give_up))  # one that moved on since the list is left alone
@@ -1289,9 +1315,9 @@ async def a_send_that_failed(client: JobClient, queue: SqliteQueue) -> None:
         raise ConnectionError("the queue is down")
 
     queue.enqueue = refuse
-    mails["msg-7"] = Report(text="the numbers")
+    mails["gmail:u1", "msg-7"] = Report(text="the numbers")
     try:
-        await client.trigger(file_report, mails["msg-7"], trigger=Trigger(source="gmail:u1", id="msg-7"))
+        await client.trigger(file_report, mails["gmail:u1", "msg-7"], trigger=Trigger(source="gmail:u1", id="msg-7"))
     except ConnectionError:
         pass
     queue.enqueue = send
@@ -1329,7 +1355,7 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-Choose `older_than` well above the time that a send can take: a job that is being sent right now looks like one that never was. Nothing runs the sweep for you. Read [the guide](submitted-jobs.md#stuck-jobs)
+Choose `older_than` well above the time that a send can take: a job that is being sent right now looks like one that never was. For `WORKER_LOST` it must also be well above the time that the queue takes to deliver an unacknowledged message again, or you fail a job that another worker was about to take over. A job of a schedule is left to its scheduler, which sends it again with the input it saved; once a newer run has replaced it, you may fail it. A job whose input you do not have is named and left alone, not failed. Nothing runs the sweep for you. Read [the guide](submitted-jobs.md#stuck-jobs)
 for what is listed and the known limits.
 
 [The full recipe](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/finding-and-failing-stuck-jobs.md)

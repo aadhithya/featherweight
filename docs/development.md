@@ -7,6 +7,7 @@ Issues and pull requests are welcome.
 | `make build` | Build the image |
 | `make test` | Unit tests (the model is mocked, no key needed, and the keys and tokens are blanked); or `uv run pytest` |
 | `make test-core`, `test-tools`, `test-jobs`, `test-chat`, `test-patterns` | One suite of the tests, e.g. `make test-jobs ARGS="-k lease"` |
+| `make test-docs` | Only the tests that read the documentation (the book, the recipes, the skill, the terms). A pull request that changes documentation only runs these, in place of all the tests and the coverage gate (`scripts/ci_scope.py`) |
 | `make coverage` | All the tests with coverage: fails under 95% overall or 90% in a suite, and writes the badges and the test map ([the rules](https://github.com/aadhithya/featherweight/blob/main/TESTING.md)) |
 | `make check` | Lint and format check (ruff) and types (ty); `make lint`, `make format`, `make typecheck` run one |
 | `make hooks` | Install the git hooks: conventional commit messages, ruff, ty, the book's navigation and the docs build. They run no tests: every pull request runs them all, with the coverage gate |

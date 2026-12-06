@@ -81,7 +81,9 @@ class Planner(AgentBase):
             raise ValueError("a digest may run once an hour at most")
 
 
-PENDING: dict[str, tuple[User, Proposal, str]] = {}  # yours: with the hash and the expiry of the approvals recipe
+PENDING: dict[
+    str, tuple[User, Proposal, str]
+] = {}  # yours: with the hash, the expiry and the status of the approvals recipe
 
 
 def propose(user: User, proposal: Proposal, timezone: str) -> str:
@@ -92,13 +94,23 @@ def propose(user: User, proposal: Proposal, timezone: str) -> str:
 
 
 async def approve(store: SqliteScheduleStore, proposal_id: str, approver: User) -> None:
-    """Plain code, no model. Saving the same id again changes nothing, so a second click is harmless."""
-    user, proposal, timezone = PENDING[proposal_id]
+    """Plain code, no model. A proposal is used once: approving it again, even after the schedule was deleted, makes none."""
+    user, proposal, timezone = PENDING[proposal_id]  # KeyError: there is none, or it was used
     if approver != user:
         raise PermissionError("not your proposal")
-    await store.save(
-        proposal_id, write_digest, Digest(topic=proposal.topic), cron=proposal.cron, timezone=timezone, identity=user
-    )
+    del PENDING[proposal_id]  # used, before anything is awaited: two clicks at once make one schedule
+    try:
+        await store.save(
+            proposal_id,
+            write_digest,
+            Digest(topic=proposal.topic),
+            cron=proposal.cron,
+            timezone=timezone,
+            identity=user,
+        )
+    except BaseException:  # nothing was saved: the person may try again
+        PENDING[proposal_id] = (user, proposal, timezone)
+        raise
 
 
 async def main() -> None:
@@ -119,7 +131,10 @@ async def main() -> None:
 
     async with SqliteScheduleStore(default_db_path(), jobs=[write_digest], identity_type=User) as store:
         await approve(store, proposal_id, user)  # when the person says yes
-        await approve(store, proposal_id, user)
+        try:
+            await approve(store, proposal_id, user)  # a second click
+        except KeyError:
+            print("already used")
         print("schedules:", len(await store.list()))
     # a Scheduler on this store, and a worker with `write_digest`, take it from here
 
@@ -130,5 +145,6 @@ if __name__ == "__main__":
 
 - **The model chooses little:** a topic and a time. Which job runs, whose it is and the time zone come from your code.
 - **Your limits are in code.** Each run can cost money, so refuse what runs too often, and cap how many schedules a user may have.
+- **A proposal is used once.** Saving the same id again would change nothing, but after the person deletes the schedule a second approval would make it again: so the approval marks the proposal as used, as [the approvals recipe](approving-what-an-agent-proposes.md) does.
 - **Show the next runs,** not the cron expression: people read times.
 - The user who approves is the identity of every run, and a tool of the job checks what they may do [at the time it runs](a-tool-that-gets-a-token-for-its-identity.md).

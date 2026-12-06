@@ -254,7 +254,7 @@ result = await runner.run(Mailer, MailerInput(...), identity=Teacher(user_id="u1
 - **A job is for one identity.** `run_job` and `submit` give a whole job one identity, and every run of the job's context has it. A run for another identity (or for none, when
   an earlier run had one) raises `ValueError` before anything is written. A group has no such rule. To run for someone else, use another job: a resume is a new job, so a support person can resume a user's job under their own identity.
 - **A field marked `exclude=True` is not sent to a worker,** for a value that exists only in your process. It needs a default (`jwt: str | None = Field(None, exclude=True)`), because the worker rebuilds the identity without it; a model without one is refused when the runner, the worker or the client is built.
-- **It is carried, not used.** It is never shown to the model, never part of the agent's hash, never logged and never stored. Keep it small, keep secrets out of it, and do not change it after a run has it:
+- **It is carried, not used.** It is never shown to the model, never part of the agent's hash, never logged and never stored by featherweight (a schedule store keeps the identity of its schedules: [scheduled runs](scheduler.md)). Keep it small, keep secrets out of it, and do not change it after a run has it:
   a tool gets a credential from the identity with your own code. Checking what the identity may do is the tool's job.
 - A job that is submitted to a worker carries it in the queue message, and the worker rebuilds it ([submitted jobs](submitted-jobs.md#who-the-job-is-for-the-identity)).
 - **Resuming a job reuses a step only for the same identity** ([resuming a job](jobs.md#resuming-a-job)): a change in who the run is for may be a change in what it may do, so the old result is not relied on. Whether a person may resume a job at all is your check.
@@ -284,7 +284,7 @@ An agent does not ask for approval and does not hold a permission. It **proposes
 ## Configuration
 
 Every environment variable of featherweight starts with `FTW_`. A few settings can also be passed in code, while you try something out: the argument wins over the variable, and the variable over the default.
-The rest are environment only: they tune a deployment, and nobody sets them for one worker. A value is read when the runner, the worker or the database is built; one that is not a positive number raises `ValueError` that names the variable.
+The rest are environment only: they tune a deployment, and nobody sets them for one worker. A value is read when the runner, the worker or the metadata store is built; one that is not a positive number raises `ValueError` that names the variable.
 There is no way to switch a timeout off: set a very large one.
 
 | Variable | Default | Argument | |

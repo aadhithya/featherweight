@@ -11,7 +11,7 @@ import runpy
 import signal
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -371,10 +371,21 @@ async def test_5_7_one_job_for_the_event_and_one_for_the_schedule_and_the_sweep_
         queue.enqueue = refuse
         with pytest.raises(ConnectionError):
             await once.once(client, reports, event)
+        scheduled = app.Trigger(source="schedule", id="evening", scheduled_for=datetime(2026, 1, 1, 18, tzinfo=UTC))
+        queue.enqueue = refuse
+        with pytest.raises(ConnectionError):
+            await once.once(client, reports, scheduled)
         queue.enqueue = send
         await asyncio.sleep(0.05)
-        await sweep.sweep(client, reports, older_than=timedelta(milliseconds=10))
-        assert capsys.readouterr().out == "stuck: 1 failed: 0\n"  # sent again, not failed
+        # a scheduled run is left to its scheduler, and an event that the sweep has no input for is named, and not failed
+        await sweep.sweep(client, {"mail:other": reports}, older_than=timedelta(milliseconds=10))
+        out = capsys.readouterr().out
+        assert out.startswith("stuck: 2 failed: 0\n") and out.count("\n") == 2 and "no input for: " in out
+
+        await sweep.sweep(client, {event.source: reports}, older_than=timedelta(milliseconds=10))
+        assert (
+            capsys.readouterr().out == "stuck: 2 failed: 0\n"
+        )  # the event sent again, the schedule's left, none failed
         delivery = await queue.receive(1.0)
         assert delivery is not None and delivery.message.job_id == await once.once(client, reports, event)
 

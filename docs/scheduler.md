@@ -110,7 +110,7 @@ For each due schedule the scheduler triggers the job and moves the schedule to i
 |---|---|
 | The scheduler was off and runs were missed | **One** catch-up run, for the latest missed time. The older ones are dropped |
 | `max_late` is set and the run is later than that | It is not triggered. The schedule goes to its next time |
-| The last job has not ended (`skip_if_running`) | Nothing is queued: a job that waits on the queue has not ended either. The schedule goes to its next time |
+| The last job has not ended (`skip_if_running`) | Nothing is queued: a job that waits on the queue has not ended either. The schedule goes to its next time. This is best effort: [see the limits](#when-something-goes-wrong) |
 | Two schedulers share a store | One job for each due time, because it is a [trigger](submitted-jobs.md#one-job-for-one-event-trigger). No leader is needed |
 
 The job of a scheduled run has `trigger_source="schedule"`, `trigger_id=` the schedule's id and `scheduled_for=` the time it was due. A job's context does not give the time yet; the run log row has it
@@ -131,7 +131,7 @@ A cron expression, and the time of day of an interval in days, are read in the s
 
 So `Every(days=2)` keeps its time of day, and `Every(hours=48)` is 48 hours, whose time of day moves with the clocks.
 
-`next_run(timing, timezone, after, start_at=None)` gives the first time after `after`, to show a user when a schedule would run:
+`next_run(timing, timezone, after, *, start_at=None)` gives the first time after `after`, to show a user when a schedule would run:
 
 ```python
 from featherweight.scheduler import Every, next_run
@@ -182,7 +182,15 @@ Nothing here stops the scheduler. Its log lines hold ids and names only:
 | `schedule_not_queued` | The queue, the run log or `jobs_lookup` failed. It stays due and is tried again at the next look |
 | `scheduler_tick_failed` | The schedule store could not be asked |
 
-One limit to know: a run whose message could not be sent is retried only while it is the latest. If the next time comes first, that job stays `INIT`, and `list_stuck` finds it.
+One limit to know: a run whose message could not be sent is retried only while it is the latest. If the next time comes first, that job stays `INIT`, and `list_stuck` finds it. A sweep of yours leaves the jobs of a schedule (`source` `"schedule"`) to the scheduler, and may fail one once a newer run has replaced it: [the sweep in the book](book/05-in-production/07-events-and-schedules.md).
+
+More limits to know:
+
+- **A job whose message was lost** (queued, then gone) holds its schedule for ever, and is not listed as stuck: end it with `client.fail(job_id)`.
+- **Skipping is best effort.** A crash between queueing a run and saving it, or an edit of the schedule in that moment, can lose the last job, and a later run can then start beside a running one. A job that must never overlap needs a lock of your own, or another scheduler. With a scheduling service of your own, skipping is your code.
+- **`pause` and `delete` do not stop a run** whose batch is being worked through.
+- **Keep `max_late` above the time between ticks:** a run that was due just after a tick is later than a shorter `max_late` at the next one, and is dropped.
+- **A schedule more frequent than the ticks** runs once a tick, and **several schedulers** can trigger both a missed run and the new one.
 
 ## Schedules in your own table
 

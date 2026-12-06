@@ -334,7 +334,13 @@ and `scheduler_tick_failed error_type=`.
 
 - **A schedule that is more frequent than the ticks** runs once for each tick at most.
 - **A stuck job holds its schedule** while `skip_if_running` is set. The skips are in the log, and
-  [stuck jobs](submitted-jobs.md#stuck-jobs) are listed and failed as usual.
+  [stuck jobs](submitted-jobs.md#stuck-jobs) are listed and failed as usual. A job whose message was lost, but which was queued, is not listed as stuck and holds its schedule
+  for ever: `client.fail(job_id)` is the way out.
+- **Skipping is best effort.** A crash between queueing and saving `last_job_id`, or an edit in that moment, loses it, and a later run can then start beside a running job. A job
+  that must never overlap needs a lock of its own, or another scheduler. With a scheduling service of the application's own ([another clock](../recipes/another-clock-for-your-schedules.md)),
+  skipping is the application's code.
+- **`pause` and `delete` do not stop a run** whose batch is being worked through: the batch was read before.
+- **A `max_late` shorter than the time between ticks** drops healthy runs: a run that was due just after a tick is later than `max_late` at the next one. Keep it above the time between ticks.
 - **A run whose message could not be sent** is tried again only while it is the latest. If the next time comes first, its job stays `INIT`,
   never queued, and is found as a stuck job.
 - **Several schedulers at the moment a new time comes due,** after one was missed, can each trigger a different run: the missed one and the
@@ -375,4 +381,4 @@ schedulers on one store make one job; a death between `trigger` and `advance`; a
 single catch-up run; both clock changes, with the repeated hour asked from inside, for cron and for an interval in days; an interval in hours across them; a late run that moves no later one; saving again without `start_at`; a broken row beside good ones; both stores pass the
 kit, the Postgres one on a real server, and so do a table of one's own with integer ids and fixed limits, and the recipe's; the kit finds a store that ignores pause, moves by time and
 not by id, drops or swaps an identity, changes an interval's unit, or leaves broken rows at the front; a cancelled write on the sqlite store at every step; three tries and then a skip; several schedulers over more than
-one batch; a row that cannot be read; a time zone that cannot be loaded; lookups at most 8 at once, kept for 60 seconds by name and identity, and a timeout remembered.
+one batch; a row that cannot be read; a time zone that cannot be loaded; lookups at most 8 at once, kept for 60 seconds by name and identity, and a timeout remembered, and an answer that comes after the timeout not used; several processes starting on a fresh schema (connections held at a barrier, so that they start together), and a second sqlite store that looks again under the write lock; the Postgres lock and `FOR UPDATE` of a change, and the order of three changes of one schedule; `FTW_PG_POOL_SIZE` in the pool; a change of only `start_at` moving `next_due`; `run` clearing the stop request when it ends.

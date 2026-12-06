@@ -59,7 +59,7 @@ do not](#words-we-use-and-words-we-do-not) lists the names that look the same an
 | **SSE** | Server-sent events: the only streaming protocol featherweight uses, for chat and job events. [In the browser](../04-chat/02-in-the-browser.md) |
 | **step** | A run made directly by the job's own code (depth 1): what a resume reuses. A role of a run, not a unit of its own. [Resume](../03-jobs-and-pipelines/04-resume.md) |
 | **streaming agent** | An agent that streams its answer, for chat: a `StreamingAgent`. [A streaming agent](../04-chat/01-a-streaming-agent.md) |
-| **stuck job** | A job on a queue that nothing will finish: its worker was lost, or it was never confirmed to be queued. `client.list_stuck` finds it, `client.fail_stuck` ends it. [Stuck jobs](../../submitted-jobs.md#stuck-jobs) |
+| **stuck job** | A job on a queue that no worker is working on: its worker was lost, or it was never confirmed to be queued. `client.list_stuck` finds it, `client.fail_stuck` ends it. [Stuck jobs](../../submitted-jobs.md#stuck-jobs) |
 | **sub-agent** | An agent that another agent launches and waits for. Written `sub-agent` in prose, and `subagents` for the field that lists them. [Sub-agents](../02-abilities/04-sub-agents.md) |
 | **takeover** | Another worker taking a job whose worker died, as the same job with a higher execution. [Several workers](../05-in-production/02-several-workers.md) |
 | **trigger** | What caused a job (`Trigger(source, id, scheduled_for)`): `client.trigger` makes one job for it, however often it is called. Not a schedule, and not an event of a job. [One job for one event](../../submitted-jobs.md#one-job-for-one-event-trigger) |
