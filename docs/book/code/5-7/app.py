@@ -33,7 +33,7 @@ async def main() -> None:
 
         print("event:", (await client.wait(first)).status.value)
         print("scheduled:", (await client.wait(row.last_job_id)).status.value)
-        await sweep(client, reports)
+        await sweep(client, {event.source: reports})  # what you kept, by the source of the event
 
         await worker.stop()
         await running

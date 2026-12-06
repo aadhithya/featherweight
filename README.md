@@ -58,7 +58,7 @@ We test the providers and tools featherweight ships with. Other LangChain integr
 |---|---|
 | **A workflow engine** | No graph to draw, no nodes and edges. Order is `if` and `for`, and you already know those. |
 | **A server or a UI** | We stream, you serve. Bring your own API and frontend: it speaks AG-UI, the Vercel AI SDK and SSE. |
-| **Your data** | No stored conversations, no stored outputs. Metadata only, and the input of a schedule in a schedule store you choose. What happens to the rest is your call, and your problem. |
+| **Your data** | No stored conversations, no stored outputs. Metadata only, and the input and the identity of a schedule in a schedule store you choose. What happens to the rest is your call, and your problem. |
 | **An evaluation platform** | We don't score anything. We emit traces your platform already reads, and it does the judging. |
 | **A way around the rules** | An agent that doesn't declare itself properly doesn't run. These are opinions. Take them, or fork off. |
 

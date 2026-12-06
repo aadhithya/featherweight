@@ -30,7 +30,7 @@ data). It changes [jobs](jobs.md) (the job columns, the `CANCELLED` status, the 
 
 A job is a declared class that runs in your process (`run_job`) or on a worker, by the same code. It should be something a client can
 **submit**, from anywhere, that a **separate worker** picks up and runs, with the client able to follow it, cancel it, and read
-its result. The client and the worker are independent: **the queue and the database are their only connection**, so they can live
+its result. The client and the worker are independent: **the queue and the metadata store are their only connection**, so they can live
 in different processes, or on different machines. It covers the queue, the client and the worker, and **several workers** on one queue
 (leases, a dead worker: [several workers](#several-workers)). Background jobs have [their own spec](background-jobs.md).
 
@@ -172,7 +172,7 @@ that failed once. The message was gone, nothing ran the job again, and its row s
 way to say "drop this": a message that is not acknowledged is delivered again. A message that can never work (an unknown job, an input that does not
 validate) does not need one: the worker fails the job and acknowledges it ([the worker](#the-worker)).
 
-**The pause.** A message that came back at once, while a database is down, would use up its deliveries in seconds.
+**The pause.** A message that came back at once, while the metadata store is down, would use up its deliveries in seconds.
 
 **What stays with the provider:** how long until the message comes back, how many times it is delivered, and where it goes after that.
 They are the provider's settings, and not part of the interface. A queue should have a limit, or a message that always fails comes back
@@ -210,7 +210,7 @@ waits for the idle time before it runs again.
 
 **Our queues.** `SqliteQueue` and `MemoryQueue` both pause 30 seconds by default before they deliver a `nack`ed message again: `SqliteQueue`
 reads `FTW_QUEUE_NACK_DELAY` (one of [the settings](configuration.md#the-settings)), and `MemoryQueue(nack_delay=)` is an argument, as its lease is. `SqliteQueue`'s limit stays 3, with every delivery
-counted, so a job interrupted by three shutdowns is failed. `check_queue` waits for a `nack`ed message up to the lease it asked `make_queue` for, so a queue under test pauses no longer than that.
+counted, so a job interrupted by three shutdowns is failed. `check_queue` waits for a `nack`ed message up to the lease it asked `make_queue` for, so a queue under test pauses no longer than that. It does not check the pause itself: a queue that delivers a `nack`ed message at once passes.
 
 **The worker's two rules** (built: the first [#295](https://github.com/aadhithya/featherweight/issues/295), the second [#298](https://github.com/aadhithya/featherweight/issues/298)):
 - **`ack` only when the job is over,** or the message has nothing left to do (its job is final or unknown, or it is [outdated](#a-second-message)). A message
@@ -224,7 +224,7 @@ counted, so a job interrupted by three shutdowns is failed. `check_queue` waits 
 
 **How a run log error is told from the job's own** ([#298](https://github.com/aadhithya/featherweight/issues/298)). featherweight **marks the exception** that comes out of a call of its own to the `MetadataStore`
 while a job or a run goes on, and the worker looks for the mark: on the exception, on what it was raised `from`, and in an exception group. The exception keeps its type and its text, and nothing new is asked of a `MetadataStore`.
-Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or a job's `except`, would no longer see the database's error), and a new exception that every `MetadataStore` has to raise.
+Not taken: wrapping it in an exception of our own (a caller of `runner.run`, or a job's `except`, would no longer see the metadata store's error), and a new exception that every `MetadataStore` has to raise.
 
 - `LookupError`, `ValueError` and `JobLost` are not marked: they are answers of the `MetadataStore` contract (no such job, a job that cannot be resumed), and the job fails as before.
 - **Only our calls.** An error of a call that the job's own code makes to a database (the run log included) is the job's.
@@ -305,7 +305,7 @@ database, the queue and the user's store. `jobs` are the jobs declared in code; 
 4. **Failure:** mark the job `FAILED` with the error's type and hash, and acknowledge. **A failed job is never retried by the
    worker**: the user resumes it. The failure is a recorded outcome, not a delivery failure, so there is nothing to dead-letter.
 
-**An error the worker did not expect** while it handles a message (the database fails, say) is not an outcome of the job: the worker
+**An error the worker did not expect** while it handles a message (the metadata store fails, say) is not an outcome of the job: the worker
 puts the job back to `INIT` and `nack`s the message, as for a shutdown ([the worker's two rules](#nack-gives-the-message-back)).
 
 **Shutdown.** `await worker.stop(grace)` takes no new messages, waits the grace period for running jobs, then cancels the rest and
@@ -393,13 +393,14 @@ for ever. This section is the recovery from that, and it is all that it is: we d
 - **The owner is checked on every write** (built, #105). The writes of a running job (renewing the lease, the final status and its event) are conditional on
   `worker_id` and `executions` being the worker's own, and on the job being `RUNNING`, in the same statement (`set_job_status(..., owner=JobOwner(...))`;
   `MetadataStore.owns_job` is the cheap read for the check before a result is written). A worker that was stalled and wakes up after a takeover finds
-  that its write changes no row, which is how it learns that it lost the job. There is no token and no timer in it: the database
+  that its write changes no row, which is how it learns that it lost the job. There is no token and no timer in it: the metadata store
   decides, and the stalled worker's clock does not matter.
 - **A lost job** (built, #105) is dropped quietly: the worker cancels the task at once (so that it stops spending), writes nothing to the job,
   does not acknowledge the message (the delivery is stale), logs `job_lost job_id=... execution=...`, and tells its observers (the job's span
   ends with error type `JobLost`, for tracing only: nothing is written to the job; its attempts end `CANCELLED`, as for any cancelled task). It keeps running its other jobs. Before the worker writes a result it checks that it still owns the
   job; that is not atomic, so in a very small window a stalled worker can write a result under the same key as the new owner, for the same
   input, and the last write wins. The effects that the job's own code already had (a mail sent, an API called) are not undone: **a job must be safe to run twice**.
+  **A known limit:** the check is not atomic with the heartbeat either. If the lease is renewed just after the final write, the renewal changes no row and the worker logs `job_lost` for a job that ended well; look at the job's status before acting on one.
 - **The timeout** (built: [#107](https://github.com/aadhithya/featherweight/issues/107)). One execution of a job may run for `Job.timeout` seconds (default 600, `None` for no limit). When it is exceeded the
   task is cancelled and the job is `FAILED` with error type `JobTimeout`; it is not retried (the user resumes it). It applies to a job run
   by `run_job` too, because it is in the shared `execute_job`. Only the limit's own expiry counts: a `TimeoutError` that the job raises itself, and a
@@ -422,10 +423,11 @@ for ever. This section is the recovery from that, and it is all that it is: we d
   flag, in one query, and cancels them. The job is then `CANCELLED` and its interrupted attempts are `CANCELLED`. A task is cancelled once.
 - **A job whose worker was lost:** the worker that takes it over reads the flag, and does not run it.
 - **A final job:** `cancel` returns `False` and changes nothing.
+- **A known limit:** if the `CANCELLED` write fails every try (the run log is down), the worker gives the job back as for any run-log error, and it runs again from the start, although `cancel` said it was cancelled.
 
 ## Triggers
 
-**Built**, in the epic [#285](https://github.com/aadhithya/featherweight/issues/285): the database part ([#286](https://github.com/aadhithya/featherweight/issues/286): the columns, the unique index and the operations of
+**Built**, in the epic [#285](https://github.com/aadhithya/featherweight/issues/285): the metadata store part ([#286](https://github.com/aadhithya/featherweight/issues/286): the columns, the unique index and the operations of
 [what changes](#what-changes)); the worker's side ([#287](https://github.com/aadhithya/featherweight/issues/287): the hash check of [a second message](#a-second-message), `queued_at` on a message that arrived, and the check of the input in
 `check_queue`); and the client's side ([#288](https://github.com/aadhithya/featherweight/issues/288): `client.trigger`, `Trigger`, `JobAlreadyExists`, `submit` setting `queued_at` and taking no [`job_id`](#job_id-and-resume)). The [guide](../submitted-jobs.md#one-job-for-one-event-trigger), the book,
 the [recipe](../recipes/one-job-for-one-event.md) and the [migration guide](../migration.md#after-02) are [#289](https://github.com/aadhithya/featherweight/issues/289).
@@ -464,7 +466,7 @@ otherwise be dropped, and every run of a schedule after the first would be "alre
 `submit` otherwise stays as it is: the rules below are for jobs made by `trigger`. One thing is shared: **`submit` sets `queued_at` too**, after a send that worked, so the column means the same for every job. Nothing retries or
 behaves differently by it for a `submit` job.
 
-**If `queued_at` cannot be written** after a send that worked (the database fails at that moment), the two differ, because only one of them can safely be called again. `trigger` raises the database's error: the application calls
+**If `queued_at` cannot be written** after a send that worked (the metadata store fails at that moment), the two differ, because only one of them can safely be called again. `trigger` raises the database's error: the application calls
 again, as for any call that did not return, and the second message is [handled](#a-second-message). `submit` logs `job_queued_at_not_set` and returns the `job_id`: the message is on the queue, and a caller that saw an error would
 submit again and make a second job. The write is tried once.
 
@@ -525,8 +527,8 @@ of the trigger is queued.
 2. Send the message. The row is updated first so that a fast worker does not compare it with the old hash. If the send fails, the job stays `INIT` and the caller gets the error.
 3. Set `queued_at` as below. If nothing is updated, the call still returns the `job_id`.
 
-For a new job, step 1 is creating the row. **No lock is held across these steps:** each is a conditional update. A lock was considered, to stop two calls colliding, and not taken. A lock would have to cover the send, a network call: SQLite locks the whole database, a `MetadataStore` of ours uses one
-connection in a process, and a mark on the row would need an expiry for a caller that dies. A lock would not remove the crash cases either.
+For a new job, step 1 is creating the row. **No lock is held across these steps:** each is a conditional update. A lock was considered, to stop two calls colliding, and not taken. A lock would have to cover the send, a network call, and would be held for as long as the send takes: a lock held across it would hold a pool connection
+(Postgres), or SQLite's only writer, and a mark on the row would need an expiry for a caller that dies. A lock would not remove the crash cases either.
 
 **A call sets `queued_at` only if the job's `input_hash` is still the hash of the input it sent**, in one statement (the check and the update together), and only if `queued_at` is still empty, so that the first confirmation stays. Otherwise a call whose input another call has replaced would mark the job queued
 although the only message on the queue is outdated, and if the other call's send failed, the job could never run. When the hash has changed, nothing is updated: `queued_at` is the newer call's to set. The older call still returns
@@ -606,18 +608,18 @@ changed, so a `MetadataStore` of a user's own must change too, even one whose ap
 4. **Start, take over or fail a job from a message** (`start_job` and `take_over_job` with `input_hash=`, and `fail_job_from_message`): only if the message's input hash is the job's, setting `queued_at` in the same step. A failure is only for a job that is still `INIT`, or `RUNNING` and owned by the worker that fails it: never for one that ended or that another worker has.
 5. **Fail a dead-lettered job** (`client.fail`, through `fail_queued_job`): also sets `queued_at`.
 
-**Upgrading:** this release needs one stop of every process that uses the database (clients, workers, and anything that runs agents or `run_job` on it), and every worker must be upgraded before `trigger` is used (an older one neither checks the hash nor sets `queued_at`). The release notes and the migration
-guide say so. Later additive changes to the database need no stop: [upgrading](persistence.md#migrations).
+**Upgrading:** this release needs one stop of every process that uses the metadata store (clients, workers, and anything that runs agents or `run_job` on it), and every worker must be upgraded before `trigger` is used (an older one neither checks the hash nor sets `queued_at`). The release notes and the migration
+guide say so. Later additive changes to the schema need no stop: [upgrading](persistence.md#migrations).
 
 ### Left for later
 
-- Jobs that were never queued are found by [stuck jobs](#stuck-jobs), which cannot send them (we keep no input).
+- Jobs that were never queued are found by [stuck jobs](#stuck-jobs), which cannot send them (we keep no input of a job; a schedule store keeps its schedules' inputs, and its scheduler sends those).
 - A **scheduler** is [its own spec](scheduler.md): missed and overlapping runs, and time zones.
 
 ## Stuck jobs
 
 Designed on 2026-12-04, built in [#314](https://github.com/aadhithya/featherweight/issues/314); the guide and the recipe in
-[#323](https://github.com/aadhithya/featherweight/issues/323). A job can be left unfinished with nothing that will finish it: its worker died and its message never came back, or it was
+[#323](https://github.com/aadhithya/featherweight/issues/323). A job can be left unfinished with no worker working on it: its worker died and its message has not come back (or never will), or it was
 never put on a queue. featherweight **finds** such jobs and **fails** the ones you pick. It is for **submitted jobs**: a job that runs in your own process (`run_job`, a background job that runs here)
 needs no client, and one that is left `RUNNING` is not looked for. It does this when you call it: there is no loop of ours, and a
 scheduled job of yours can call it.
@@ -630,7 +632,7 @@ for job in stuck:
 failed = await client.fail_stuck([job for job in stuck if not job.can_trigger_again])  # the ids that were failed
 ```
 
-**Why only find and fail.** We keep no input, so nothing of ours can send a job again. Which jobs to give up, and how old is too old, depend on what the job is for:
+**Why only find and fail.** We keep no input of a job, so nothing of ours can send one again (a schedule store keeps the input of its schedules, and its scheduler sends those). Which jobs to give up, and how old is too old, depend on what the job is for:
 a report that was due at 9 may be worthless at 12, and an email is worth reading late.
 
 ### What is stuck
@@ -641,6 +643,8 @@ a report that was due at 9 may be worthless at 12, and an email is worth reading
 | `NOT_CONFIRMED_QUEUED` | `INIT`, no `queued_at`, never started (`executions` is 0) | when the job was created |
 
 - **`older_than` is required,** and must be more than zero. There is no default. **Why:** only age tells a job that is being sent right now from one that never was.
+  For `WORKER_LOST` it must also be well above the time that the queue takes to deliver an unacknowledged message again: a job whose worker was lost is not stuck while its message can still come back, and a fail before that
+  ends a job that another worker was about to take over.
 - **A job waiting on the queue is not stuck,** however long it waits. **Not taken:** a limit on the waiting time, or one worked out from the average wait. A backlog
   makes healthy jobs wait far longer than usual, and a long wait does not say that the message is lost.
 - **A job that has started was queued,** so one that was put back to `INIT` is never `NOT_CONFIRMED_QUEUED`.
@@ -679,9 +683,9 @@ stalled has its writes refused.
   for what you cannot see: the job changing between the list and the fail.
 - **Failing a trigger job ends its trigger.** `trigger` raises `JobAlreadyExists` for it from then on. To keep it, do not pass it: call `trigger` again.
 
-### What the database does
+### What the metadata store does
 
-Two new `MetadataStore` methods, so a database of your own must add them ([persistence](persistence.md#the-metadata-store)):
+Two new `MetadataStore` methods, so a metadata store of your own must add them ([persistence](persistence.md#the-metadata-store)):
 
 - `list_stuck_jobs(older_than, limit)`: the jobs of [the table above](#what-is-stuck), each as `(JobRow, StuckReason, stuck_before)`: its row, its reason and the time it was measured against. Where the database has a
   clock, it decides, as for a lease.
@@ -703,7 +707,8 @@ fine.
 - **A job that was created in your database and never submitted or started** (`metadata_store.create_job`, or a process that died before `run_job` started it) is listed too: nothing
   sets it apart.
 - **A send that is slower than your limit** counts as stuck. Choose a limit well above the time that a send can take.
-- **Do not call `trigger` for a job while you fail it.** The fail can win while the message is on its way, and the message is then dropped.
+- **Do not call `trigger` for a job while you fail it.** The fail can win while the message is on its way, and the message is then dropped. A scheduler calls `trigger` by itself, so you cannot keep to this for
+  the latest run of a schedule: fail a scheduled job only once a newer run has replaced it, and the scheduler no longer calls `trigger` for its time.
 - **A queued job whose message was lost is not found.** End it with `client.fail` if you know of it.
 
 The guide says what the spec says first: this is for jobs on a queue, with a client and workers, and not for jobs that run in your own process. The [guide](../submitted-jobs.md#stuck-jobs), [a recipe](../recipes/finding-and-failing-stuck-jobs.md) and the skill have it. The book chapter [events and schedules](../book/05-in-production/07-events-and-schedules.md) covers triggers, schedules and stuck jobs together.
@@ -740,7 +745,7 @@ the stream would drop.
 `wait` reads the status and, if the job is not final, consumes the stream, so there is no gap between checking and listening.
 
 **How it is delivered.** **One reader task for each `MetadataStore` object** reads the events table, with one query for every open stream, and fans out
-to them: a hundred open connections cost one query. In the same process the database wakes it when the transaction commits, so it reads at once,
+to them: a hundred open connections cost one query. In the same process the metadata store wakes it when the transaction commits, so it reads at once,
 without waiting out its delay. Two reads are at least 10 ms apart, so a burst of commits is taken together and does not cost a read each. For events
 of other processes it polls, with a growing delay. A read that fails is tried again after the delay, or at the next wake. The polling is inside the library, in one place.
 
@@ -771,10 +776,10 @@ stream, no stream of all jobs.
 - **`nack` has no flag** ([why](#nack-gives-the-message-back)): a message that is not acknowledged comes back, and when, how often and what then are the queue's.
 - **A worker keeps running when its queue fails:** it logs and retries, as for a failed heartbeat.
 - **A message is acknowledged only when there is nothing left to do,** and a job that did not finish is given up one way, whatever stopped it.
-- **Client and worker are independent:** the queue and the database are their only connection.
+- **Client and worker are independent:** the queue and the metadata store are their only connection.
 - **A failed job is not retried by the worker;** the user resumes it. A failed job is an outcome, not a delivery failure.
 - **A lost job result fails the job;** a lost step result only reruns the step.
-- **Events are written by the database, in the transaction of the status change,** and streamed with SSE only.
+- **Events are written by the metadata store, in the transaction of the status change,** and streamed with SSE only.
 - **Polling is centralised, not removed:** one reader per process, behind `events()`.
 - **Cancel:** a queued job is marked and skipped; a running job's flag is checked by the worker about every second.
 - **Shutdown:** a grace period, then cancel and requeue.
@@ -813,7 +818,7 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 - **`nack`** (built, #297): a `nack`ed message comes back after the pause and not before, with a higher count; `SqliteQueue` marks it `dead` and fails its job on
   the last allowed delivery, also after the job's lease when that is still alive; the kit fails a queue that drops a `nack`ed message; a worker whose handling
   raises gives the message back.
-- **The worker's other rules** (built, #298, [test_worker_failures.py](../../tests/test_worker_failures.py)): a worker whose database fails once while it starts a job does not lose the job, before and after the job is taken, also when the step committed and then raised; an error of the database during a run puts the job back, and does not fail it, while an error of the job's own does; a job that cannot be put back keeps its message; a worker whose queue raises on `receive`, `ack` or `nack` goes on; a task is cancelled once; a takeover, `client.fail` and `SqliteQueue` leave no attempt `RUNNING`; a taken-over job whose cancel was requested is not run.
+- **The worker's other rules** (built, #298, [test_worker_failures.py](../../tests/test_worker_failures.py)): a worker whose metadata store fails once while it starts a job does not lose the job, before and after the job is taken, also when the step committed and then raised; an error of the database during a run puts the job back, and does not fail it, while an error of the job's own does; a job that cannot be put back keeps its message; a worker whose queue raises on `receive`, `ack` or `nack` goes on; a task is cancelled once; a takeover, `client.fail` and `SqliteQueue` leave no attempt `RUNNING`; a taken-over job whose cancel was requested is not run.
 - **A message of a job that is running** (built, #295): on `MemoryQueue` and `SqliteQueue`, it is not acknowledged, whether this worker or another runs the job, also when the
   start was lost to another worker; one that comes back before the dead worker's job lease ends comes back again, and the job is taken over and finishes.
 - **The queue:** `check_queue` against `SqliteQueue` and `MemoryQueue`, two receivers on one queue; the input hash of a received message is that of what was sent, and
@@ -862,5 +867,5 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 | [#77](https://github.com/aadhithya/featherweight/issues/77) | The `@job` decorator |
 | [#78](https://github.com/aadhithya/featherweight/issues/78) | The guide, an example and the skill reference |
 | [#285](https://github.com/aadhithya/featherweight/issues/285) | The epic for [triggers](#triggers), with #286 to #289 |
-| [#316](https://github.com/aadhithya/featherweight/issues/316) | The epic for [stuck jobs](#stuck-jobs): #314 the database and the client, #323 the documentation |
+| [#316](https://github.com/aadhithya/featherweight/issues/316) | The epic for [stuck jobs](#stuck-jobs): #314 the metadata store and the client, #323 the documentation |
 | [#103](https://github.com/aadhithya/featherweight/issues/103) | The epic for several workers (see [several workers](#several-workers)), with #104 to #108 |

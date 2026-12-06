@@ -72,10 +72,10 @@ or a request handler that was handed the context. So a context that is kept and 
 A **job** is a pipeline declared as a class with typed input and output, like an agent. It runs in your process with `run_job`, or on a worker ([submitted jobs](submitted-jobs.md)), and it is the same job either way. `run_job` creates it, marks it `RUNNING`,
 runs it and marks it `SUCCESS`, or `FAILED` with the error. A job that raises comes back as a failed `JobOutcome`, not an exception.
 
-**If the database fails as a job ends,** the write of its final status is tried 4 times, 2 seconds apart, in your process and on a worker, before anything else
-happens (a task that is cancelled meanwhile is cancelled once the tries are over). A task that is cancelled while `run_job` takes the job, before the pipeline starts, ends the job `CANCELLED`
+**If the metadata store fails as a job ends,** the write of its final status is tried 4 times, 2 seconds apart, in your process and on a worker, before anything else
+happens (a task that is cancelled meanwhile is cancelled once the tries are over: a cancel that lands during the write does not cut it off, so the job keeps the status that was written, `SUCCESS` say, while the observers record `CANCELLED`). A task that is cancelled while `run_job` takes the job, before the pipeline starts, ends the job `CANCELLED`
 (one that has ended, or that another worker has, is left alone). If `run_job` still cannot write it, it marks the job `FAILED` (tried once) and
-raises the database's error, and the same for any error that would leave the job unfinished. If even that fails, the row stays `RUNNING` and the log says
+raises the metadata store's error, and the same for any error that would leave the job unfinished. If even that fails, the row stays `RUNNING` and the log says
 `job_left_unfinished`. A worker gives such a job [back to the queue](submitted-jobs.md#running-a-worker) instead. A plain `runner.run` outside a job has no such
 recovery: when its run log fails it raises, and its attempt can stay `RUNNING`.
 
@@ -101,7 +101,7 @@ everything in memory: no file, no service.
 ## Following a job: events and SSE
 
 Every change of a job's status is an **event** (`queued`, `running`, `succeeded`,
-`failed`, `cancelled`, `cancel_requested`, and `lost`: the job's worker was lost and the job went back to the queue to be taken over), and the database writes it **in the same transaction** as the change, whoever
+`failed`, `cancelled`, `cancel_requested`, and `lost`: the job's worker was lost and the job went back to the queue to be taken over), and the metadata store writes it **in the same transaction** as the change, whoever
 makes it (`run_job`, a client, a worker). An event is metadata only (`seq`, `job_id`, `type`, `status`, the error's type and hash,
 `at`). `job_events(metadata_store, job_id, after=0)` streams them: the stored ones first, then each as it happens, ending after a final
 one. A stream that starts late replays what it missed, and one that reconnects passes the `seq` of the last event it had.

@@ -45,7 +45,7 @@ async def main() -> None:
 
         print("event:", (await client.wait(first)).status.value)
         print("scheduled:", (await client.wait(row.last_job_id)).status.value)
-        await sweep(client, reports)
+        await sweep(client, {event.source: reports})  # what you kept, by the source of the event
 
         await worker.stop()
         await running
@@ -84,27 +84,41 @@ async def once(client: JobClient, reports: Reports, trigger: Trigger) -> str:
         return exists.job_id
 ```
 
-A job on a queue can be left with nothing that will finish it. A sweep of yours finds those:
+A job on a queue can be left with no worker working on it. A sweep of yours finds those:
 
 <!-- code: code/5-7/sweep.py -->
 ```python
-"""Chapter 5-7: a sweep for the jobs that nothing will finish. Run it on a schedule of its own."""
+"""Chapter 5-7: a sweep for the jobs that no worker is working on. Run it on a schedule of its own."""
 
 from datetime import timedelta
 
-from digest import Reports
+from digest import Reports, summarise_all
 from once import once
 
 from featherweight import JobClient
 
 
-async def sweep(client: JobClient, reports: Reports, older_than: timedelta = timedelta(minutes=10)) -> None:
+async def sweep(client: JobClient, inputs: dict[str, Reports], older_than: timedelta = timedelta(minutes=10)) -> None:
+    """`inputs` is what your app kept, by the `source` of the event: featherweight keeps none, so only you can send a job again."""
     stuck = await client.list_stuck(older_than=older_than)
+    to_fail, unknown = [], []
     for found in stuck:
-        if found.can_trigger_again and found.trigger:  # never queued: send the same job again, with your input
-            await once(client, reports, found.trigger)
-    failed = await client.fail_stuck([found for found in stuck if not found.can_trigger_again])
+        if found.can_trigger_again and found.trigger:  # never queued
+            if (
+                found.trigger.source == "schedule"
+            ):  # a schedule's: its scheduler sends it again, with the input it saved
+                continue
+            reports = inputs.get(found.trigger.source) if found.name == summarise_all.name else None
+            if reports is None:  # not a job and an event that you know: say so, and leave it
+                unknown.append(found.job_id)
+            else:
+                await once(client, reports, found.trigger)  # the same job, with your input
+        else:
+            to_fail.append(found)
+    failed = await client.fail_stuck(to_fail)
     print("stuck:", len(stuck), "failed:", len(failed))
+    if unknown:
+        print("no input for:", ", ".join(unknown))
 ```
 
 **What to notice**
@@ -112,8 +126,9 @@ async def sweep(client: JobClient, reports: Reports, older_than: timedelta = tim
 - **`trigger`, not `submit`, for what happens.** A mail can be reported twice and a call can stop halfway: for one job name, `source`, `id` and time there is one job, and calling again finishes what is left.
 - **A schedule is data.** `save` writes a job, its input, a cron expression and a time zone. Saving the same id again replaces it, so saving at every start does no harm.
 - **The scheduler only triggers.** `Scheduler` asks the store what is due and calls `trigger`; your worker runs the job. `run()` looks once a minute until you stop it, and can be a process of its own.
-- **It does not pile up.** By default nothing is queued while the last job of a schedule has not ended, and after a pause or an outage there is one catch-up run, not one for each missed time.
-- **A stuck job holds its schedule.** A job whose message was never sent, or whose worker was lost, stays unfinished until your sweep finds it: `list_stuck`, then trigger again or `fail_stuck`.
+- **It does not pile up.** By default nothing is queued while the last job of a schedule has not ended, and after a pause or an outage there is one catch-up run, not one for each missed time. Skipping is best effort: a crash at the wrong moment can lose track of the last job, so a job that must never overlap itself needs a lock of its own.
+- **A stuck job holds its schedule.** A job whose worker was lost stays unfinished until your sweep fails it, and the schedule skips its runs until then. A job whose message was never sent does not: the scheduler calls `trigger` for it again at its next tick, while it is the latest run, so the sweep leaves a `"schedule"` job to the scheduler. If a newer run has replaced it, the sweep may fail it.
+- **The sweep sends again only what it can.** featherweight keeps the input of a schedule and none of an event, so the sweep above sends again only an event it has the input for (found by the job's name and the event's `source`), and says which others it left.
 
 > **Why a store and not a list in code.** Schedules are often made while the app runs, by a user. The store is a class of two methods, so your own table of users' schedules can be it. See [the scheduler spec](../../specs/scheduler.md#the-store).
 

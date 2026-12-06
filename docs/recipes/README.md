@@ -18,7 +18,7 @@ Short, complete patterns to adapt, for building with featherweight. Each one say
 | [Another clock for your schedules](another-clock-for-your-schedules.md) | cron or a Kubernetes CronJob with `tick()`, or a scheduling service that calls `trigger` |
 | [A schedule that an agent proposes](a-schedule-that-an-agent-proposes.md) | A wish in words becomes a typed schedule that a person approves |
 | [Dead letters of your own queue](dead-letters-of-your-own-queue.md) | End the job of a message that your queue gave up on |
-| [Finding and failing stuck jobs](finding-and-failing-stuck-jobs.md) | A sweep of yours for jobs that nothing will finish: send again, fail, resume |
+| [Finding and failing stuck jobs](finding-and-failing-stuck-jobs.md) | A sweep of yours for jobs that no worker is working on: send again, fail, resume |
 | [Traces for jobs and agents](traces-for-jobs-and-agents.md) | OpenTelemetry spans for jobs, attempts, model calls and tool calls |
 | [Giving a sub-agent context](giving-a-sub-agent-context.md) | Let the parent write a summary of what it knows into the sub-agent's input |
 | [An agent that starts another and goes on](an-agent-that-starts-another-and-goes-on.md) | A background job whose result comes back later |

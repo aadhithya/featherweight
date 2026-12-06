@@ -748,7 +748,7 @@ async def _check_queued_at(metadata_store: MetadataStore) -> None:
 
 
 async def _check_stuck_jobs(metadata_store: MetadataStore) -> None:
-    """Finding the jobs that nothing will finish, and failing one only if it is still stuck (docs/specs/submitted-jobs.md#stuck-jobs)."""
+    """Finding the jobs that are stuck, and failing one only if it is still stuck (docs/specs/submitted-jobs.md#stuck-jobs)."""
     short = 0.05  # seconds: a lease that is about to end
     age = timedelta(seconds=short)
     error = ("Stuck", _hash("Stuck"))
@@ -1056,7 +1056,7 @@ async def check_metadata_store(make_metadata_store: Callable[[], MetadataStore])
     opens and closes it. Raises `AssertionError` that says which rule an implementation breaks. Calls can be concurrent, so
     the kit makes some together.
 
-        async def test_my_database():
+        async def test_my_metadata_store():
             await check_metadata_store(lambda: MyMetadataStore(...))
     """
     async with make_metadata_store() as metadata_store:
@@ -1328,7 +1328,8 @@ async def check_queue(make_queue: Callable[[float], JobQueue | Awaitable[JobQueu
     """Run the `JobQueue` contract against a queue. `make_queue(lease)` returns a fresh, empty queue whose lease is `lease`
     seconds (it may be async): the kit uses a short one to see a message come back, and needs a queue that delivers a message at
     least three times. It waits for a `nack`ed message up to the lease it asked for (30 seconds), so the queue under test pauses
-    no longer than that: set a short pause in `make_queue` to make the kit quick. Raises `AssertionError` that says which rule a
+    no longer than that: set a short pause in `make_queue` to make the kit quick. It does not check the pause itself: a
+    queue that delivers a `nack`ed message at once passes. Raises `AssertionError` that says which rule a
     queue breaks.
 
         async def test_my_queue():

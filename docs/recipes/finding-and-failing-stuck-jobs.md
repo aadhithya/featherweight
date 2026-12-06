@@ -1,6 +1,6 @@
 # Finding and failing stuck jobs
 
-A job on a queue can be left unfinished with nothing that will finish it: its worker died and its message never came back, or it was never put on the queue. A sweep that you run on a schedule of your
+A job on a queue can be left unfinished with no worker working on it: its worker died and its message has not come back (or never will), or it was never put on the queue. A sweep that you run on a schedule of your
 own lists those jobs, sends again the ones it can, fails the rest, and resumes what can be resumed. It is for jobs on a queue, with a client and workers, not for jobs that run in your own process.
 
 ```python
@@ -37,8 +37,8 @@ async def file_report(ctx: JobContext, input: Report) -> Filed:  # your pipeline
     return Filed(characters=len(input.text))
 
 
-# Yours: featherweight keeps no input, so only you can send a job again.
-mails: dict[str, Report] = {}  # by the id of a trigger: your inbox
+# Yours: featherweight keeps no input of a job, so only you can send one again.
+mails: dict[tuple[str, str], Report] = {}  # by the source and the id of a trigger: your inbox
 submitted: dict[str, Report] = {}  # by job id: what you submitted
 
 
@@ -46,13 +46,23 @@ async def sweep(client: JobClient, older_than: timedelta) -> list[str]:
     queued: list[str] = []  # the jobs that this sweep put on the queue
     give_up: list[StuckJob] = []
     for found in await client.list_stuck(older_than=older_than):  # the oldest first, 100 at most
-        if found.can_trigger_again and found.trigger is not None and found.trigger.id in mails:
+        if found.can_trigger_again and found.trigger is not None:
+            if (
+                found.trigger.source == "schedule"
+            ):  # a schedule's: its scheduler sends it again, with the input it saved
+                continue
+            mail = mails.get((found.trigger.source, found.trigger.id)) if found.name == file_report.name else None
+            if (
+                mail is None
+            ):  # not a job and an event that you know: failing it would end its trigger, so say so and leave it
+                print("no input for:", found.job_id)
+                continue
             try:  # the same job is queued: nothing new is made
-                queued.append(await client.trigger(file_report, mails[found.trigger.id], trigger=found.trigger))
+                queued.append(await client.trigger(file_report, mail, trigger=found.trigger))
                 print("sent again:", found.reason.value)
             except JobAlreadyExists:  # someone else queued it in the meantime
                 pass
-        else:  # failing a trigger job ends its trigger: if its input may still turn up, leave it out instead
+        else:
             give_up.append(found)
 
     failed = set(await client.fail_stuck(give_up))  # one that moved on since the list is left alone
@@ -74,9 +84,9 @@ async def a_send_that_failed(client: JobClient, queue: SqliteQueue) -> None:
         raise ConnectionError("the queue is down")
 
     queue.enqueue = refuse
-    mails["msg-7"] = Report(text="the numbers")
+    mails["gmail:u1", "msg-7"] = Report(text="the numbers")
     try:
-        await client.trigger(file_report, mails["msg-7"], trigger=Trigger(source="gmail:u1", id="msg-7"))
+        await client.trigger(file_report, mails["gmail:u1", "msg-7"], trigger=Trigger(source="gmail:u1", id="msg-7"))
     except ConnectionError:
         pass
     queue.enqueue = send
@@ -114,5 +124,5 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-Choose `older_than` well above the time that a send can take: a job that is being sent right now looks like one that never was. Nothing runs the sweep for you. Read [the guide](../submitted-jobs.md#stuck-jobs)
+Choose `older_than` well above the time that a send can take: a job that is being sent right now looks like one that never was. For `WORKER_LOST` it must also be well above the time that the queue takes to deliver an unacknowledged message again, or you fail a job that another worker was about to take over. A job of a schedule is left to its scheduler, which sends it again with the input it saved; once a newer run has replaced it, you may fail it. A job whose input you do not have is named and left alone, not failed. Nothing runs the sweep for you. Read [the guide](../submitted-jobs.md#stuck-jobs)
 for what is listed and the known limits.

@@ -27,9 +27,9 @@ flowchart TD
 - **A job** is a typed class that runs agents. `run_job` runs it in your process. A client submits it to **a queue**, and **a worker**
   runs it elsewhere. The same job, the same record, in both places.
 - **An event or a schedule can start a job.** Your handler calls `trigger` for what happens, and **a scheduler** calls it for what is due.
-- **Results** go to **a result store that you own**. The run log keeps no data. (A schedule store keeps the input of each schedule, and it too is one that you choose.)
+- **Results** go to **a result store that you own**. The run log keeps no data. (A schedule store keeps the input and the identity of each schedule, and it too is one that you choose.)
 - **Observers** receive what happens, and send it where you want: OpenTelemetry is the one we ship.
-- **What ships, and what is yours.** Model providers: `Gemini`, `Gemma`, `Claude`, `OpenAI`. Databases: sqlite and Postgres. Result stores and queues: sqlite. Schedule stores: sqlite and Postgres. Observers: OpenTelemetry.
+- **What ships, and what is yours.** Model providers: `Gemini`, `Gemma`, `Claude`, `OpenAI`. Metadata stores: sqlite and Postgres. Result stores and queues: sqlite. Schedule stores: sqlite and Postgres. Observers: OpenTelemetry.
   MCP servers: stdio and HTTP. Chat protocols: AG-UI and the Vercel AI SDK. For metadata stores, result stores, queues, schedule stores, observers and providers, yours is a class you write: [Part 6](../06-bring-your-own-storage/01-postgres.md).
 
 ## I want to...

@@ -112,7 +112,7 @@ A failed child has `status="FAILED"` and its `error_type`, and a cancelled one `
   would end the loop (it asks for no tool, or every tool it asked for has its result) while a child that was not given yet is still running, the run
   waits for the next one to end (handing its concurrency slot back meanwhile, because a child that runs here needs one), adds the messages of
   those that have ended, and sends the loop back to the model (`jump_to="model"`). It is bounded by `recursion_limit`: a child that ends after the
-  limit is reached fails the run as the limit does. A streamed turn never waits.
+  limit is reached fails the run as the limit does. A streamed turn never waits. **A known limit:** if the reads of a child's status or result fail too (the run log is down), the wait can end without that child's result, and the run goes on without it.
 
 ## Events
 

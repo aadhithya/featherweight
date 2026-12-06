@@ -38,7 +38,7 @@ process or on a worker. `run_job(runner, job, input, *, job_id=None, resume_from
   (`TypeError` otherwise). A plain function is not a job: `@job` makes one from it.
 - A job that raises is a **failed outcome**, not an exception. The error is `ExceptionType: message`, up to 2,000 characters. On a worker, an error of the run log is not the job's: the job is given back
   ([the worker's two rules](submitted-jobs.md#nack-gives-the-message-back)). In `run_job` it fails the job like any error.
-- A cancelled task marks the job `CANCELLED` and re-raises the cancellation. This holds from the first step: a cancel that lands while `run_job` creates or takes the job (before the
+- A cancelled task marks the job `CANCELLED` and re-raises the cancellation. **A known limit:** a cancel that lands while the final status is being written does not cut it off, so the job keeps the status that was written (`SUCCESS`, say), while the observers record `CANCELLED`. This holds from the first step: a cancel that lands while `run_job` creates or takes the job (before the
   pipeline starts) ends a job of this call that is still `INIT` or `RUNNING` as `CANCELLED` (the job it created, or the one it was given and has not started), and leaves a job that
   has ended, or that another worker has, alone. A cancel that lands while the job is being created, before `run_job` has its id, can leave a job `INIT` that nothing runs.
 - **The write of a final status is retried** (built, [#299](https://github.com/aadhithya/featherweight/issues/299)): `SUCCESS`, `FAILED` and `CANCELLED` of a job that ran, in your

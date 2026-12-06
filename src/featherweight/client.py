@@ -328,14 +328,15 @@ class JobClient:
         return failed
 
     async def list_stuck(self, *, older_than: timedelta, limit: int = 100) -> list[StuckJob]:
-        """The submitted jobs that nothing will finish, the oldest first, at most `limit` of them. Nothing is changed.
+        """The submitted jobs that no worker is working on and that are stuck, the oldest first, at most `limit` of them. Nothing is changed.
 
         - `WORKER_LOST`: `RUNNING`, with a lease that ended more than `older_than` ago. A job that runs in your own process
           has no lease, and is not looked for.
         - `NOT_CONFIRMED_QUEUED`: `INIT`, with no `queued_at`, never started, created more than `older_than` ago.
 
         `older_than` is required and more than zero (`ValueError`): only age tells a job that is being sent right now from one
-        that never was, so choose it well above the time a send can take. A job that waits on the queue is not stuck, however
+        that never was, so choose it well above the time a send can take, and for `WORKER_LOST` well above the time that the queue takes to deliver
+        an unacknowledged message again (a fail before then ends a job that another worker was about to take over). A job that waits on the queue is not stuck, however
         long it waits. `NOT_CONFIRMED_QUEUED` does not mean that no message exists: if `submit` sent and then could not write
         `queued_at`, or 0.2 queued the job, it is listed, and failing it drops its message. So is a job that you created in the
         database and never submitted or started. A job that is listed and left alone is listed again, so more than `limit` such
@@ -355,7 +356,8 @@ class JobClient:
         `JobAlreadyExists` for it from then on: to keep a trigger job, call `trigger` again instead), and its unfinished
         attempts are `CANCELLED`. A message of it that arrives later is acknowledged and not run, and a worker that was only
         stalled has its writes refused. Do not call `trigger` for a job while you fail it: the fail can win while the message
-        is on its way, and the message is then dropped."""
+        is on its way, and the message is then dropped. A scheduler calls it by itself: fail a scheduled job only once a newer run
+        has replaced it."""
         failed = []
         for job in jobs:
             if await self.metadata_store.fail_stuck_job(

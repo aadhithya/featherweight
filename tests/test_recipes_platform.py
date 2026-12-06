@@ -778,15 +778,23 @@ async def test_an_agent_proposes_a_schedule_and_only_its_user_saves_it(tmp_path,
     await ns["main"]()
 
     out = capsys.readouterr().out
-    assert "proposed 0 8 * * 1-5" in out and "schedules: 1" in out  # approved twice, saved once
+    assert (
+        "proposed 0 8 * * 1-5" in out and "already used" in out and "schedules: 1" in out
+    )  # approved twice, saved once
     assert len(fake.bound) == 2  # every minute was refused by check_output, and the agent was asked again
     assert ns["Planner"]().tools == []  # it cannot create a schedule
 
     async with ns["SqliteScheduleStore"](str(tmp_path / "recipe.db"), identity_type=ns["User"]) as store:
         [row] = await store.list()
         assert (row.identity, row.timezone, row.job) == ({"user_id": "u1"}, "Europe/London", "write_digest")
+        await store.delete(row.id)  # the person deletes it, and a stale second click must not make it again
+        with pytest.raises(KeyError):
+            await ns["approve"](store, row.id, ns["User"](user_id="u1"))
+        assert await store.list() == []
         proposal = ns["Proposal"](topic="x", cron="0 9 * * *")
         proposal_id = ns["propose"](ns["User"](user_id="u1"), proposal, "UTC")
         with pytest.raises(PermissionError):
             await ns["approve"](store, proposal_id, ns["User"](user_id="mallory"))
+        assert await store.list() == []  # and mallory's try used nothing up: u1 can still approve it
+        await ns["approve"](store, proposal_id, ns["User"](user_id="u1"))
         assert len(await store.list()) == 1

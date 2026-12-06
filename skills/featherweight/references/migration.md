@@ -46,7 +46,7 @@ names now say so. There are no aliases: the old names fail to import, and the ol
 | `SqliteDatabase`, `PostgresDatabase` | `SqliteMetadataStore`, `PostgresMetadataStore` |
 | `testing.check_database(make_db)` | `testing.check_metadata_store(make_metadata_store)` |
 | The `db=` argument of `AgentRunner`, `JobClient`, `JobWorker`, `SqliteQueue`, `SqliteResultStore`, `job_events` and `wait_for_job` | `metadata_store=` |
-| `runner.db`, `client.db`, `worker.db`, `ctx.db` | `.metadata_store` |
+| `runner.db`, `client.db`, `worker.db`, `ctx.db`, `SqliteQueue.db`, `SqliteResultStore.db` | `.metadata_store` |
 
 ```python
 # before
@@ -61,7 +61,7 @@ async with SqliteMetadataStore("featherweight.db") as metadata_store:
 Nothing stored changes: the tables, the file (`featherweight.db`), `FTW_DB_PATH`, `default_db_path`, the module `featherweight.db` and the `db_...` log lines keep their
 names. The other sections of this page that are about 0.2 or earlier use the names of their time.
 
-Search: `SqliteDatabase`, `PostgresDatabase`, `Database`, `check_database`, `db=`, `ctx.db`, `runner.db`, `client.db`, `worker.db`. Check: your type checker and your tests pass.
+Search: `SqliteDatabase`, `PostgresDatabase`, `Database`, `check_database`, `db=`, `ctx.db`, `runner.db`, `client.db`, `worker.db`, `queue.db`, `results.db`. Check: your type checker and your tests pass.
 
 <a id="groups-after-02"></a>
 **`run`, `run_many` and `stream` of the runner take no `job_id`.** A `job_id` is now only the id of a job. To keep runs together, pass `group_id=`, a string
@@ -141,7 +141,7 @@ Search: `submit(`, and read each call, and the calls that wrap it, for `job_id`.
 **A metadata store of your own (a `Database` in 0.2) needs new operations,** also if you never call `trigger` (the worker uses its operations) or look for stuck jobs. A class that lacks an abstract method cannot be built.
 
 - **New abstract methods:** `insert_or_find_job`, `rewrite_unqueued_job`, `mark_job_queued` and `fail_job_from_message`. (`create_or_find_job` and `update_unqueued_job` are written for you, over the first two.)
-- **Two more, for [stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-the-database-does):** `list_stuck_jobs(older_than, limit)`, which returns `(JobRow, StuckReason, stuck_before)` for each job, and `fail_stuck_job(job_id, reason, stuck_before, error_type, error_hash)`, whose check and `FAILED` write are one atomic step. Add an index of the unfinished jobs if the table is large.
+- **Two more, for [stuck jobs](https://github.com/aadhithya/featherweight/blob/main/docs/specs/submitted-jobs.md#what-the-metadata-store-does):** `list_stuck_jobs(older_than, limit)`, which returns `(JobRow, StuckReason, stuck_before)` for each job, and `fail_stuck_job(job_id, reason, stuck_before, error_type, error_hash)`, whose check and `FAILED` write are one atomic step. Add an index of the unfinished jobs if the table is large.
 - **Changed:** `start_job` and `take_over_job` take `input_hash=`, and with it act only if it is the job's, and set `queued_at`. `fail_queued_job` sets `queued_at` too.
 - **For [groups](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#groups):** `insert_job` and `insert_or_find_job` take one `JobRecord` in place of separate arguments; `list_attempts` takes `group_id=`; `list_jobs(group_id=)` is a new abstract method; `AttemptRecord` and `AttemptRow` have `group_id`. `create_job` and `create_or_find_job` do not change. Add a nullable column `attempts.group_id`, and indexes of it and of `jobs.parent_attempt_id`.
 - **Schema:** nullable columns `trigger_source`, `trigger_id`, `scheduled_for` and `queued_at` on `jobs`, and a unique index of the job name and the trigger, in which an empty `scheduled_for` is a value ([the schema](https://github.com/aadhithya/featherweight/blob/main/docs/specs/persistence.md#the-schema)).

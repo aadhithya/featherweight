@@ -1,4 +1,4 @@
-.PHONY: skill all-docs docs docs-build build up down clean clean-all test lint format typecheck check hooks e2e package-check coverage test-core test-tools test-jobs test-chat test-patterns test-docs pipelineexample-skills example-launching example-resume example-results example-jobs example-takeover example-observability example-chat example-chat-api example-chat-attach example-background example-mcp book-build book-chapter book-run book-chat book-shell shell
+.PHONY: skill all-docs docs docs-build build up down clean clean-all test lint format typecheck check hooks e2e package-check coverage test-core test-tools test-jobs test-chat test-patterns test-docs pipeline example-skills example-launching example-resume example-results example-jobs example-takeover example-observability example-chat example-chat-api example-chat-attach example-background example-mcp book-build book-chapter book-run book-chat book-shell shell
 
 build:
 	docker compose build

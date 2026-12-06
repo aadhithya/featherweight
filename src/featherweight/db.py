@@ -146,7 +146,7 @@ class JobRow(_Row):
 
 
 class StuckReason(StrEnum):
-    """Why a job is stuck: nothing will finish it (docs/specs/submitted-jobs.md#stuck-jobs)."""
+    """Why a job is stuck: no worker is working on it (docs/specs/submitted-jobs.md#stuck-jobs)."""
 
     WORKER_LOST = (
         "WORKER_LOST"  # `RUNNING`, with a lease that has expired: the age is counted from when the lease ended
