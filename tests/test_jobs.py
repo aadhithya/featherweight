@@ -256,3 +256,76 @@ async def test_a_database_in_memory_runs_a_job_with_no_file(tmp_path, monkeypatc
         assert (await db.get_job(outcome.job_id)).status == Status.SUCCESS
         assert types(await db.list_job_events(outcome.job_id)) == ["queued", "running", "succeeded"]
     assert list(tmp_path.iterdir()) == []  # no file, and no ':memory:' file either
+
+
+# a cancel that lands while `run_job` takes the job, before the pipeline
+
+STEPS = ["create_job", "start_job", "get_job"]
+
+
+def cancel_at(db, step: str, monkeypatch) -> None:
+    """The first call of `step` to the run log cancels the task that makes it, and goes on: the write may still land."""
+    real = getattr(db, step)
+
+    async def cancelling(*args, **kwargs):
+        monkeypatch.setattr(db, step, real)
+        asyncio.current_task().cancel()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(db, step, cancelling)
+
+
+async def statuses(db) -> list[Status]:
+    async with db.conn.execute("SELECT status FROM jobs") as cursor:
+        return [Status(row[0]) for row in await cursor.fetchall()]
+
+
+@pytest.mark.parametrize("step", ["start_job", "get_job"])
+async def test_a_cancel_that_lands_while_run_job_takes_a_job_it_was_given_ends_it_cancelled(db, monkeypatch, step):
+    runner = Runner(db, results=None)
+    job_id = await db.create_job("shout", job_hash=shout.job_hash(), input_hash=input_hash(Text(text="hi")))
+    cancel_at(db, step, monkeypatch)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_job(runner, shout, Text(text="hi"), job_id=job_id)
+
+    row = await db.get_job(job_id)
+    assert row is not None and row.status is Status.CANCELLED, "the job was left unfinished"
+    assert types(await db.list_job_events(job_id))[-1] == "cancelled"
+
+
+@pytest.mark.parametrize("step", STEPS)
+async def test_a_cancel_at_any_step_before_the_pipeline_leaves_no_job_running(db, monkeypatch, step):
+    runner = Runner(db, results=None)
+    cancel_at(db, step, monkeypatch)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_job(runner, shout, Text(text="hi"))
+
+    left = await statuses(db)
+    assert Status.RUNNING not in left, "a job was left RUNNING with nothing to finish it"
+    if step != "create_job":  # before that there is no id to end: a row that was made is left `INIT`
+        assert left == [Status.CANCELLED]
+
+
+async def test_a_cancel_that_lands_after_the_job_has_ended_changes_nothing(db):
+    runner = Runner(db, results=None)
+    outcome = await run_job(runner, shout, Text(text="hi"))
+    assert outcome.status is Status.SUCCESS
+
+    from featherweight.jobs import _cancel_unfinished
+
+    await _cancel_unfinished(db, outcome.job_id, "process-someone")
+    row = await db.get_job(outcome.job_id)
+    assert row is not None and row.status is Status.SUCCESS
+
+
+async def test_a_job_that_another_worker_has_is_not_cancelled_by_a_run_job_that_was_cancelled(db):
+    job_id = await db.create_job("shout", job_hash=shout.job_hash(), input_hash=input_hash(Text(text="hi")))
+    assert await db.start_job(job_id, worker_id="another-worker", lease=60)
+
+    from featherweight.jobs import _cancel_unfinished
+
+    await _cancel_unfinished(db, job_id, "process-me")
+    row = await db.get_job(job_id)
+    assert row is not None and row.status is Status.RUNNING

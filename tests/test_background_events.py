@@ -17,6 +17,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from featherweight.adapters import vercel
 from featherweight.client import JobClient
+from featherweight.db import run_log_call
 from featherweight.jobs import JobContext, job
 from featherweight.model_settings import ModelSettings
 from featherweight.models import AgentBase, AgentInput, AgentOutput, Status
@@ -276,6 +277,65 @@ async def test_cancelling_a_run_that_is_not_a_chat_cancels_its_children(db, resu
     row = await db.get_job(child.job_id)
     assert row is not None and row.status == Status.CANCELLED
     assert runner._children == {}
+
+
+async def test_a_run_that_raises_because_the_run_log_failed_cancels_its_children(db, results):
+    children: list[str] = []
+
+    @tool
+    async def log_down() -> str:
+        """Fail as the run log does, once the child is going."""
+        await GATES["slow"].reached.wait()
+        children.extend(c.job_id for started in runner._children.values() for c in started)
+        with run_log_call():
+            raise OSError("database down")
+
+    class Failing(Worker):
+        name: str = "failing"
+        tools: list = [log_down]
+
+    model = Scripted(
+        script=[
+            tool_reply("start_background", {"agent_name": "slow", "input_json": '{"topic": "x"}'}, "t1"),
+            tool_reply("log_down", {}, "t2"),
+            reply("ChildOutput", {}),
+        ]
+    )
+    runner = runner_with(db, model, results=results)
+
+    with pytest.raises(OSError, match="database down"):
+        await asyncio.wait_for(runner.run(Failing, ChildInput(topic="x")), timeout=10)
+
+    assert len(children) == 1
+    row = await db.get_job(children[0])
+    assert row is not None and row.status == Status.CANCELLED, "the child was left going"
+    assert runner._children == {}
+
+
+async def test_the_error_of_a_run_is_the_one_raised_when_the_cancel_of_its_children_fails_too(db, results, monkeypatch):
+    @tool
+    async def log_down() -> str:
+        """Fail as the run log does."""
+        with run_log_call():
+            raise OSError("database down")
+
+    class Failing(Worker):
+        name: str = "failing"
+        tools: list = [log_down]
+
+    async def broken(attempt_id):
+        raise OSError("the cancel failed too")
+
+    model = Scripted(
+        script=[
+            tool_reply("start_background", {"agent_name": "slow", "input_json": '{"topic": "x"}'}, "t1"),
+            tool_reply("log_down", {}, "t2"),
+        ]
+    )
+    runner = runner_with(db, model, results=results)
+    monkeypatch.setattr(runner, "_cancel_children", broken)
+    with pytest.raises(OSError, match="database down"):
+        await asyncio.wait_for(runner.run(Failing, ChildInput(topic="x")), timeout=10)
 
 
 # the trace
