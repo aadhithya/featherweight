@@ -7,6 +7,7 @@ import logging
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import aiosqlite
@@ -444,16 +445,88 @@ async def test_a_late_interval_run_moves_no_later_one(stores, client, db, queue)
     assert (await store.get("s")).next_due == row.next_due + 6 * HOUR
 
 
-async def test_an_input_that_no_longer_fits_the_client_is_broken_and_moved_on(stores, db, queue, caplog):
+async def test_an_input_that_no_longer_fits_the_client_is_tried_three_times_and_then_skipped(stores, db, queue, caplog):
     store = await stores(identity_type=Teacher)
     row = await save(store, identity=Teacher(user_id="u"))
 
     class Student(BaseModel):
         user_id: str
 
-    await Scheduler(store, JobClient(db, queue, identity_type=Student)).tick(now=row.next_due)
+    scheduler = Scheduler(store, JobClient(db, queue, identity_type=Student))
+    for _ in range(2):
+        await scheduler.tick(now=row.next_due)
+        assert (await store.get("s")).next_due == row.next_due, "it stays due for the first two tries"
+    assert "schedule_broken" not in caplog.text
+    await scheduler.tick(now=row.next_due)
     assert queue.sent == [] and (await store.get("s")).next_due == row.next_due + DAY
     assert "schedule_broken schedule_id=s error_type=TypeError" in caplog.text
+    assert not (await store.get("s")).paused, "the schedule is not paused: the next run is tried"
+
+
+async def test_a_value_error_of_the_queue_does_not_drop_the_run(stores, client, queue):
+    store = await stores()
+    row = await save(store)
+    scheduler = Scheduler(store, client)
+    refusals = [ValueError("the gateway answered with HTML"), ValueError("again")]
+    send = queue.enqueue
+
+    async def flaky(message):
+        if refusals:
+            raise refusals.pop(0)
+        await send(message)
+
+    queue.enqueue = flaky
+    for _ in range(3):
+        await scheduler.tick(now=row.next_due)
+    assert len(queue.sent) == 1 and (await store.get("s")).next_due == row.next_due + DAY
+
+
+async def test_the_three_tries_are_counted_for_each_run(stores, client, queue):
+    store = await stores()
+    row = await save(store)
+
+    async def refuses(message):
+        raise ValueError("always")
+
+    queue.enqueue = refuses
+    scheduler = Scheduler(store, client)
+    for _ in range(3):
+        await scheduler.tick(now=row.next_due)
+    assert (await store.get("s")).next_due == row.next_due + DAY
+    await scheduler.tick(now=row.next_due + DAY)
+    assert (await store.get("s")).next_due == row.next_due + DAY, "the next run starts its own count: it is tried again"
+    assert len(scheduler._failures) == 1
+
+
+async def test_the_failures_that_are_counted_are_bounded(stores, client, queue, monkeypatch):
+    from featherweight.scheduler import core
+
+    monkeypatch.setattr(core, "REMEMBERED", 3)
+    store = await stores()
+    moment = now()
+    for n in range(6):
+        await save(store, f"s{n}")
+        await stores.due_at(store, f"s{n}", moment)
+
+    async def refuses(message):
+        raise ValueError("always")
+
+    queue.enqueue = refuses
+    scheduler = Scheduler(store, client)
+    await scheduler.tick(now=moment)
+    assert len(scheduler._failures) <= 3
+
+
+async def test_a_run_that_was_made_before_is_logged(stores, client, caplog):
+    store = await stores()
+    row = await save(store)
+    made = await client.trigger(
+        Shout, In(text="hi"), trigger=Trigger(source="schedule", id="s", scheduled_for=row.next_due)
+    )
+    caplog.set_level(logging.INFO)
+    await Scheduler(store, client).tick(now=row.next_due)
+    assert f"schedule_already_triggered schedule_id=s job_id={made}" in caplog.text
+    assert (await store.get("s")).last_job_id == made
 
 
 async def test_the_identity_travels_with_every_run(stores, client, queue):
@@ -520,17 +593,17 @@ async def test_a_job_that_nothing_knows_is_broken_and_works_again_when_it_is_kno
 
 
 @pytest.mark.parametrize(
-    ("statement", "paused"),
+    ("statement", "paused", "moved"),
     [
-        ("""UPDATE schedules SET input = '{"wrong": 1}'""", False),
-        ("""UPDATE schedules SET identity = '{"user_id": "u"}', identity_kind = 'Nobody'""", False),
-        ("UPDATE schedules SET job = 'not a name!'", False),
-        ("UPDATE schedules SET timezone = 'Nowhere/Town'", True),
-        ("UPDATE schedules SET cron = 'nonsense'", True),
-        ("""UPDATE schedules SET every = '{"weeks": 1}'""", True),
+        ("""UPDATE schedules SET input = '{"wrong": 1}'""", False, True),
+        ("""UPDATE schedules SET identity = '{"user_id": "u"}', identity_kind = 'Nobody'""", False, True),
+        ("UPDATE schedules SET job = 'not a name!'", False, True),
+        ("UPDATE schedules SET timezone = 'Nowhere/Town'", False, False),  # this process cannot load it: it stays due
+        ("UPDATE schedules SET cron = 'nonsense'", True, False),
+        ("""UPDATE schedules SET every = '{"weeks": 1}'""", True, False),
     ],
 )
-async def test_a_spoiled_row_is_left_out_and_hides_no_other(stores, statement, paused):
+async def test_a_spoiled_row_is_left_out_and_hides_no_other(stores, statement, paused, moved):
     store = await stores()
     moment = now()
     for schedule_id in ("a", "b"):
@@ -542,7 +615,9 @@ async def test_a_spoiled_row_is_left_out_and_hides_no_other(stores, statement, p
     await stores.sql("UPDATE schedules SET timezone = 'UTC', cron = '0 8 * * *', every = NULL WHERE id = 'a'")
     after = await store.get("a")
     assert after.paused is paused
-    assert (after.next_due > moment) is not paused, "a row that was not paused was moved to its next time"
+    assert (after.next_due > moment) is moved, (
+        "a row that is moved on has its next time; the others are left as they were"
+    )
 
 
 async def test_the_lookup_is_asked_for_a_job_the_store_was_not_given(stores, client, queue):
@@ -760,3 +835,308 @@ async def test_a_store_of_ones_own_passes_the_kit():
 async def test_the_kit_finds_a_broken_rule(fault):
     with pytest.raises(AssertionError):
         await check_schedule_store(lambda schedules: MemorySchedules(schedules, fault), spoil)
+
+
+# the audit of the scheduler: what each fix says
+
+
+async def test_a_time_zone_that_cannot_be_loaded_keeps_the_schedule_due_and_a_bad_timing_pauses_it(stores, caplog):
+    store = await stores()
+    moment = now()
+    for schedule_id in ("zone", "cron"):
+        await save(store, schedule_id)
+        await stores.due_at(store, schedule_id, moment - HOUR)
+    await stores.sql("UPDATE schedules SET timezone = 'Nowhere/Town' WHERE id = 'zone'")
+    await stores.sql("UPDATE schedules SET cron = 'nonsense' WHERE id = 'cron'")
+    assert await store.due(moment, 10) == []
+    assert "schedule_zone_unavailable schedule_id=zone" in caplog.text
+    assert "schedule_paused schedule_id=cron" in caplog.text
+    zone, cron = await store.get("zone"), await store.get("cron")
+    assert (zone.paused, cron.paused) == (False, True)
+    await stores.sql("UPDATE schedules SET timezone = 'UTC' WHERE id = 'zone'")
+    assert [s.id for s in await store.due(moment, 10)] == ["zone"], "it runs again once the time zone can be loaded"
+
+
+async def test_a_row_that_cannot_be_read_is_paused_and_logged_as_a_pause(stores, caplog):
+    store = await stores()
+    row = await save(store)
+    await stores.sql("""UPDATE schedules SET every = '{"weeks": 1}'""")
+    assert await store.due(row.next_due, 10) == []
+    assert "schedule_paused schedule_id=s" in caplog.text
+
+
+async def test_a_row_that_cannot_be_read_is_replaced_by_save_and_left_out_by_list(stores, caplog):
+    store = await stores()
+    await save(store, "good")
+    await save(store, "bad")
+    await stores.sql("""UPDATE schedules SET every = '{"weeks": 1}' WHERE id = 'bad'""")
+    assert [row.id for row in await store.list()] == ["good"]
+    assert "schedule_unreadable schedule_id=bad" in caplog.text
+    with pytest.raises(ValueError, match="'bad' cannot be read"):
+        await store.get("bad")
+    with pytest.raises(ValueError, match="'bad' cannot be read"):
+        await store.resume("bad")
+    await save(store, "bad", text="again")
+    assert [row.id for row in await store.list()] == ["bad", "good"]
+    assert (await store.get("bad")).input == {"text": "again"}
+
+
+async def test_several_schedulers_over_more_than_a_batch_queue_every_run(stores, client, queue):
+    stores_of = [await stores() for _ in range(3)]
+    moment = now()
+    total = 3 * BATCH
+    for n in range(total):
+        await save(stores_of[0], f"s{n:03}")
+        await stores.due_at(stores_of[0], f"s{n:03}", moment)
+    await asyncio.gather(*(Scheduler(store, client).tick(now=moment) for store in stores_of))
+    assert len({message.job_id for message in queue.sent}) == total
+
+
+async def test_a_schedule_that_always_fails_with_a_queue_error_keeps_its_place_in_front(stores, client, queue):
+    store = await stores()
+    moment = now()
+    for n in range(BATCH + 1):
+        await save(store, f"s{n:03}")
+        await stores.due_at(store, f"s{n:03}", moment)
+    queue.refuse = True  # a ConnectionError is not one of the two that are skipped after three tries
+    scheduler = Scheduler(store, client)
+    for _ in range(5):
+        await scheduler.tick(now=moment)
+    assert queue.sent == [] and (await store.get("s000")).next_due == moment
+
+
+# a store that is saved, or cancelled, while it writes
+
+
+async def test_a_save_without_an_input_that_loads_again_is_refused_and_says_which_field(stores):
+    class Needs(BaseModel):
+        text: str
+        secret: str = Field(exclude=True)
+
+    class NeedsJob(Job):
+        name = "needs"
+        version = "1"
+        input_model = Needs
+        output_model = Out
+
+        async def run(self, ctx: JobContext, input: Needs) -> Out:
+            return Out(text=input.text)
+
+    store = await stores(jobs=(NeedsJob,))
+    with pytest.raises(ValueError, match="secret: missing") as caught:
+        await store.save("n", NeedsJob, Needs(text="t", secret="hunter2"), timezone="UTC", cron="0 8 * * *")
+    assert "hunter2" not in str(caught.value), "a value of the input is never in an error"
+    assert await store.get("n") is None
+
+
+async def test_a_cancel_that_lands_while_the_write_waits_for_the_lock_leaves_the_store_usable(tmp_path):
+    path = tmp_path / "schedules.db"
+    store = SqliteScheduleStore(path, jobs=(Shout,))
+    await store.connect()
+    try:
+        async with aiosqlite.connect(path) as other:
+            await other.execute("BEGIN IMMEDIATE")  # the file's write lock is held by someone else
+            waiting = asyncio.create_task(store.save("a", Shout, In(text="x"), timezone="UTC", cron="0 8 * * *"))
+            await asyncio.sleep(0.2)  # its `BEGIN IMMEDIATE` is waiting
+            waiting.cancel()
+            await asyncio.sleep(0.1)
+            assert not waiting.done(), (
+                "the cancel ends when the wait ends: the connection must not be left inside a transaction"
+            )
+            await other.rollback()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(waiting, 5)
+        assert not store._open.in_transaction, "the store was left inside a transaction"
+        await asyncio.wait_for(store.save("b", Shout, In(text="y"), timezone="UTC", cron="0 8 * * *"), 5)
+        assert [row.id for row in await store.list()] == ["b"]
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize("delay", [0, 0.0001, 0.0003, 0.001, 0.003, 0.01])
+async def test_a_cancel_at_any_step_of_a_write_leaves_the_store_usable(tmp_path, delay):
+    store = SqliteScheduleStore(tmp_path / "schedules.db", jobs=(Shout,))
+    await store.connect()
+    try:
+        for n in range(6):
+            task = asyncio.create_task(store.save(f"s{n}", Shout, In(text="x"), timezone="UTC", cron="0 8 * * *"))
+            await asyncio.sleep(delay * (n + 1))
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0.05)
+        assert not store._open.in_transaction
+        await asyncio.wait_for(store.save("last", Shout, In(text="y"), timezone="UTC", cron="0 8 * * *"), 5)
+        assert "last" in [row.id for row in await store.list()]
+    finally:
+        await store.close()
+
+
+# lookups
+
+
+def named(name: str) -> type[Job]:
+    return type(name, (Shout,), {"name": name})
+
+
+class Lookups:
+    """A `jobs_lookup` that counts what it is asked and how many answers it gives at once."""
+
+    def __init__(self, jobs: dict[str, type[Job]], pause: float = 0.0):
+        self.jobs, self.pause = jobs, pause
+        self.asked: list[tuple[str, Any]] = []
+        self.running = self.most = 0
+
+    async def __call__(self, name: str, job_hash: str | None, identity: Any) -> type[Job] | None:
+        self.asked.append((name, identity))
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            await asyncio.sleep(self.pause)
+            return self.jobs.get(name)
+        finally:
+            self.running -= 1
+
+
+async def due_with_lookups(stores, kinds, lookup, per_kind=1):
+    """Schedules of the given jobs, due now, and a store that was given no job and has to ask for all of them."""
+    saving = await stores(jobs=tuple(kinds))
+    moment = now()
+    for index, kind in enumerate(kinds):
+        for copy in range(per_kind):
+            schedule_id = f"{index:02}-{copy:02}"
+            await saving.save(schedule_id, kind, In(text="t"), timezone="UTC", cron="0 8 * * *")
+            await stores.due_at(saving, schedule_id, moment)
+    return await stores(jobs=(), jobs_lookup=lookup), moment
+
+
+async def test_lookups_run_at_most_eight_at_once_and_once_for_each_job(stores):
+    kinds = [named(f"job{n:02}") for n in range(20)]
+    lookup = Lookups({kind.name: kind for kind in kinds}, pause=0.05)
+    store, moment = await due_with_lookups(stores, kinds, lookup, per_kind=3)
+    found = await store.due(moment, 100)
+    assert len(found) == 60
+    assert sorted(name for name, _ in lookup.asked) == sorted(kind.name for kind in kinds), "once for each job name"
+    assert lookup.most == 8
+
+
+async def test_a_lookup_is_asked_for_each_identity_with_its_own(stores):
+    lookup = Lookups({"shout": Shout})
+    first = await stores(jobs=(Shout,), identity_type=Teacher)
+    moment = now()
+    for user in ("u1", "u2", "u1"):
+        await first.save(
+            f"s-{user}-{len(lookup.asked)}-{uuid.uuid4().hex[:4]}",
+            Shout,
+            In(text="t"),
+            timezone="UTC",
+            cron="0 8 * * *",
+            identity=Teacher(user_id=user),
+        )
+    for row in await first.list():
+        await stores.due_at(first, row.id, moment)
+    store = await stores(jobs=(), jobs_lookup=lookup, identity_type=Teacher)
+    assert len(await store.due(moment, 10)) == 3
+    assert sorted(identity.user_id for _, identity in lookup.asked) == ["u1", "u2"]
+
+
+async def test_an_answer_is_kept_for_a_minute_and_then_asked_again(stores, monkeypatch):
+    from featherweight.scheduler import stored
+
+    clock = [1000.0]
+    monkeypatch.setattr(stored, "time", SimpleNamespace(monotonic=lambda: clock[0]))  # not the clock of asyncio
+    lookup = Lookups({"shout": Shout})
+    store, moment = await due_with_lookups(stores, [Shout], lookup)
+    await store.due(moment, 10)
+    await store.due(moment, 10)
+    assert len(lookup.asked) == 1, "the second call used the answer of the first"
+    clock[0] += 59
+    await store.due(moment, 10)
+    assert len(lookup.asked) == 1
+    clock[0] += 2
+    await store.due(moment, 10)
+    assert len(lookup.asked) == 2, "after 60 seconds it asks again, so a changed definition shows"
+
+
+async def test_at_most_256_answers_are_kept(stores):
+    kinds = [named(f"job{n:03}") for n in range(260)]
+    lookup = Lookups({kind.name: kind for kind in kinds})
+    store, moment = await due_with_lookups(stores, kinds, lookup)
+    await store.due(moment, 1000)
+    assert len(store._kept) == 256
+
+
+async def test_a_timeout_is_remembered_but_another_failure_and_a_miss_are_not(stores, monkeypatch):
+    from featherweight.scheduler import stored
+
+    clock = [1000.0]
+    monkeypatch.setattr(stored, "time", SimpleNamespace(monotonic=lambda: clock[0]))  # not the clock of asyncio
+    monkeypatch.setenv("FTW_JOBS_LOOKUP_TIMEOUT", "0.05")
+    lookup = Lookups({"shout": Shout}, pause=10)
+    store, moment = await due_with_lookups(stores, [Shout], lookup)
+    for _ in range(3):
+        assert await store.due(moment, 10) == []
+    assert len(lookup.asked) == 1, "a hanging lookup is paid for once a minute, not at every tick"
+    clock[0] += 61
+    await store.due(moment, 10)
+    assert len(lookup.asked) == 2
+
+    raising = Lookups({})
+
+    async def fails(name, job_hash, identity):
+        raising.asked.append((name, identity))
+        raise ConnectionError("away")
+
+    store, moment = await due_with_lookups(stores, [Shout], fails)
+    await store.due(moment, 10)
+    await store.due(moment, 10)
+    assert len(raising.asked) == 2, "a failure is never kept"
+
+    miss = Lookups({})
+    store, moment = await due_with_lookups(stores, [Shout], miss)
+    await store.due(moment, 10)
+    assert len(miss.asked) == 1 and len(store._kept) == 0, "a job that the lookup does not know is not kept"
+
+
+async def test_a_hanging_lookup_does_not_hold_up_the_healthy_schedules(stores, monkeypatch):
+    monkeypatch.setenv("FTW_JOBS_LOOKUP_TIMEOUT", "0.3")
+    hanging = [named(f"slow{n:02}") for n in range(16)]
+
+    async def lookup(name, job_hash, identity):
+        if name.startswith("slow"):
+            await asyncio.sleep(10)
+        return Shout
+
+    store, moment = await due_with_lookups(stores, [Shout, *hanging], lookup)
+    started = asyncio.get_running_loop().time()
+    found = await store.due(moment, 100)
+    took = asyncio.get_running_loop().time() - started
+    assert [s.job.name for s in found] == ["shout"]
+    assert took < 1.5, f"16 lookups that hang took {took:.1f} s: they run together (8 at once, 0.3 s each)"
+
+
+# the Postgres store's pool
+
+
+async def test_a_postgres_schedule_store_takes_pool_size_like_the_metadata_store(monkeypatch):
+    monkeypatch.delenv("FTW_PG_POOL_SIZE", raising=False)
+    assert PostgresScheduleStore("postgresql://x", "s", 3).pool_size == 3
+    assert PostgresScheduleStore("postgresql://x", "s", pool_size=4).pool_size == 4
+    assert PostgresScheduleStore("postgresql://x").pool_size == 5
+    monkeypatch.setenv("FTW_PG_POOL_SIZE", "7")
+    assert PostgresScheduleStore("postgresql://x").pool_size == 7
+    assert PostgresScheduleStore("postgresql://x", pool_size=2).pool_size == 2, "the argument wins"
+    with pytest.raises(ValueError, match="pool_size"):
+        PostgresScheduleStore("postgresql://x", pool_size=0)
+
+
+@pytest.mark.skipif(not URL, reason="needs FTW_TEST_POSTGRES_URL")
+async def test_the_pool_of_a_postgres_schedule_store_has_its_size():
+    schema = f"ftw_test_{uuid.uuid4().hex[:12]}"
+    store = PostgresScheduleStore(URL, schema, 3, jobs=(Shout,))
+    await store.connect()
+    try:
+        assert store._pool.max_size == 3
+    finally:
+        await store.close()
+        async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
+            await conn.execute(SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(Identifier(schema)))

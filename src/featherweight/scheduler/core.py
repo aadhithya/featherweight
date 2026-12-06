@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 SOURCE = "schedule"  # the `source` of the trigger of every scheduled run; its `id` is the schedule's
 MIN_MAX_LATE = timedelta(minutes=5)
 BATCH = 100
+TRIES = 3  # a run whose `trigger` raises `TypeError` or `ValueError` is tried this often, and then skipped
+REMEMBERED = 1000  # the most runs whose failures are counted: a schedule that was deleted meanwhile leaves one behind
 
 
 def check_schedule_id(schedule_id: str) -> str:
@@ -118,6 +120,9 @@ class Scheduler:
         self.client = client
         self.interval = float(config.SCHEDULER_INTERVAL.read() or 0)  # FTW_SCHEDULER_INTERVAL
         self._stop_asked = asyncio.Event()
+        self._failures: dict[
+            tuple[str, datetime], int
+        ] = {}  # failures of `trigger` of each run, in this scheduler's memory only
 
     async def run(self) -> None:
         """Tick, wait, tick. A tick that fails is logged, and the loop goes on."""
@@ -170,10 +175,10 @@ class Scheduler:
     async def _trigger(self, schedule: DueSchedule, run: datetime, following: datetime, now: datetime) -> bool:
         if schedule.max_late is not None and now - run > schedule.max_late:
             logger.warning("schedule_late schedule_id=%s scheduled_for=%s", schedule.id, run.isoformat())
-            return await self.store.advance(schedule.id, schedule.next_due, following, None)
+            return await self._advance(schedule, following, None)
         if schedule.skip_if_running and schedule.last_job_id and not await self._ended(schedule.last_job_id):
             logger.warning("schedule_skipped schedule_id=%s job_id=%s", schedule.id, schedule.last_job_id)
-            return await self.store.advance(schedule.id, schedule.next_due, following, None)
+            return await self._advance(schedule, following, None)
         try:
             job_id = await self.client.trigger(
                 schedule.job,
@@ -184,12 +189,32 @@ class Scheduler:
             logger.info(
                 "schedule_triggered schedule_id=%s name=%s job_id=%s", schedule.id, as_job(schedule.job).name, job_id
             )
-        except JobAlreadyExists as exists:  # this run was made before
+        except JobAlreadyExists as exists:  # this run was made before: a retry after a crash, or two stores with one id
             job_id = exists.job_id
-        except (TypeError, ValueError) as exc:  # the input or the identity does not fit: trying again changes nothing
+            logger.info("schedule_already_triggered schedule_id=%s job_id=%s", schedule.id, job_id)
+        except (
+            TypeError,
+            ValueError,
+        ) as exc:  # the input does not fit, or something of the queue or the run log raised one
+            key = (schedule.id, schedule.next_due)
+            tried = (
+                self._failures.pop(key, 0) + 1
+            )  # taken out and put back, so that the oldest is the one that is dropped
+            self._failures[key] = tried
+            while len(self._failures) > REMEMBERED:
+                del self._failures[next(iter(self._failures))]
+            if tried < TRIES:
+                raise  # it stays due: `_handle` logs it, and the next tick tries again
             logger.error("schedule_broken schedule_id=%s error_type=%s", schedule.id, error_fields(exc)[0])
-            return await self.store.advance(schedule.id, schedule.next_due, following, None)
-        return await self.store.advance(schedule.id, schedule.next_due, following, job_id)
+            return await self._advance(schedule, following, None)
+        return await self._advance(schedule, following, job_id)
+
+    async def _advance(self, schedule: DueSchedule, following: datetime, job_id: str | None) -> bool:
+        """Move the schedule on. `True` even when the store says `False`: another scheduler (or an edit) moved it first, and either
+        way it is no longer due for this one."""
+        self._failures.pop((schedule.id, schedule.next_due), None)
+        await self.store.advance(schedule.id, schedule.next_due, following, job_id)
+        return True
 
     async def _ended(self, job_id: str) -> bool:
         try:

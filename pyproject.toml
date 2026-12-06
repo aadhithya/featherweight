@@ -65,6 +65,7 @@ otel = [
 ]
 scheduler = [
     "cronsim>=2.9",
+    "tzdata>=2024.1",  # the time zones of a minimal image or Windows, which have no zone data of their own
 ]
 all = [
     "featherweight[mcp,anthropic,openai,postgres,otel,scheduler]",
@@ -74,6 +75,7 @@ all = [
 dev = [
     "coverage>=7.10",
     "cronsim>=2.9",
+    "tzdata>=2024.1",
     "fastapi>=0.165.0",
     "httpx>=0.28.1",
     "langchain-anthropic>=1.7",
