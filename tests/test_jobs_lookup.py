@@ -10,6 +10,7 @@ from fakes import Echo, Reactive, respond, runner_with, settings
 from pydantic import BaseModel
 from test_worker import In, Out, Running, Shout, final, make, submit
 
+from featherweight.client import JobClient
 from featherweight.fingerprint import input_hash
 from featherweight.jobs import as_job
 from featherweight.models import Status
@@ -307,3 +308,101 @@ async def test_a_job_that_was_made_without_a_hash_is_not_checked_against_one(db,
         row = await final(db, job_id)
 
     assert row.status is Status.SUCCESS and lookup.calls == [("shout", None, None)]
+
+
+# a worker that cannot run a job writes nothing over what happened to it meanwhile
+
+
+class Dull(Slow):
+    """A `jobs_lookup` that knows no job: it waits, and answers `None`."""
+
+    async def __call__(self, name, job_hash, identity):
+        self.calls += 1
+        await asyncio.sleep(self.seconds)
+        return None
+
+
+class Sleepy(Shout):
+    """A job that runs for a while, so that another worker can look at it while it is `RUNNING`."""
+
+    name = "sleepy"
+
+    async def run(self, ctx: Any, input: In) -> Out:
+        await asyncio.sleep(1.6)
+        return Out(shouted="done")
+
+
+async def test_a_cancel_that_lands_while_a_worker_looks_the_job_up_is_not_overwritten(db, queue):
+    job_id = await enqueue(db, queue, "other", Shout.job_hash())  # the lookup knows no "other": it will fail the job
+    with settings(jobs_lookup_timeout=5):
+        worker = make(db, queue, [], jobs_lookup=Slow(seconds=0.6))
+    async with Running(worker):
+        await asyncio.sleep(0.2)  # the worker is inside the lookup
+        assert await JobClient(db, queue).cancel(job_id)
+        await asyncio.sleep(1.0)  # the lookup ends, and the worker wants to fail the job
+
+    row = await db.get_job(job_id)
+    assert row is not None and (row.status, row.error_type) == (Status.CANCELLED, None)
+    assert await queue.receive(0.05) is None, "the message is acknowledged: the job is over"
+
+
+async def test_a_job_that_another_worker_finished_is_not_failed_by_a_worker_that_cannot_run_it(db, queue):
+    job_id = await submit(db, queue, Shout)
+    await queue.enqueue(
+        JobMessage(job_id=job_id, job_name="shout", input=In(text="hi").model_dump(mode="json"))
+    )  # twice
+    with settings(jobs_lookup_timeout=5):
+        cannot = make(db, queue, [], jobs_lookup=Dull(seconds=0.6))  # a worker that has not been given "shout"
+    async with Running(cannot):
+        await asyncio.sleep(0.2)  # it holds one delivery, inside its lookup
+        async with Running(make(db, queue, [Shout])):
+            first = await final(db, job_id)
+        await asyncio.sleep(1.0)
+
+    row = await db.get_job(job_id)
+    assert first.status is Status.SUCCESS
+    assert row is not None and (row.status, row.error_type) == (Status.SUCCESS, None)
+
+
+async def test_a_job_that_another_worker_is_running_is_not_failed_by_a_worker_that_cannot_run_it(db, queue):
+    job_id = await submit(db, queue, Sleepy)
+    await queue.enqueue(
+        JobMessage(job_id=job_id, job_name="sleepy", input=In(text="hi").model_dump(mode="json"))
+    )  # twice
+    with settings(jobs_lookup_timeout=5):
+        cannot = make(db, queue, [], jobs_lookup=Dull(seconds=0.6))
+    async with Running(cannot):  # it takes one message, and is inside its lookup for 0.6 seconds
+        await asyncio.sleep(0.2)
+        async with Running(make(db, queue, [Sleepy])):  # this one takes the other, and runs the job for 1.6 seconds
+            await asyncio.sleep(0.9)  # the first one's lookup is over, and it wanted to fail the job
+            during = await db.get_job(job_id)
+            row = await final(db, job_id)
+
+    assert during is not None and during.status is Status.RUNNING, "the job was failed under its worker"
+    assert (row.status, row.error_type) == (Status.SUCCESS, None)
+
+
+async def test_a_job_without_an_input_hash_is_failed_when_it_is_still_init_and_not_when_it_is_cancelled(db, queue):
+    plain = await db.create_job("other", job_hash=Shout.job_hash())  # made by hand: no input hash
+    cancelled = await db.create_job("other", job_hash=Shout.job_hash())
+    for job_id in (plain, cancelled):
+        await queue.enqueue(JobMessage(job_id=job_id, job_name="other", input={"text": "hi"}))
+    assert await JobClient(db, queue).cancel(cancelled)
+
+    async with Running(make(db, queue, [])):
+        failed = await final(db, plain)
+
+    assert failed.status is Status.FAILED and failed.error_type == "UnknownJob"
+    row = await db.get_job(cancelled)
+    assert row is not None and row.status is Status.CANCELLED
+
+
+async def test_a_takeover_of_a_lost_job_that_cannot_be_run_fails_it_while_this_worker_owns_it(db, queue):
+    job_id = await enqueue(db, queue, "other", Shout.job_hash())
+    assert await db.start_job(job_id, worker_id="lost-worker", lease=0.01)
+    await asyncio.sleep(0.1)  # its lease has ended: its worker is lost
+
+    async with Running(make(db, queue, [])):
+        row = await final(db, job_id)
+
+    assert (row.status, row.error_type) == (Status.FAILED, "UnknownJob")

@@ -135,6 +135,9 @@ A failed child has `status="FAILED"` and its `error_type`, and a cancelled one `
   a worker. The application follows them with the events above. If the user **stops** the response (`run.cancel()`, `runner.cancel(run_id)`, or a
   client that disconnects), the children of that run that are still live are cancelled with it. A turn that **fails** is not a stop: its
   children carry on.
+- **A run that raises because the run log failed** (the `MetadataStore` raised while the run went on) cancels its live children, as a cancel does: the task of a child that
+  runs here (its job ends `CANCELLED`), `cancel_requested` for a child on a worker. A worker gives such a job back, and the next execution would start children of its own, so
+  the ones that are left going would be paid for twice. The run log is what failed, so the cancel may fail too: it is logged, and the run's error is the one that is raised.
 - **A run that is not a chat waits.** When the model would end its run while it has live children, the run waits for the next one to finish, adds
   its result as above, and the model goes on, within `recursion_limit`; so a pipeline agent can start several children and collect them.
   Cancelling the run (its task) cancels its live children.
@@ -215,7 +218,7 @@ No live model call. Fake models, `MemoryQueue`, the dict result store.
 - **The result:** a child that finishes mid-loop is added after the round's tool results and once; a failed and a cancelled child; a model
   that starts several; the message of `runner.background_message`; no orphan tool result in any case.
 - **The lifecycle:** a chat turn that ends with live children leaves them running; stopping the response cancels them; a run that is not a
-  chat waits, goes on with the result, and cancels its children when it is cancelled.
+  chat waits, goes on with the result, and cancels its children when it is cancelled. A run that raises because the run log failed cancels its live children, and an error of the cancel itself does not replace the run's error.
 - **The events and observers:** the two events on a stream and over the adapters; the child's span under the tool call's.
 
 ## The work

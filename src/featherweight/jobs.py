@@ -441,6 +441,34 @@ async def _fail_unfinished(
     await _not_cut_off(write())
 
 
+async def _cancel_unfinished(metadata_store: MetadataStore, job_id: str, worker_id: str) -> None:
+    """Mark `CANCELLED` a job in this process whose task was cancelled before `execute_job` ended it: one that is still `INIT` (never
+    started), or `RUNNING` and started by this call. A job that has ended, or that another worker has, is left alone. It is tried once;
+    it never raises an error of its own."""
+
+    async def write() -> None:
+        try:
+            row = await metadata_store.get_job(job_id)
+            if row is None or row.status in FINAL:
+                return
+            if row.status is Status.INIT:  # it was never started
+                if await metadata_store.cancel_queued_job(job_id):
+                    logger.warning("job_cancelled job_id=%s: it was cancelled before it started", job_id)
+                return
+            if row.worker_id != worker_id:
+                return
+            await metadata_store.set_job_status(
+                job_id, Status.CANCELLED, owner=JobOwner(worker_id=worker_id, executions=row.executions)
+            )
+            logger.warning("job_cancelled job_id=%s: it was cancelled as it started", job_id)
+        except JobLost:
+            logger.info("job_not_cancelled job_id=%s: it has ended, or is another's", job_id)
+        except Exception:
+            logger.exception("job_left_unfinished job_id=%s: it could not be marked CANCELLED", job_id)
+
+    await _not_cut_off(write())
+
+
 async def execute_job(
     runner: AgentRunner,
     job: type[Job],
@@ -697,6 +725,11 @@ async def run_job(
             )
     except JobLost:
         raise  # it is not ours any more: nothing is written to it
+    except asyncio.CancelledError:
+        # `execute_job` ends a job that it ran. A cancel that landed before it (while this call took the job) would leave the job
+        # `RUNNING`, or `INIT`, with nothing that finishes it.
+        await _cancel_unfinished(metadata_store, job_id, worker_id)
+        raise
     except Exception as exc:  # nothing else will finish a job in this process
         await _fail_unfinished(metadata_store, job_id, worker_id, owner, exc)
         raise

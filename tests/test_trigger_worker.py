@@ -342,7 +342,7 @@ def test_the_hash_of_a_message_is_the_hash_that_a_client_makes_of_the_input():
 
 
 @pytest.mark.parametrize("name, status", [("shout", Status.SUCCESS), ("ghost", Status.FAILED)])
-async def test_a_job_without_a_trigger_is_not_checked_and_keeps_no_queued_at(db, name, status):
+async def test_a_job_without_a_trigger_is_not_checked_and_only_a_failure_sets_queued_at(db, name, status):
     queue = Counted()
     job_id = await db.create_job("shout", job_hash=Shout.job_hash(), input_hash=json_input_hash({"text": "another"}))
     await queue.enqueue(message(job_id, "new", name))
@@ -350,7 +350,9 @@ async def test_a_job_without_a_trigger_is_not_checked_and_keeps_no_queued_at(db,
     await handle(queue, 1, worker(db, queue))
 
     row = await row_of(db, job_id)
-    assert (row.status, row.queued_at) == (status, None)
+    assert row.status is status
+    # a message that arrived proves that the job was queued: the step that fails it sets `queued_at`, and starting it does not
+    assert (row.queued_at is not None) is (status is Status.FAILED)
 
 
 # cancelled while it waited
