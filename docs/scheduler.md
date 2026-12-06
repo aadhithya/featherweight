@@ -5,7 +5,7 @@
 It is for [jobs on a queue](submitted-jobs.md), and nothing else in featherweight needs it. The [spec](specs/scheduler.md) says what it does and why.
 
 ```
-pip install 'featherweight[scheduler]'    # cron expressions; PostgresScheduleStore needs the postgres extra too
+pip install 'featherweight[scheduler]'    # cron expressions and time zone data; PostgresScheduleStore needs the postgres extra too
 ```
 
 - [A first schedule](#a-first-schedule)
@@ -64,6 +64,7 @@ save or read schedules share the schedule store.
 ## Saving and managing schedules
 
 `SqliteScheduleStore(path, jobs=...)` is for local work, `PostgresScheduleStore(dsn, jobs=...)` for deployment. Each has tables of its own; it may use the file or the schema of the run log, or another.
+The Postgres store keeps a connection pool of its own, of `pool_size=` connections at most (else `FTW_PG_POOL_SIZE`, else 5), as `PostgresMetadataStore` does.
 
 ```python
 await store.save("weekly-report", report, Report(team="ops"), cron="0 9 * * 1", timezone="Europe/Berlin")
@@ -76,6 +77,9 @@ rows = await store.list()  # ScheduleRow: the job's name, the input as JSON, nex
 row = await store.get("weekly-report")  # None if there is no such schedule
 ```
 
+**A row that cannot be read** (written by a newer featherweight, or edited by hand): `list` leaves it out and logs `schedule_unreadable`, `get` and `resume` raise a `ValueError` that names it,
+and `save` replaces it.
+
 | `save` | |
 |---|---|
 | `schedule_id`, `job`, `input` | The id is yours (1 to 512 bytes). The job is a `Job` class, a `@job` function or a plain agent class, with an instance of its input model |
@@ -85,6 +89,8 @@ row = await store.get("weekly-report")  # None if there is no such schedule
 | `identity` | [Who the job is for](#who-a-schedule-is-for) |
 | `skip_if_running` | `True` by default: [nothing is queued while the last job has not ended](#when-a-run-is-due) |
 | `max_late` | `None` by default, or how late a run may still start: 5 minutes at least |
+
+The input must load again from what is stored, so a required field marked `exclude=True` is refused at `save` (it needs a default).
 
 **Cron or an interval.** Cron says times of the day, week and month. It cannot say "every 2 days" (`*/2` as the day starts over each month): use `Every`, which takes exactly one of `days`, `hours` or `minutes`.
 
@@ -151,7 +157,8 @@ worker = JobWorker(metadata_store, queue, runner, jobs=[triage_mail], identity_t
 - **featherweight knows no users.** Who may create, see or delete a schedule is your application's check.
 
 **Jobs that are not declared in code** work as on a worker: `jobs_lookup=` on the store is asked for a name that `jobs` does not have, with the job hash `None` (the definition as it is now)
-([jobs that are not declared in code](submitted-jobs.md#jobs-that-are-not-declared-in-code)).
+([jobs that are not declared in code](submitted-jobs.md#jobs-that-are-not-declared-in-code)). The store asks at most 8 at a time, once for each job name and identity, and keeps the answer for
+60 seconds (so a definition that you changed shows within a minute); a lookup that times out is not asked again for the same 60 seconds.
 
 ## What is kept
 
@@ -167,7 +174,11 @@ Nothing here stops the scheduler. Its log lines hold ids and names only:
 | `schedule_triggered` | A job was queued |
 | `schedule_skipped` | The last job has not ended. If this repeats, look for a [stuck job](submitted-jobs.md#stuck-jobs): it holds its schedule |
 | `schedule_late` | Later than `max_late` |
-| `schedule_broken` | It cannot run as it is: a job that nothing knows, or an input or an identity that no longer fits. It is moved to its next time and works again once fixed. A row whose timing cannot be read is paused |
+| `schedule_broken` | It cannot run as it is: a job that nothing knows, or an input or an identity that no longer fits. It is moved to its next time and works again once fixed. A run that `trigger` rejects with a `TypeError` or `ValueError` is tried at the next three looks, and then skipped the same way |
+| `schedule_paused` | A row that cannot be read, or whose cron expression or interval is not valid, has no next time, so it is paused. `resume` it once it is fixed |
+| `schedule_zone_unavailable` | The process cannot load the schedule's time zone (no time zone data: `featherweight[scheduler]` brings `tzdata`). It stays due and runs once the data is there |
+| `schedule_unreadable` | `list` left out a row that cannot be read |
+| `schedule_already_triggered` | `trigger` said that this run was made before: a retry after a crash, or two stores with one schedule id and one run log |
 | `schedule_not_queued` | The queue, the run log or `jobs_lookup` failed. It stays due and is tried again at the next look |
 | `scheduler_tick_failed` | The schedule store could not be asked |
 

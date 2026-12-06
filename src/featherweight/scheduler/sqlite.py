@@ -102,8 +102,8 @@ class SqliteScheduleStore(StoredScheduleStore):
     async def _transaction(self) -> AsyncGenerator[aiosqlite.Connection]:
         """A write transaction that holds the file's write lock from its first statement."""
         async with self._lock:
-            await self._open.execute("BEGIN IMMEDIATE")
-            try:
+            try:  # `BEGIN` is inside: a cancel that lands while it waits for the lock must not leave a transaction open
+                await self._open.execute("BEGIN IMMEDIATE")
                 yield self._open
                 await self._open.execute("COMMIT")
             except BaseException:
@@ -164,11 +164,11 @@ class SqliteScheduleStore(StoredScheduleStore):
             parameters += [after["next_due"], after["id"]]
         return await self._fetch(sql + " ORDER BY next_due, id LIMIT ?", [*parameters, limit])
 
-    async def _modify(self, schedule_id: str, change: Change) -> None:
+    async def _modify(self, schedule_id: str, change: Change, *, replace_unreadable: bool = False) -> None:
         async with self._transaction() as conn:
             async with conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)) as cur:
                 found = await cur.fetchone()
-            row = change(self._decode(dict(found)) if found is not None else None)
+            row = change(self._existing(dict(found) if found is not None else None, replace_unreadable))
             if row is None:
                 return
             values = (

@@ -139,7 +139,8 @@ It is its own object and not part of the worker, so each is run as many times as
 `FTW_SCHEDULER_INTERVAL` seconds, 60 by default ([configuration](configuration.md)). A cron expression's smallest step is a minute, and
 [reliability comes before speed](submitted-jobs.md#decisions): a run due at 9:00 may start at 9:03.
 
-A tick takes the due schedules in batches. It asks for the next batch at once only if every schedule of a full batch was moved on.
+A tick takes the due schedules in batches. It asks for the next batch at once only if every schedule of a full batch was moved on: a schedule
+that another scheduler moved meanwhile (`advance` returns `False`) counts as moved on, so that several schedulers do not each stop after one batch.
 For each schedule:
 
 1. **The run that is due** is the latest time of the schedule that is not before `next_due` and not after now. Earlier ones that
@@ -159,10 +160,14 @@ A run that is not triggered (2 and 3) is not made up later: the schedule goes on
 | What | The schedule |
 |---|---|
 | `due` raises | Nothing happens in this tick. `run` logs it and goes on |
-| `trigger` raises `TypeError` or `ValueError` (the input or the identity does not fit) | It is broken: logged and moved on, as nothing would change by trying again |
-| `trigger` raises anything else (the queue or the run log is away) | It stays due, and is tried again at the next tick |
+| `trigger` raises `TypeError` or `ValueError` (the input or the identity does not fit, or a queue or run log of your own raises one for a fault of its own) | It stays due, and is tried again at the next tick. After the **third** failure of one run it is skipped: logged as `schedule_broken`, and the schedule moves to its next time (it is not paused) |
+| `trigger` raises anything else (the queue or the run log is away) | It stays due, and is tried again at the next tick, for as long as the run is the latest |
 | The process dies after `trigger` and before `advance` | The next tick triggers the same run, gets `JobAlreadyExists` and advances |
 | `advance` returns `False` | Nothing more: someone else changed it |
+
+The three tries are counted in the scheduler's memory, for each schedule and `next_due`: a restart starts the count again, and each scheduler counts its own. There
+is no separate check of the input before the call: a schedule whose input does not fit is rejected by `trigger` before anything is written or sent, so trying it
+three times costs nothing.
 
 `run` does not end because of one of these, as [the worker](submitted-jobs.md#the-worker) does not.
 
@@ -176,7 +181,7 @@ A run that is not triggered (2 and 3) is not made up later: the schedule goes on
 - `next_due` and `scheduled_for` are UTC. A cron expression, and the time of day of an interval in days, are read in the schedule's time zone.
 - `next_run(timing, timezone, after, *, start_at=None) -> datetime` is public: `timing` is a cron expression or an `Every`, and the answer is the
   first of its times after `after`. An `Every` needs `start_at`, and a `start_at` that is after `after` is itself the answer. It raises `ValueError`
-  for an expression, a time zone or a combination that is not valid.
+  for an expression, a time zone or a combination that is not valid, and for a timing that is neither a string nor an `Every`.
 - **The library is [`cronsim`](https://github.com/cuu508/cronsim),** and we take its behaviour at clock changes, which is that of Debian's
   cron. Checked with 2.9 on `Europe/Berlin`:
 
@@ -194,13 +199,21 @@ the first time). The next days are counted from `start_at`, so the move does not
 ## Our two stores
 
 `SqliteScheduleStore(path, *, jobs=(), jobs_lookup=None, identity_type=None)` is for local development.
-`PostgresScheduleStore(dsn, schema="featherweight", *, jobs=(), jobs_lookup=None, identity_type=None)` is for deployment. Each has its
+`PostgresScheduleStore(dsn, schema="featherweight", pool_size=None, *, jobs=(), jobs_lookup=None, identity_type=None)` is for deployment. Each has its
 own tables and its own migrations, and does not need to be in the same file or database as the run log.
 
 They keep text, so they find the job themselves, **as the worker does**: `jobs` by name first, then `jobs_lookup(name, None, identity)`
 for any other, with the same checks and the same timeout (`FTW_JOBS_LOOKUP_TIMEOUT`). `None` as the job hash asks for the definition as
-it is now. `identity_type` rebuilds the identity, as for the worker. The Postgres store keeps a pool of at most `FTW_PG_POOL_SIZE`
-connections ([configuration](configuration.md)).
+it is now. `identity_type` rebuilds the identity, as for the worker. The Postgres store keeps a pool of its own, of at most `pool_size`
+connections (else `FTW_PG_POOL_SIZE`, else 5: [configuration](configuration.md)), as `PostgresMetadataStore` does. A process that uses both can hold up to twice that.
+
+**A write that is cancelled never leaves the sqlite store inside a transaction.** One that is cancelled while it waits for another process's write lock
+ends when that wait ends (30 seconds at most), because the connection has to be given back clean.
+
+**Lookups are bounded.** A `due` call runs at most 8 lookups at once, and asks once for each job name and identity. The answers of the last 60 seconds are kept (256 at most,
+by job name **and** identity, since a lookup may decide by the identity), so a definition that was changed can take up to a minute to show. A lookup that times out
+is remembered for the same 60 seconds, so that a hanging definition store is not paid for at every tick by every schedule that needs it. A failure is never kept as an
+answer, and a job that the lookup does not know is not kept at all.
 
 They add what the application needs to manage schedules:
 
@@ -212,7 +225,8 @@ They add what the application needs to manage schedules:
 | `get(schedule_id)`, `list()` | The stored rows (`ScheduleRow`: the fields as stored, with `paused`). The job is its name and the input is JSON |
 
 - **`save` is checked** before anything is written: the id, one of `cron` and `every`, the cron expression, the time zone, `start_at` (only with
-  `every`, and with a time zone), `max_late`, and that the input is of the job's input model.
+  `every`, and with a time zone), `max_late`, that the input is of the job's input model, and that it can be loaded again (it is dumped and validated:
+  a required field marked `exclude=True` is refused here, and not at every period).
 - **Without `start_at`,** a new interval schedule first runs one interval after it is saved, and one that is saved again keeps the
   `start_at` it has, so that saving at every start does not push the next run away.
 - **Saving an id again** replaces what was saved. A paused schedule stays paused, and `last_job_id` stays. `next_due` is kept unless the
@@ -222,8 +236,17 @@ They add what the application needs to manage schedules:
 - **Ids are one space.** Two users' schedules with one id are one schedule, so generate ids for schedules that users make.
 
 **A broken row** (a job name that nothing knows, an input or an identity that no longer fits) is left out of `due`, logged
-(`schedule_broken`) and moved to its next time, so it works again once it is fixed. A row whose timing (or any other field of its own) cannot be read has\nno next time: it is paused, and `resume` starts it again once it is fixed. **A lookup that fails or takes too long** is not
-the row's fault: the schedule stays due, is left out of this answer, and never keeps others from being returned.
+(`schedule_broken`) and moved to its next time, so it works again once it is fixed. **A row that cannot be read** at all, or whose timing is not valid (an expression
+or an interval that cannot be worked out), has no next time to move to: it is paused (`schedule_paused`, a line of its own), and `resume` starts it again once it is
+fixed. **A time zone that this process cannot load** is not the row's fault, because `save` checks zones: the schedule stays due, is left out of this answer, and is
+logged (`schedule_zone_unavailable`), so it runs again once the time zone data is there. (`featherweight[scheduler]` brings `tzdata`.) **A lookup that fails or takes too long** is not
+the row's fault either: the schedule stays due, is left out of this answer, and never keeps others from being returned.
+
+**Do not run an older scheduler against schedules that a newer featherweight saved:** it may not understand a row (a new interval unit, for example), and pauses it.
+`resume` starts such a row again.
+
+**Reading a row that cannot be read:** `save` replaces it (what the row had, such as a pause or `last_job_id`, is lost, as it could not be read). `list` leaves it out and
+logs `schedule_unreadable schedule_id= error_type=`. `get` and `resume` raise a `ValueError` that names the schedule.
 
 ## A store of your own
 
@@ -292,8 +315,10 @@ is: in a store of its own, that the application chooses, and can replace.
 ## Logging
 
 Metadata only: `schedule_triggered schedule_id= name= job_id=`, `schedule_skipped schedule_id= job_id=` (the last job has not ended),
-`schedule_late schedule_id= scheduled_for=`, `schedule_broken schedule_id= error_type=`, `schedule_not_queued schedule_id= error_type=` (tried
-again later) and `scheduler_tick_failed error_type=`.
+`schedule_late schedule_id= scheduled_for=`, `schedule_broken schedule_id= error_type=`, `schedule_paused schedule_id= error_type=` (a row with no next time), `schedule_zone_unavailable schedule_id= error_type=` (stays due),
+`schedule_unreadable schedule_id= error_type=` (`list` left it out), `schedule_not_queued schedule_id= error_type=` (tried again later),
+`schedule_already_triggered schedule_id= job_id=` (this run was made before: a retry after a crash, or two stores with one id), `schedule_store_migrated version= name=`
+and `scheduler_tick_failed error_type=`.
 
 ## Known limits
 
@@ -304,6 +329,8 @@ again later) and `scheduler_tick_failed error_type=`.
   never queued, and is found as a stuck job.
 - **Several schedulers at the moment a new time comes due,** after one was missed, can each trigger a different run: the missed one and the
   new one. `skip_if_running` is checked, not locked.
+- **A schedule that always fails** because the queue refuses its message (anything but `TypeError` or `ValueError`) stays due, so it stays at the front of every batch.
+  With 100 of them the schedules behind get no turn until they are fixed.
 - **A schedule that is not due is not looked at,** so a job renamed in code is found out when its schedule next comes due.
 
 ## Decisions
@@ -336,4 +363,5 @@ again later) and `scheduler_tick_failed error_type=`.
 No live model call, and no waiting for the clock: the tests give the scheduler the time. Each rule above has one, among them: two
 schedulers on one store make one job; a death between `trigger` and `advance`; a queue that fails and recovers; skip, `max_late` and a
 single catch-up run; both clock changes, with the repeated hour asked from inside, for cron and for an interval in days; an interval in hours across them; a late run that moves no later one; saving again without `start_at`; a broken row beside good ones; both stores pass the
-kit, the Postgres one on a real server.
+kit, the Postgres one on a real server; a cancelled write on the sqlite store at every step; three tries and then a skip; several schedulers over more than
+one batch; a row that cannot be read; a time zone that cannot be loaded; lookups at most 8 at once, kept for 60 seconds by name and identity, and a timeout remembered.

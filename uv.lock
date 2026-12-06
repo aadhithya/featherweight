@@ -612,6 +612,7 @@ all = [
     { name = "opentelemetry-api" },
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
+    { name = "tzdata" },
 ]
 anthropic = [
     { name = "langchain-anthropic" },
@@ -631,6 +632,7 @@ postgres = [
 ]
 scheduler = [
     { name = "cronsim" },
+    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -651,6 +653,7 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "ruff" },
     { name = "ty" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 docs = [
@@ -677,6 +680,7 @@ requires-dist = [
     { name = "psycopg-pool", marker = "extra == 'postgres'", specifier = ">=3.3.2" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pyyaml" },
+    { name = "tzdata", marker = "extra == 'scheduler'", specifier = ">=2024.1" },
 ]
 provides-extras = ["mcp", "anthropic", "openai", "postgres", "otel", "scheduler", "all"]
 
@@ -698,6 +702,7 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "ruff", specifier = ">=0.17.5" },
     { name = "ty", specifier = ">=0.0.105" },
+    { name = "tzdata", specifier = ">=2024.1" },
     { name = "uvicorn", specifier = ">=0.54.0" },
 ]
 docs = [

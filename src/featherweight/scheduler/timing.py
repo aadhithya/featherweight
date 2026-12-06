@@ -96,10 +96,12 @@ def _next_interval(every: Every, zone: ZoneInfo, after: datetime, start_at: date
 def next_run(timing: str | Every, timezone: str, after: datetime, *, start_at: datetime | None = None) -> datetime:
     """The first time of a schedule after `after`, in UTC. `timing` is a cron expression of five fields, read in `timezone`, or
     an `Every`, which needs `start_at`, the time its intervals are counted from (a `start_at` after `after` is itself the
-    answer). `ValueError` for an expression, a time zone or a combination that is not valid. Needs the `scheduler` extra for
+    answer). `ValueError` for an expression, a time zone or a combination that is not valid, and for a timing that is neither. Needs the `scheduler` extra for
     cron."""
     zone = zone_of(timezone)
     after = _aware(after, "after")
+    if not isinstance(timing, Every | str):
+        raise ValueError(f"a timing is a cron expression or an Every, not {type(timing).__name__}")
     try:
         if isinstance(timing, Every):
             if start_at is None:

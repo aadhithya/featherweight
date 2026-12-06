@@ -49,14 +49,15 @@ SELECT = f"SELECT {', '.join(COLUMNS)} FROM schedules"
 
 
 class PostgresScheduleStore(StoredScheduleStore):
-    """`PostgresScheduleStore(dsn, schema="featherweight", jobs=(), jobs_lookup=None, identity_type=None)`. It has tables and
-    migrations of its own, and may share a schema with the run log. It keeps the input and the identity of every schedule. Its
-    pool holds `FTW_PG_POOL_SIZE` connections at most (5)."""
+    """`PostgresScheduleStore(dsn, schema="featherweight", pool_size=None, *, jobs=(), jobs_lookup=None, identity_type=None)`. It has
+    tables and migrations of its own, and may share a schema with the run log. It keeps the input and the identity of every schedule.
+    Its pool holds `pool_size` connections at most (else `FTW_PG_POOL_SIZE`, else 5), as the pool of `PostgresMetadataStore` does."""
 
     def __init__(
         self,
         dsn: str,
         schema: str = "featherweight",
+        pool_size: int | None = None,
         *,
         jobs: Sequence[type[Job] | type[AgentBase]] = (),
         jobs_lookup: JobsLookup | None = None,
@@ -69,7 +70,7 @@ class PostgresScheduleStore(StoredScheduleStore):
             )
         self.dsn = dsn
         self.schema = schema
-        self.pool_size = int(config.PG_POOL_SIZE.read() or 0)  # FTW_PG_POOL_SIZE
+        self.pool_size = int(config.PG_POOL_SIZE.read(pool_size) or 0)  # FTW_PG_POOL_SIZE
         self._pool: Any = None
 
     async def connect(self) -> None:
@@ -166,14 +167,14 @@ class PostgresScheduleStore(StoredScheduleStore):
             parameters += [after["next_due"], after["id"]]
         return await self._fetch(sql + " ORDER BY next_due, id LIMIT %s", [*parameters, limit])
 
-    async def _modify(self, schedule_id: str, change: Change) -> None:
+    async def _modify(self, schedule_id: str, change: Change, *, replace_unreadable: bool = False) -> None:
         wrap = require("psycopg.types.json", "postgres").Json
         async with self._connection() as conn, conn.transaction():
             # also for an id that has no row yet, which `FOR UPDATE` cannot lock
             await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"schedule:{schedule_id}",))
             cur = await conn.execute(f"{SELECT} WHERE id = %s FOR UPDATE", (schedule_id,))
             found = await cur.fetchone()
-            row = change(self._decode(found) if found is not None else None)
+            row = change(self._existing(found, replace_unreadable))
             if row is None:
                 return
             values = (

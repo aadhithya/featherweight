@@ -193,3 +193,19 @@ def test_the_latest_run_is_the_first_one_when_none_is_later():
     first = utc(2027, 1, 1, 8)
     assert latest_run("0 8 * * *", "UTC", first, first) == first
     assert latest_run("0 8 * * *", "UTC", first, first + timedelta(hours=23)) == first
+
+
+@pytest.mark.parametrize("timing", [None, 5, b"0 8 * * *", ["0 8 * * *"]])
+def test_next_run_raises_value_error_for_a_timing_that_is_neither_a_string_nor_an_every(timing):
+    with pytest.raises(ValueError, match="cron expression or an Every"):
+        next_run(timing, "UTC", datetime(2026, 1, 1, tzinfo=UTC))
+
+
+def test_the_scheduler_extra_brings_the_time_zone_data():
+    import tomllib
+    from pathlib import Path
+
+    extras = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())["project"][
+        "optional-dependencies"
+    ]
+    assert any(requirement.startswith("tzdata") for requirement in extras["scheduler"])

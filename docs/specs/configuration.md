@@ -50,7 +50,7 @@ A setting that applies to a whole deployment is set where a deployment is config
 | `FTW_JOBS_LOOKUP_TIMEOUT` | 15 s | none | How long `jobs_lookup` may take ([submitted jobs](submitted-jobs.md#jobs-that-are-not-declared-in-code)) |
 | `FTW_SKILL_READ_TIMEOUT` | 15 s | none | How long a skill's `aread` may take ([skills](skills.md#reading-a-skill-from-somewhere-else)) |
 | `FTW_SCHEDULER_INTERVAL` | 60 s | none | How long `Scheduler.run` waits between two ticks ([scheduler](scheduler.md#the-scheduler)) |
-| `FTW_PG_POOL_SIZE` | 5 | `PostgresMetadataStore(pool_size=)` | Most connections of a `PostgresMetadataStore`'s pool ([persistence](persistence.md#the-connection-pool)), and of a `PostgresScheduleStore`'s ([scheduler](scheduler.md#our-two-stores)) |
+| `FTW_PG_POOL_SIZE` | 5 | `PostgresMetadataStore(pool_size=)`, `PostgresScheduleStore(pool_size=)` | Most connections of a `PostgresMetadataStore`'s pool ([persistence](persistence.md#the-connection-pool)), and of a `PostgresScheduleStore`'s ([scheduler](scheduler.md#our-two-stores)) |
 | `FTW_DB_PATH` | `featherweight.db` | the path given to `SqliteMetadataStore` | The sqlite file |
 | `FTW_LOG_LEVEL` | `INFO` | the level given to `setup_logging()` | The log level |
 
