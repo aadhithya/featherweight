@@ -255,10 +255,20 @@ it. There is then one record for each schedule: nothing in featherweight can be 
 user is known to featherweight. It finds the job and builds the input and the identity however it likes. It sets `next_due` with `next_run`
 when it creates a schedule, changes its timing or resumes it. For an interval it keeps `start_at`, and sets one when it creates the schedule.
 
-`featherweight.testing.check_schedule_store(make_store, break_schedule=None)` is the conformance kit. `make_store(schedules)` is the user's
-function (it may be async) that returns a fresh, open store holding these `DueSchedule`s, which the kit closes. All have one job and no identity. It checks the order and the limit of `due`, that a schedule comes back with
-every field it was given (so a store keeps all of them), that `advance` is conditional and atomic when calls are made together, and, with `break_schedule(store, schedule_id)` (the user's function that spoils one stored row),
-that a broken row hides no other.
+`featherweight.testing.check_schedule_store(make_store, samples, *, pause, break_schedule)` is the conformance kit. **You give it examples of your own schedules, and what a
+sample holds must come back**, so the kit puts no limit on how your table looks.
+
+- **`samples`** are at least four `DueSchedule`s with different ids, as your application would have them: its jobs, inputs, identity type, timing and limits. The kit makes no job, input or
+  identity of its own. It sets only `next_due` (whole seconds: a store may keep times to the second) and `last_job_id`, which `due` and `advance` are about. A table with no `max_late`
+  column, one that only knows cron, or one with integer ids has samples that fit it. Give samples that differ in everything that your application lets differ (two users, an interval in hours and
+  one in days, a limit and none): **the kit checks only what the samples show.**
+- **`make_store(schedules)`** is your function (it may be async): it returns a fresh, **open** store that holds exactly these `DueSchedule`s, none of them paused. The kit closes it.
+- **`pause(store, schedule_id)`** pauses one stored schedule, and **`break_schedule(store, schedule_id)`** spoils one stored row (a job name that nothing knows, say). Both are keyword
+  arguments with no default, and either may be `None` for a store that cannot do it, so that skipping a check is deliberate.
+
+It checks: the order and the limit of `due`, and that `next_due` equal to now is due; every field of every sample comes back, the identity included; `advance` is conditional and
+atomic when calls are made together, `None` leaves `last_job_id`, it is `False` for an id that the store does not have, and it moves only the schedule with that id when two have one
+`next_due`; a paused schedule is not due and takes no place in `limit`; and two broken rows at the front hide no other. It does not check what happens between processes.
 
 ## Other schedulers
 
@@ -363,5 +373,6 @@ and `scheduler_tick_failed error_type=`.
 No live model call, and no waiting for the clock: the tests give the scheduler the time. Each rule above has one, among them: two
 schedulers on one store make one job; a death between `trigger` and `advance`; a queue that fails and recovers; skip, `max_late` and a
 single catch-up run; both clock changes, with the repeated hour asked from inside, for cron and for an interval in days; an interval in hours across them; a late run that moves no later one; saving again without `start_at`; a broken row beside good ones; both stores pass the
-kit, the Postgres one on a real server; a cancelled write on the sqlite store at every step; three tries and then a skip; several schedulers over more than
+kit, the Postgres one on a real server, and so do a table of one's own with integer ids and fixed limits, and the recipe's; the kit finds a store that ignores pause, moves by time and
+not by id, drops or swaps an identity, changes an interval's unit, or leaves broken rows at the front; a cancelled write on the sqlite store at every step; three tries and then a skip; several schedulers over more than
 one batch; a row that cannot be read; a time zone that cannot be loaded; lookups at most 8 at once, kept for 60 seconds by name and identity, and a timeout remembered.

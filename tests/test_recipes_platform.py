@@ -6,7 +6,7 @@ import base64
 import inspect
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -700,6 +700,33 @@ async def test_the_recipes_own_schedule_store_passes_the_kit_and_the_kit_would_c
     ns["DigestSchedules"].set_aside = hides
     with pytest.raises(AssertionError, match="must not make due fail"):
         await ns["test_my_schedules"]()
+
+
+async def test_the_recipes_table_refuses_a_row_with_neither_timing_nor_both_and_a_row_it_cannot_read_is_paused():
+    import aiosqlite
+
+    program, kit = blocks("a-schedule-store-over-your-own-table.md")
+    ns: dict[str, Any] = {}
+    await run_block(program, ns)
+    async with aiosqlite.connect(":memory:") as db:
+        await db.execute(ns["TABLE"])
+        insert = (
+            "INSERT INTO digests (id, title, job, input, cron, every, start_at, timezone, next_due) "
+            "VALUES (?, 't', 'write_digest', '{}', ?, ?, ?, 'UTC', '2020-01-01T08:00:00+00:00')"
+        )
+        for cron, every in ((None, None), ("0 8 * * *", '{"days": 1}')):
+            with pytest.raises(aiosqlite.IntegrityError):
+                await db.execute(insert, ("x", cron, every, None))
+        await db.execute(insert, ("good", "0 8 * * *", None, None))
+        await db.execute(insert, ("bad", None, '{"days": 1}', "not a time"))  # a start_at that cannot be read
+        await db.commit()
+        store = ns["DigestSchedules"](db, {"write_digest": ns["write_digest"]})
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM digests WHERE id = 'bad'") as cursor:
+            bad = await cursor.fetchone()
+        await store.set_aside(bad, datetime(2026, 1, 1, tzinfo=UTC))
+        async with db.execute("SELECT id, paused FROM digests ORDER BY id") as cursor:
+            assert [(row["id"], row["paused"]) for row in await cursor.fetchall()] == [("bad", 1), ("good", 0)]
 
 
 # another clock for your schedules

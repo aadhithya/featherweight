@@ -756,14 +756,49 @@ def test_a_due_schedule_is_checked_when_it_is_made():
 # the conformance kit
 
 
+KIT_AT = datetime(2020, 1, 1, 8, tzinfo=UTC)
+
+
+def kit_sample(schedule_id: str, **changes: Any) -> DueSchedule:
+    values: dict[str, Any] = {
+        "id": schedule_id,
+        "job": Shout,
+        "input": In(text=schedule_id),
+        "timezone": "Europe/London",
+        "cron": "0 8 * * *",
+        "next_due": KIT_AT,
+    }
+    return DueSchedule(**{**values, **changes})
+
+
+def kit_samples() -> list[DueSchedule]:
+    """What an application with two users, an interval in hours, a limit and a time zone of its own would have."""
+    return [
+        kit_sample("a", identity=Teacher(user_id="alice")),
+        kit_sample(
+            "b",
+            identity=Teacher(user_id="bob"),
+            cron=None,
+            every=Every(hours=2),
+            start_at=KIT_AT,
+            skip_if_running=False,
+        ),
+        kit_sample("c", identity=Teacher(user_id="alice"), max_late=timedelta(minutes=30)),
+        kit_sample("d", cron="30 9 * * 1", timezone="Asia/Kolkata"),
+    ]
+
+
 async def our_store(stores: Stores, schedules: list[DueSchedule]) -> Any:
-    store = await stores(jobs=tuple({s.job for s in schedules}))
+    store = await stores(jobs=tuple({s.job for s in schedules}), identity_type=Teacher | None)
     await stores.sql("DELETE FROM schedules")
     for item in schedules:
+        data, kind = store._identity.dump(item.identity)
         row = ScheduleRow(
             id=item.id,
             job=item.job.name,
             input=item.input.model_dump(mode="json"),
+            identity=data,
+            identity_kind=kind,
             cron=item.cron,
             every=item.every,
             start_at=item.start_at,
@@ -781,7 +816,12 @@ async def test_our_stores_pass_the_kit(stores):
     async def break_schedule(store: Any, schedule_id: str) -> None:
         await stores.sql(f"UPDATE schedules SET job = 'gone' WHERE id = '{schedule_id}'")
 
-    await check_schedule_store(lambda schedules: our_store(stores, schedules), break_schedule)
+    await check_schedule_store(
+        lambda schedules: our_store(stores, schedules),
+        kit_samples(),
+        pause=lambda store, schedule_id: store.pause(schedule_id),
+        break_schedule=break_schedule,
+    )
 
 
 class MemorySchedules(ScheduleStore):
@@ -790,24 +830,46 @@ class MemorySchedules(ScheduleStore):
     def __init__(self, schedules: list[DueSchedule], fault: str = ""):
         self.rows = {item.id: item for item in schedules}
         self.broken: set[str] = set()
+        self.paused: set[str] = set()
         self.fault = fault
 
     async def due(self, now: datetime, limit: int) -> list[DueSchedule]:
         if self.broken and self.fault == "raises":
             raise ValueError("a broken row")
-        left_out = set() if self.fault == "hides" else self.broken
+        left_out = set() if self.fault in ("hides", "stays at front") else self.broken
         found = sorted(
-            (s for s in self.rows.values() if s.id not in left_out and (s.next_due <= now or self.fault == "future")),
+            (
+                s
+                for s in self.rows.values()
+                if s.id not in left_out
+                and (s.id not in self.paused or self.fault == "ignores pause")
+                and (s.next_due <= now or self.fault == "future")
+            ),
             key=lambda s: s.next_due,
             reverse=self.fault == "order",
-        )[:limit]
+        )
+        if self.fault == "stays at front":  # reads one row more than it was asked for, and filters after
+            found = [s for s in found[: limit + 1] if s.id not in self.broken]
+        found = found[:limit]
         if self.fault == "hides":  # cuts at the limit first, and leaves the broken one out afterwards
             found = [s for s in found if s.id not in self.broken]
         if self.fault == "forgets":
             found = [s.model_copy(update={"max_late": None}) for s in found]
+        if self.fault == "drops identity":
+            found = [s.model_copy(update={"identity": None}) for s in found]
+        if self.fault == "wrong identity":
+            found = [s.model_copy(update={"identity": Teacher(user_id="alice") if s.identity else None}) for s in found]
+        if self.fault == "unit lost":
+            found = [
+                s.model_copy(update={"every": Every(days=s.every.hours)}) if s.every and s.every.hours else s
+                for s in found
+            ]
         return found
 
     async def advance(self, schedule_id: str, expected: datetime, next_due: datetime, job_id: str | None) -> bool:
+        if self.fault == "advance ignores id":  # finds the row by its time
+            hit = [row for row in self.rows.values() if row.next_due == expected]
+            schedule_id = hit[0].id if hit else schedule_id
         row = self.rows.get(schedule_id)
         if row is None or (row.next_due != expected and self.fault != "unconditional"):
             return False
@@ -824,17 +886,162 @@ def spoil(store: MemorySchedules, schedule_id: str) -> None:
     store.broken.add(schedule_id)
 
 
+def stop(store: MemorySchedules, schedule_id: str) -> None:
+    store.paused.add(schedule_id)
+
+
 async def test_a_store_of_ones_own_passes_the_kit():
-    await check_schedule_store(MemorySchedules, spoil)
-    await check_schedule_store(MemorySchedules)
+    await check_schedule_store(MemorySchedules, kit_samples(), pause=stop, break_schedule=spoil)
+    await check_schedule_store(MemorySchedules, kit_samples(), pause=None, break_schedule=None)
 
 
 @pytest.mark.parametrize(
-    "fault", ["order", "future", "forgets", "unconditional", "not atomic", "clears", "raises", "hides"]
+    "fault",
+    [
+        "order",
+        "future",
+        "forgets",
+        "unconditional",
+        "not atomic",
+        "clears",
+        "raises",
+        "hides",
+        "ignores pause",
+        "advance ignores id",
+        "drops identity",
+        "wrong identity",
+        "unit lost",
+        "stays at front",
+    ],
 )
 async def test_the_kit_finds_a_broken_rule(fault):
     with pytest.raises(AssertionError):
-        await check_schedule_store(lambda schedules: MemorySchedules(schedules, fault), spoil)
+        await check_schedule_store(
+            lambda schedules: MemorySchedules(schedules, fault), kit_samples(), pause=stop, break_schedule=spoil
+        )
+
+
+async def test_the_kit_checks_only_what_the_samples_show():
+    plain = [kit_sample(name, next_due=KIT_AT) for name in "abcd"]  # no identity, no interval, no limit
+    for fault in ("drops identity", "unit lost", "forgets"):
+        await check_schedule_store(
+            lambda schedules, fault=fault: MemorySchedules(schedules, fault), plain, pause=stop, break_schedule=spoil
+        )
+
+
+async def test_the_kit_names_what_came_back_different():
+    with pytest.raises(AssertionError, match="a different identity"):
+        await check_schedule_store(
+            lambda schedules: MemorySchedules(schedules, "drops identity"),
+            kit_samples(),
+            pause=stop,
+            break_schedule=spoil,
+        )
+
+
+async def test_the_kit_skips_a_check_only_when_it_is_told_to():
+    with pytest.raises(AssertionError, match="paused"):
+        await check_schedule_store(
+            lambda schedules: MemorySchedules(schedules, "ignores pause"),
+            kit_samples(),
+            pause=stop,
+            break_schedule=None,
+        )
+    await check_schedule_store(  # a store that cannot pause says so
+        lambda schedules: MemorySchedules(schedules, "ignores pause"), kit_samples(), pause=None, break_schedule=spoil
+    )
+    with pytest.raises(TypeError):
+        await check_schedule_store(MemorySchedules, kit_samples())  # ty: ignore[missing-argument]
+
+
+@pytest.mark.parametrize("samples", [kit_samples()[:3], [kit_sample("a")] * 4])
+async def test_the_kit_needs_four_samples_with_different_ids(samples):
+    with pytest.raises(ValueError, match="at least four samples"):
+        await check_schedule_store(MemorySchedules, samples, pause=None, break_schedule=None)
+
+
+class Narrow(ScheduleStore):
+    """A table of an application: integer ids, whole seconds, and no column for the job, the timing or any limit: those are fixed in
+    its code."""
+
+    def __init__(self, db: aiosqlite.Connection):
+        self.db = db
+
+    async def due(self, now: datetime, limit: int) -> list[DueSchedule]:
+        sql = "SELECT id, owner, topic, next_due, last_job FROM t WHERE off = 0 AND next_due <= ? ORDER BY next_due"
+        async with self.db.execute(sql, (int(now.timestamp()),)) as cursor:
+            rows = await cursor.fetchall()
+        found = [
+            kit_sample(
+                str(row[0]),
+                input=In(text=row[2]),
+                identity=Teacher(user_id=row[1]),
+                timezone="UTC",
+                next_due=datetime.fromtimestamp(row[3], UTC),
+                last_job_id=row[4],
+            )
+            for row in rows
+            if row[2] is not None  # a row that was spoiled is left out
+        ]
+        return found[:limit]
+
+    async def advance(self, schedule_id: str, expected: datetime, next_due: datetime, job_id: str | None) -> bool:
+        cursor = await self.db.execute(
+            "UPDATE t SET next_due = ?, last_job = COALESCE(?, last_job) WHERE id = ? AND next_due = ?",
+            (int(next_due.timestamp()), job_id, int(schedule_id), int(expected.timestamp())),
+        )
+        await self.db.commit()
+        return cursor.rowcount == 1
+
+    async def close(self) -> None:
+        await self.db.close()
+
+
+async def narrow_store(schedules: list[DueSchedule]) -> Narrow:
+    db = await aiosqlite.connect(":memory:")
+    await db.execute(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, owner TEXT, topic TEXT, next_due INTEGER, off INTEGER DEFAULT 0, last_job TEXT)"
+    )
+    for item in schedules:
+        await db.execute(
+            "INSERT INTO t (id, owner, topic, next_due, last_job) VALUES (?, ?, ?, ?, ?)",
+            (int(item.id), item.identity.user_id, item.input.text, int(item.next_due.timestamp()), item.last_job_id),
+        )
+    await db.commit()
+    return Narrow(db)
+
+
+async def test_the_scheduler_works_with_a_store_that_keeps_times_to_the_second(client, queue):
+    due = KIT_AT + timedelta(microseconds=123456)  # the table drops the fraction
+    store = await narrow_store([kit_sample("1", timezone="UTC", identity=Teacher(user_id="u"), next_due=due)])
+    try:
+        scheduler = Scheduler(store, client)
+        await scheduler.tick(now=KIT_AT + HOUR)
+        assert len(queue.sent) == 1 and queue.sent[0].identity == {"user_id": "u"}
+        await scheduler.tick(now=KIT_AT + HOUR)
+        assert len(queue.sent) == 1, "it moved on: the same run is not made twice"
+        assert [item.next_due for item in await store.due(KIT_AT + 2 * DAY, 10)] == [KIT_AT + DAY]
+    finally:
+        await store.close()
+
+
+async def test_a_table_with_integer_ids_and_fixed_limits_passes_the_kit():
+    make = narrow_store
+
+    async def sql(store: Narrow, statement: str, schedule_id: str) -> None:
+        await store.db.execute(statement, (int(schedule_id),))
+        await store.db.commit()
+
+    samples = [
+        kit_sample(str(n + 1), timezone="UTC", input=In(text=f"t{n}"), identity=Teacher(user_id=user))
+        for n, user in enumerate(["alice", "bob", "alice", "carol"])
+    ]
+    await check_schedule_store(
+        make,
+        samples,
+        pause=lambda store, schedule_id: sql(store, "UPDATE t SET off = 1 WHERE id = ?", schedule_id),
+        break_schedule=lambda store, schedule_id: sql(store, "UPDATE t SET topic = NULL WHERE id = ?", schedule_id),
+    )
 
 
 # the audit of the scheduler: what each fix says

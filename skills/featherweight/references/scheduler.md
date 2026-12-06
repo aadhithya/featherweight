@@ -192,10 +192,14 @@ If your application already has a table of what each user asked for, make that t
 columns, your users and your rules, and featherweight is given only what is due.
 
 ```python
-await testing.check_schedule_store(make_store, break_schedule)
+await testing.check_schedule_store(make_store, samples, pause=pause, break_schedule=break_schedule)
 ```
 
-The kit checks your class. A whole one, over a table with users: [a schedule store over your own table](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/a-schedule-store-over-your-own-table.md).
+The kit checks your class, and **you give it examples of your own schedules**: at least four `DueSchedule`s with different ids, as your application has them (its jobs, users, timing and limits). What an example holds must
+come back, so the kit asks nothing of how your table looks: no `max_late` column, only cron, or integer ids are all fine, because your examples fit your table. The kit sets only `next_due` and `last_job_id`. It checks
+`due` (order, limit, every field including the identity), that `advance` is conditional and atomic and moves only the schedule it is given, that a paused schedule is not due, and that broken rows hide no other.
+Give examples that differ in everything your application lets differ (two users, an interval in hours and one in days): **it checks only what they show.** `pause` and `break_schedule` have no default; pass `None`
+for one that your table cannot do. A whole one, over a table with users: [a schedule store over your own table](https://github.com/aadhithya/featherweight/blob/main/docs/recipes/a-schedule-store-over-your-own-table.md).
 
 ## Other schedulers
 
